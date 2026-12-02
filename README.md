@@ -1,6 +1,6 @@
-&lt;div align=&quot;center&quot;&gt;
+<div align="center">
 
-&lt;img src=&quot;https://github.com/user-attachments/assets/6d0fec0c-5f12-4c6d-83b4-9478065aca5b&quot; width=&quot;160&quot; alt=&quot;Solus logo&quot; /&gt;
+<img src="https://github.com/user-attachments/assets/6d0fec0c-5f12-4c6d-83b4-9478065aca5b" width="160" alt="Solus logo" />
 
 # Solus
 
@@ -10,25 +10,25 @@
 
 **v7.0.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
-&lt;p&gt;
-  &lt;a href=&quot;https://github.com/ShounakPatra/Solus/releases/latest&quot; title=&quot;Download Solus from GitHub&quot;&gt;
-    &lt;img src=&quot;https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.0&quot; alt=&quot;Download the signed Solus APK from GitHub&quot; width=&quot;300&quot; height=&quot;60&quot; /&gt;
-  &lt;/a&gt;
-&lt;/p&gt;
+<p>
+  <a href="https://github.com/ShounakPatra/Solus/releases/latest" title="Download Solus from GitHub">
+    <img src="https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.0" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+  </a>
+</p>
 
-&lt;img src=&quot;docs/assets/google-play-coming-soon.svg&quot; alt=&quot;Coming soon on Google Play&quot; width=&quot;180&quot; height=&quot;53&quot; /&gt;
+<img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-&lt;sub&gt;Get Solus from &lt;a href=&quot;https://github.com/ShounakPatra/Solus/releases/latest&quot;&gt;GitHub Releases&lt;/a&gt;.&lt;/sub&gt;
+<sub>Get Solus from <a href="https://github.com/ShounakPatra/Solus/releases/latest">GitHub Releases</a>.</sub>
 
-[](https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml)
-
-
-
-[](https://github.com/ShounakPatra/Solus/releases)
+[![Android CI](https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg)](https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml)
+![Version 7.0.0](https://img.shields.io/badge/version-7.0.0-0EA5E9)
+![Android 11 or newer](https://img.shields.io/badge/Android-11%2B-3DDC84)
+![Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-A970FF)
+[![Total downloads](https://img.shields.io/github/downloads/ShounakPatra/Solus/total?label=Total%20downloads&color=14B8A6)](https://github.com/ShounakPatra/Solus/releases)
 
 [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
 
-&lt;/div&gt;
+</div>
 
 > [!TIP]
 > **Everything works in Airplane Mode.** Zero accounts, zero analytics, zero cloud lock-in, and zero paywalled "Plus" features. Models are downloaded on demand inside the in-app **Model Manager** so the APK stays lean.
@@ -37,17 +37,17 @@
 
 ## App preview
 
-&lt;p align=&quot;center&quot;&gt;
-  &lt;img src=&quot;docs/screenshots/Screenshot_20261127-005851.jpg&quot; width=&quot;210&quot; alt=&quot;Solus chat home with Live Aurora background, telemetry capsule, and Hands-Free Voice launcher&quot; /&gt;
-  &amp;nbsp;
-  &lt;img src=&quot;docs/screenshots/Screenshot_20261127-005036.jpg&quot; width=&quot;210&quot; alt=&quot;Solus offline image generation in chat using MiniT2I B/16 Flow&quot; /&gt;
-  &amp;nbsp;
-  &lt;img src=&quot;docs/screenshots/Screenshot_20261127-004937.jpg&quot; width=&quot;210&quot; alt=&quot;Solus Hands-Free Offline Voice Mode with Silero VAD, Whisper STT, and TinyVoca TTS&quot; /&gt;
-  &amp;nbsp;
-  &lt;img src=&quot;docs/screenshots/Screenshot_20261127-005020.jpg&quot; width=&quot;210&quot; alt=&quot;Solus Settings with TinyVoca voice, Personas, Memory, and Agent tools&quot; /&gt;
-&lt;/p&gt;
+<p align="center">
+  <img src="docs/screenshots/Screenshot_20261127-005851.jpg" width="210" alt="Solus chat home with Live Aurora background, telemetry capsule, and Hands-Free Voice launcher" />
+  &nbsp;
+  <img src="docs/screenshots/Screenshot_20261127-005036.jpg" width="210" alt="Solus offline image generation in chat using MiniT2I B/16 Flow" />
+  &nbsp;
+  <img src="docs/screenshots/Screenshot_20261127-004937.jpg" width="210" alt="Solus Hands-Free Offline Voice Mode with Silero VAD, Whisper STT, and TinyVoca TTS" />
+  &nbsp;
+  <img src="docs/screenshots/Screenshot_20261127-005020.jpg" width="210" alt="Solus Settings with TinyVoca voice, Personas, Memory, and Agent tools" />
+</p>
 
-&lt;p align=&quot;center&quot;&gt;&lt;sub&gt;&lt;b&gt;Aurora Glass UI:&lt;/b&gt; Live Aurora home with real-time NPU/RAM/thermal HUD · Inline 512×512 offline image generation · Hands-Free Voice Mode (Silero VAD + Whisper + TinyVoca) · 74+ searchable on-device settings.&lt;/sub&gt;&lt;/p&gt;
+<p align="center"><sub><b>Aurora Glass UI:</b> Live Aurora home with real-time NPU/RAM/thermal HUD · Inline 512×512 offline image generation · Hands-Free Voice Mode (Silero VAD + Whisper + TinyVoca) · 74+ searchable on-device settings.</sub></p>
 
 ---
 
@@ -79,7 +79,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 | **Offline PDF/DOCX RAG + Sources** | ✅ Rust + `potion-base-2M` | ❌ | ✅ Workspace RAG | ⚠️ Media search | ❌ |
 | **Zero Telemetry & No Account** | ✅ 100% Zero Telemetry | ✅ Local-first | ⚠️ PostHog opt-out | ✅ Local | ✅ Local |
 
-&lt;sub&gt;Publicly documented features as of late 2026 from [PocketPal AI](https://github.com/a-ghorbani/pocketpal-ai), [AnythingLLM Mobile](https://github.com/Mintplex-Labs/anythingllm-mobile), [AI Edge Gallery](https://github.com/google-ai-edge/gallery), and [MLC LLM](https://github.com/mlc-ai/mlc-llm). Features and pricing can change; check each project's latest release.&lt;/sub&gt;
+<sub>Publicly documented features as of late 2026 from [PocketPal AI](https://github.com/a-ghorbani/pocketpal-ai), [AnythingLLM Mobile](https://github.com/Mintplex-Labs/anythingllm-mobile), [AI Edge Gallery](https://github.com/google-ai-edge/gallery), and [MLC LLM](https://github.com/mlc-ai/mlc-llm). Features and pricing can change; check each project's latest release.</sub>
 
 ---
 
@@ -92,7 +92,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
    - Tap **+ → Files (RAG)** to query PDFs and DOCX files offline.
    - Enable the **Local API Server** in Settings to connect external tools over `127.0.0.1` or LAN.
 
-&lt;sub&gt;Existing installs update in place without losing chats (back up important chats first under **Settings → Backup and import**). Model weights are stored separately and excluded from workspace backups.&lt;/sub&gt;
+<sub>Existing installs update in place without losing chats (back up important chats first under **Settings → Backup and import**). Model weights are stored separately and excluded from workspace backups.</sub>
 
 ---
 
@@ -107,8 +107,8 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 | **`.safetensors`** | In-tree Rust **Candle** (`solus_candle`, `candle-core` 0.9.1) | Memory-safe portable text, Whisper & media adapters |
 | **`.tflite`** | LiteRT / TensorFlow Lite | Compact on-device graph models |
 
-&lt;details&gt;
-&lt;summary&gt;&lt;b&gt;Detailed compatibility notes, import methods &amp;amp; privacy guarantees&lt;/b&gt;&lt;/summary&gt;
+<details>
+<summary><b>Detailed compatibility notes, import methods &amp; privacy guarantees</b></summary>
 
 ### Import Methods
 - **Hugging Face / URL:** Paste any repository, folder, or file link. Solus resolves immutable revisions, pulls required companion files (`.onnx.data`, tokenizers, configs), and checks compatibility before downloading full weights.
@@ -118,24 +118,24 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 - A file extension alone does not guarantee compatibility; architecture adapters and tensor contracts must match the export.
 - SafeTensors adapters cover dense GPT-2, Qwen2/2.5, Llama, Mistral, Gemma, Phi, and Phi-3 layouts (and can require more RAM than disk size when loaded in FP32).
 - Text-based PDF and DOCX files work out of the box; scanned image-only PDFs require OCR or a Vision model.
-- See [portable-model contracts](https://www.google.com/search?q=docs/portable-models.md) and [llama.cpp integration notes](https://www.google.com/search?q=docs/llama-upstream.md) for deep runtime details.
+- See [portable-model contracts](docs/portable-models.md) and [llama.cpp integration notes](docs/llama-upstream.md) for deep runtime details.
 
 ### Privacy & Security
 - **Zero telemetry:** Solus never uploads conversations, documents, voice recordings, or crash reports automatically.
 - **Explicit network boundaries:** Network access is used only when you trigger model downloads, optional web search, update checks, or explicitly enable LAN mode on the local API server (protected by a generated bearer token).
 - **Encrypted credentials:** Hugging Face tokens are stored with Android Keystore encryption and excluded from backups. Read [SECURITY.md](SECURITY.md) for full details.
 
-&lt;/details&gt;
+</details>
 
 ---
 
 ## Build from source
 
-
-
-
-
-
+![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-DEA584?style=flat-square&logo=rust&logoColor=white)
+![C++](https://img.shields.io/badge/C%2B%2B-00599C?style=flat-square&logo=cplusplus&logoColor=white)
+![CMake](https://img.shields.io/badge/CMake-064F8C?style=flat-square&logo=cmake&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
 
 Solus is built with **Kotlin 2.4.21** (Jetpack Compose + Haze `1.7.3` + `latexRenderer` `1.8.0`), **Rust** (in-tree Cargo workspace: `solus_candle`, `solus-rag-rs`, `solus-ai-rs`), and **C/C++** (`llama.cpp` + `GGML_VULKAN`), using **Gradle 9.9.2**, **Android SDK 37**, **NDK 28.2.13676358**, and **CMake 3.22.1**.
 
@@ -149,7 +149,7 @@ rustup target add aarch64-linux-android
 ./gradlew assembleDebug
 ```
 
-On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](https://www.google.com/search?q=tools/prepare-native-tools.ps1) and [tools/build-candle.ps1](https://www.google.com/search?q=tools/build-candle.ps1)). For a signed release build with your local `keystore.properties`:
+On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](tools/prepare-native-tools.ps1) and [tools/build-candle.ps1](tools/build-candle.ps1)). For a signed release build with your local `keystore.properties`:
 
 ```bash
 ./gradlew assembleRelease
@@ -157,10 +157,10 @@ On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](https://ww
 
 ---
 
-&lt;div align=&quot;center&quot;&gt;
+<div align="center">
 
 **If Solus is useful to you, consider giving the repo a ⭐ — it helps more people discover private, 100% free offline AI on Android.**
 
-Licensed under [Apache 2.0](https://www.google.com/search?q=LICENSE) · Built by [Shounak Patra](https://github.com/ShounakPatra)
+Licensed under [Apache 2.0](LICENSE) · Built by [Shounak Patra](https://github.com/ShounakPatra)
 
-&lt;/div&gt;
+</div>
