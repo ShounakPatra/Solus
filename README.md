@@ -69,7 +69,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 | Feature | **Solus v7.0.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **100% Free & All Features Unlocked** | ✅ Apache 2.0 | 💰 Plus sub for extras | 💰 Optional Cloud | ✅ Apache 2.0 | ✅ Apache 2.0 |
+| **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Plus sub for extras | 💰 Optional Cloud | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | 💰 Paid Plus on Play | ❌ | ⚠️ Audio Scribe only | ❌ |
 | **Sample-Exact Live Word Highlighting** | ✅ Duration-synced TTS | ❌ | ❌ | ❌ | ❌ |
 | **Offline 512×512 Image Generation** | ✅ Inline in chat | ❌ | ❌ | ❌ | ❌ |
