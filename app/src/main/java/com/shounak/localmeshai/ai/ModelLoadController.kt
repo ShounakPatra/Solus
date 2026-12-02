@@ -135,6 +135,21 @@ class ModelLoadController internal constructor(
         private fun safeLogE(msg: String, t: Throwable? = null) {
             runCatching { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) }
         }
+
+        internal fun pathsOverlap(pathA: String, pathB: String): Boolean {
+            if (pathA.isBlank() || pathB.isBlank()) return false
+            return runCatching {
+                val pA = File(pathA).canonicalFile.toPath().normalize()
+                val pB = File(pathB).canonicalFile.toPath().normalize()
+                pA == pB || pA.startsWith(pB) || pB.startsWith(pA)
+            }.getOrElse {
+                val normA = pathA.replace('\\', '/').trimEnd('/')
+                val normB = pathB.replace('\\', '/').trimEnd('/')
+                normA == normB ||
+                    normA.startsWith("$normB/") ||
+                    normB.startsWith("$normA/")
+            }
+        }
     }
 
     private val mutex = Mutex()
@@ -811,6 +826,34 @@ class ModelLoadController internal constructor(
                 AppTrace.endAsyncSection("model_reset_unload", traceCookie)
             }
         }
+    }
+
+    /**
+     * Returns true when this controller holds a non-unloaded session whose model path
+     * matches or overlaps [targetPathOrDir].
+     */
+    fun isModelPathLoaded(targetPathOrDir: String): Boolean {
+        if (targetPathOrDir.isBlank()) return false
+        if (_loadState.value is ModelLoadState.Unloaded) return false
+        val loadedPath = currentIdentity?.modelPath?.takeIf { it.isNotBlank() } ?: return false
+        return pathsOverlap(loadedPath, targetPathOrDir)
+    }
+
+    /**
+     * Synchronously unloads any active session mapped to [targetPathOrDir] before touching
+     * or deleting files on disk, preventing mmap SIGBUS crashes.
+     */
+    suspend fun unloadIfPathLoaded(
+        targetPathOrDir: String,
+        unloadAction: (suspend () -> Unit)? = null
+    ): ShutdownResult {
+        if (!isModelPathLoaded(targetPathOrDir)) {
+            return ShutdownResult.StaleNoOp
+        }
+        return shutdown(
+            reason = "Model file modification/deletion requested for $targetPathOrDir",
+            unloadAction = unloadAction
+        )
     }
 
     /**

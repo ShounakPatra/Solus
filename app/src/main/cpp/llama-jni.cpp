@@ -11,8 +11,12 @@
 #include <sstream>
 #include <iomanip>
 #include <map>
+#include <unordered_map>
 #include <cstdlib>
 #include <android/log.h>
+#if defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
 
 #include "llama.h"
 #include "common.h"
@@ -188,6 +192,20 @@ static void ensure_logging_and_backend_initialized() {
     std::call_once(init_flag, []() {
         llama_log_set(llama_jni_log_callback, nullptr);
         ggml_log_set(llama_jni_log_callback, nullptr);
+#if defined(GGML_BACKEND_DL) && defined(__ANDROID__)
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<const void *>(&ensure_logging_and_backend_initialized), &info) && info.dli_fname) {
+            std::string so_path(info.dli_fname);
+            const auto last_slash = so_path.find_last_of('/');
+            if (last_slash != std::string::npos) {
+                const std::string native_lib_dir = so_path.substr(0, last_slash);
+                ggml_backend_load_all_from_path(native_lib_dir.c_str());
+                LOGI("SolusLlamaJNI: Loaded dynamic ggml backends from %s", native_lib_dir.c_str());
+            }
+        } else {
+            ggml_backend_load_all();
+        }
+#endif
         llama_backend_init();
         LOGI("SolusLlamaJNI: Global llama.cpp logging and backend initialized");
     });
@@ -250,7 +268,55 @@ struct LlamaContextHolder {
     std::shared_ptr<NativeOperationControl> op_control = nullptr;
     std::vector<ggml_backend_dev_t> gpu_devices_storage;
     GgufBackendInspection backend_inspection;
+
+    ~LlamaContextHolder() {
+        if (multimodal) {
+            multimodal->free();
+            multimodal.reset();
+        }
+        if (ctx) {
+            llama_free(ctx);
+            ctx = nullptr;
+        }
+        if (model) {
+            llama_model_free(model);
+            model = nullptr;
+        }
+    }
 };
+
+static std::mutex g_holder_registry_mutex;
+static std::unordered_map<jlong, std::shared_ptr<LlamaContextHolder>> g_holder_registry;
+static std::atomic<jlong> g_next_holder_handle{1};
+
+static jlong register_holder(std::shared_ptr<LlamaContextHolder> holder) {
+    if (!holder) return 0;
+    const jlong id = g_next_holder_handle.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_holder_registry_mutex);
+    g_holder_registry.emplace(id, std::move(holder));
+    return id;
+}
+
+static std::shared_ptr<LlamaContextHolder> acquire_holder(jlong handle) {
+    if (handle <= 0) return nullptr;
+    std::lock_guard<std::mutex> lock(g_holder_registry_mutex);
+    auto it = g_holder_registry.find(handle);
+    if (it == g_holder_registry.end()) return nullptr;
+    if (!it->second || it->second->is_closed.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
+    return it->second;
+}
+
+static std::shared_ptr<LlamaContextHolder> unregister_holder(jlong handle) {
+    if (handle <= 0) return nullptr;
+    std::lock_guard<std::mutex> lock(g_holder_registry_mutex);
+    auto it = g_holder_registry.find(handle);
+    if (it == g_holder_registry.end()) return nullptr;
+    auto holder = std::move(it->second);
+    g_holder_registry.erase(it);
+    return holder;
+}
 
 static void clear_prompt_cache(LlamaContextHolder * holder) {
     if (!holder) return;
@@ -261,6 +327,10 @@ static void clear_prompt_cache(LlamaContextHolder * holder) {
             llama_memory_clear(mem, true);
         }
     }
+}
+
+static inline void clear_prompt_cache(const std::shared_ptr<LlamaContextHolder> & holder) {
+    clear_prompt_cache(holder.get());
 }
 
 static bool llama_jni_abort_callback(void * data) {
@@ -313,7 +383,7 @@ static void batch_add(llama_batch & batch, llama_token id, llama_pos pos, const 
 
 static jstring safe_new_string(JNIEnv *env, const char *utf8, size_t len) {
     if (!utf8 || len == 0) {
-        return env->NewString(reinterpret_cast<const jchar *>(""), 0);
+        return env->NewStringUTF("");
     }
 
     std::vector<uint16_t> utf16;
@@ -490,13 +560,29 @@ static bool call_jni_structured_token_method_checked(JNIEnv *env, jobject obj, j
 }
 
 struct NativeLeaseGuard {
-    LlamaContextHolder * holder;
+    std::shared_ptr<LlamaContextHolder> holder;
     llama_sampler * smpl = nullptr;
     llama_batch batch{};
     bool batch_initialized = false;
     bool owns_generation = false;
+    bool lease_acquired = false;
 
-    explicit NativeLeaseGuard(LlamaContextHolder * h) : holder(h) {}
+    explicit NativeLeaseGuard(std::shared_ptr<LlamaContextHolder> h) : holder(std::move(h)) {}
+
+    bool try_acquire() {
+        if (!holder) return false;
+        holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
+        if (holder->is_closed.load(std::memory_order_acquire)) {
+            if (holder->active_leases.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> lock(holder->state_mutex);
+                holder->gen_cv.notify_all();
+            }
+            return false;
+        }
+        lease_acquired = true;
+        return true;
+    }
+
     ~NativeLeaseGuard() {
         if (smpl) {
             llama_sampler_free(smpl);
@@ -506,7 +592,7 @@ struct NativeLeaseGuard {
             llama_batch_free(batch);
             batch_initialized = false;
         }
-        if (holder) {
+        if (holder && lease_acquired) {
             {
                 std::lock_guard<std::mutex> lock(holder->state_mutex);
                 if (owns_generation) holder->is_generating.store(false, std::memory_order_release);
@@ -829,11 +915,14 @@ static bool format_and_tokenize_prompt(
 }
 
 static bool is_vulkan_supported_internal() {
-#ifdef GGML_USE_VULKAN
+    ensure_logging_and_backend_initialized();
+#if defined(GGML_USE_VULKAN) || defined(GGML_BACKEND_DL)
     ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+#ifdef GGML_USE_VULKAN
     if (!reg) {
         reg = ggml_backend_vk_reg();
     }
+#endif
     return reg && ggml_backend_reg_dev_count(reg) > 0;
 #else
     return false;
@@ -865,27 +954,41 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeRenderPortableChat(
 
 JNIEXPORT jboolean JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsTools(JNIEnv *, jclass, jlong handle) {
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->model) return false;
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->model) return JNI_FALSE;
     try {
         auto tmpls = safe_chat_templates(holder->model);
-        if (!tmpls) return false;
+        if (!tmpls) return JNI_FALSE;
         auto caps = common_chat_templates_get_caps(tmpls.get());
-        return caps["supports_tools"] && caps["supports_tool_calls"];
-    } catch (...) { return false; }
+        return (caps["supports_tools"] && caps["supports_tool_calls"]) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) { return JNI_FALSE; }
 }
 
 JNIEXPORT void JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSetToolRequest(JNIEnv * env, jclass, jlong handle, jstring request) {
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
+    auto holder = acquire_holder(handle);
+    if (!holder) return;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire()) return;
+    std::lock_guard<std::mutex> lock(holder->state_mutex);
     holder->tool_request_json = request ? jstring_to_utf8(env, request) : "";
     holder->tool_response_json.clear();
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGetToolResponse(JNIEnv * env, jclass, jlong handle) {
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    return safe_new_string(env, holder->tool_response_json);
+    auto holder = acquire_holder(handle);
+    if (!holder) return safe_new_string(env, "", 0);
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire()) return safe_new_string(env, "", 0);
+    std::string response_copy;
+    {
+        std::lock_guard<std::mutex> lock(holder->state_mutex);
+        response_copy = holder->tool_response_json;
+    }
+    return safe_new_string(env, response_copy);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1151,11 +1254,14 @@ JNIEXPORT jstring JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGetVulkanDeviceInfo(
         JNIEnv *env,
         jclass /*clazz*/) {
+    ensure_logging_and_backend_initialized();
     std::ostringstream json;
     json << "{";
-#ifdef GGML_USE_VULKAN
+#if defined(GGML_USE_VULKAN) || defined(GGML_BACKEND_DL)
     ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
+#ifdef GGML_USE_VULKAN
     if (!reg) reg = ggml_backend_vk_reg();
+#endif
     if (reg && ggml_backend_reg_dev_count(reg) > 0) {
         size_t count = ggml_backend_reg_dev_count(reg);
         json << "\"available\":true,"
@@ -1188,8 +1294,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGetActiveBackend(
         JNIEnv *env,
         jobject /*thiz*/,
         jlong handle) {
-    if (handle == 0) return safe_new_string(env, "CPU");
-    auto *holder = reinterpret_cast<LlamaContextHolder *>(handle);
+    auto holder = acquire_holder(handle);
     if (!holder) return safe_new_string(env, "CPU");
     return safe_new_string(env, holder->active_backend == SOLUS_BACKEND_VULKAN ? "Vulkan" : "CPU");
 }
@@ -1298,7 +1403,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     int active_backend = SOLUS_BACKEND_CPU;
     int effective_gpu_layers = 0;
 
-    auto *holder = new LlamaContextHolder();
+    auto holder = std::make_shared<LlamaContextHolder>();
     holder->requested_backend = requested_backend;
     holder->model_paths = model_paths;
     holder->model_path = model_paths[0];
@@ -1353,7 +1458,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     if (op_control && op_control->is_cancelled()) {
         TRACE_END();
         if (model) llama_model_free(model);
-        delete holder;
         set_last_failure(SOLUS_FAILURE_USER_STOPPED, -2, "Model loading cancelled");
         return 0;
     }
@@ -1385,7 +1489,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
             std::lock_guard<std::mutex> lock(g_log_mutex);
             err_detail = g_last_error_log.empty() ? "Unsupported architecture or invalid GGUF model files" : g_last_error_log;
         }
-        delete holder;
         set_last_failure(SOLUS_FAILURE_UNKNOWN, -1, err_detail);
         return 0;
     }
@@ -1393,7 +1496,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     if (!llama_model_has_decoder(model)) {
         LOGE("SolusLlamaJNI: Model does not have a decoder (non-generative model)");
         llama_model_free(model);
-        delete holder;
         set_last_failure(SOLUS_FAILURE_UNSUPPORTED_TEMPLATE, -3, "Model does not contain a decoder (non-generative model)");
         return 0;
     }
@@ -1401,7 +1503,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     const llama_vocab * vocab = llama_model_get_vocab(model);
     if (!vocab) {
         llama_model_free(model);
-        delete holder;
         set_last_failure(SOLUS_FAILURE_UNKNOWN, -1, "Failed to extract vocabulary");
         return 0;
     }
@@ -1454,7 +1555,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     cparams.n_threads = effective_threads;
     cparams.n_threads_batch = effective_threads_batch;
     cparams.abort_callback = llama_jni_abort_callback;
-    cparams.abort_callback_data = holder;
+    cparams.abort_callback_data = holder.get();
 
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx && mparams.n_gpu_layers > 0) {
@@ -1466,6 +1567,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         holder->requested_backend = SOLUS_BACKEND_CPU;
         mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
         llama_model_free(model);
+        model = nullptr;
+        holder->model = nullptr;
+        holder->vocab = nullptr;
         model = load_model_helper(mparams);
         if (model) {
             vocab = llama_model_get_vocab(model);
@@ -1491,8 +1595,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     }
 
     if (!ctx) {
-        llama_model_free(model);
-        delete holder;
         set_last_failure(SOLUS_FAILURE_OUT_OF_MEMORY, -9, "Failed to allocate llama context");
         return 0;
     }
@@ -1503,14 +1605,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     holder->n_ubatch = static_cast<int>(llama_n_ubatch(ctx));
     holder->active_backend = (mparams.n_gpu_layers > 0) ? SOLUS_BACKEND_VULKAN : SOLUS_BACKEND_CPU;
     holder->n_gpu_layers = effective_gpu_layers;
-    llama_set_abort_callback(ctx, llama_jni_abort_callback, holder);
+    llama_set_abort_callback(ctx, llama_jni_abort_callback, holder.get());
 
     holder->backend_inspection = inspect_gguf_backend(ctx);
     if (mparams.n_gpu_layers == 0) {
         if (!holder->backend_inspection.is_cpu_isolated) {
-            llama_free(ctx);
-            llama_model_free(model);
-            delete holder;
             set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -8, "CPU isolation check failed");
             return 0;
         }
@@ -1523,15 +1622,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         bool mm_ok = holder->multimodal->init(projector_path, model, (holder->active_backend == SOLUS_BACKEND_VULKAN), effective_threads, mm_err, op_control.get());
         if (!mm_ok) {
             LOGE("SolusLlamaJNI: Multimodal projector initialization failed: %s", mm_err.c_str());
-            llama_free(ctx);
-            llama_model_free(model);
-            delete holder;
             set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -4, "Multimodal projector initialization failed: " + mm_err);
             return 0;
         }
     }
 
-    return reinterpret_cast<jlong>(holder);
+    return register_holder(std::move(holder));
 }
 
 JNIEXPORT jlong JNICALL
@@ -1587,14 +1683,17 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         return -1;
     }
 
-    auto *holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->model || !holder->ctx || !holder->vocab || holder->is_closed.load(std::memory_order_acquire)) {
+    auto holder = acquire_holder(handle);
+    if (!holder || !holder->model || !holder->ctx || !holder->vocab) {
         LOGE("SolusLlamaJNI: Context is closed or invalid");
         return -1;
     }
 
-    holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
     NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire()) {
+        LOGE("SolusLlamaJNI: Context was closed before acquiring lease");
+        return -1;
+    }
 
     bool expected = false;
     if (!holder->is_generating.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
@@ -1607,22 +1706,56 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     holder->active_generation_id.store(gid, std::memory_order_release);
 
     jclass callback_class = env->GetObjectClass(callback_obj);
-    if (!callback_class) return -1;
+    if (env->ExceptionCheck() || !callback_class) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return -1;
+    }
 
     jmethodID on_token_method = env->GetMethodID(callback_class, "onToken", "(Ljava/lang/String;)V");
+    if (env->ExceptionCheck() || on_token_method == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(callback_class);
+        return -1;
+    }
     jmethodID on_complete_method = env->GetMethodID(callback_class, "onComplete", "()V");
+    if (env->ExceptionCheck() || on_complete_method == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(callback_class);
+        return -1;
+    }
     jmethodID on_stop_method = env->GetMethodID(callback_class, "onStop", "()V");
+    if (env->ExceptionCheck() || on_stop_method == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(callback_class);
+        return -1;
+    }
     jmethodID on_error_method = env->GetMethodID(callback_class, "onError", "(Ljava/lang/String;)V");
+    if (env->ExceptionCheck() || on_error_method == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(callback_class);
+        return -1;
+    }
     jmethodID on_metrics_method = env->GetMethodID(callback_class, "onMetrics", "(JJI)V");
-    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        on_metrics_method = nullptr;
+    }
     jmethodID on_metrics_ext_method = env->GetMethodID(callback_class, "onMetrics", "(JJIIII)V");
-    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        on_metrics_ext_method = nullptr;
+    }
     jmethodID on_first_token_method = env->GetMethodID(callback_class, "onFirstToken", "()V");
-    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        on_first_token_method = nullptr;
+    }
     jmethodID on_structured_token_method = env->GetMethodID(callback_class, "onStructuredToken", "(Ljava/lang/String;Ljava/lang/String;Z)V");
-    if (env->ExceptionCheck()) env->ExceptionClear();
-
-    if (!on_token_method) return -1;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        on_structured_token_method = nullptr;
+    }
+    env->DeleteLocalRef(callback_class);
 
     bool already_cancelled;
     {
@@ -1972,7 +2105,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         std::vector<llama_token> prompt_tokens;
         std::string prompt_err;
         int prompt_cat = SOLUS_FAILURE_NONE;
-        if (!format_and_tokenize_prompt(holder, env, prompt_str, roles_array, contents_array, prompt_tokens, prompt_err, prompt_cat, max_tokens, 0, SIZE_MAX, enable_thinking, &chat_session)) {
+        if (!format_and_tokenize_prompt(holder.get(), env, prompt_str, roles_array, contents_array, prompt_tokens, prompt_err, prompt_cat, max_tokens, 0, SIZE_MAX, enable_thinking, &chat_session)) {
             set_last_failure(prompt_cat, -4, prompt_err);
             if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, prompt_err.c_str());
             return -4;
@@ -2417,8 +2550,8 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeStop(
         jobject /* thiz */,
         jlong handle,
         jlong generation_id) {
-    if (handle == 0) return;
-    auto *holder = reinterpret_cast<LlamaContextHolder *>(handle);
+    auto holder = acquire_holder(handle);
+    if (!holder) return;
     uint64_t gid = static_cast<uint64_t>(generation_id);
     std::lock_guard<std::mutex> lock(holder->state_mutex);
     const auto active = holder->active_generation_id.load(std::memory_order_acquire);
@@ -2433,9 +2566,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGetMetadata(
         JNIEnv *env,
         jobject /* thiz */,
         jlong handle) {
-    if (handle == 0) return nullptr;
-    auto *holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->model) return nullptr;
+    auto holder = acquire_holder(handle);
+    if (!holder) return nullptr;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->model) return nullptr;
 
     char desc_buf[256] = {0};
     llama_model_desc(holder->model, desc_buf, sizeof(desc_buf));
@@ -2515,8 +2649,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFreeTensorBuffer(JNIEnv * e
 
 JNIEXPORT jboolean JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeWarmup(JNIEnv *, jclass, jlong handle) {
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->ctx || llama_jni_abort_callback(holder)) return JNI_FALSE;
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->ctx || !holder->model || !holder->vocab || llama_jni_abort_callback(holder.get())) {
+        return JNI_FALSE;
+    }
     clear_prompt_cache(holder);
     llama_token token = llama_vocab_bos(holder->vocab);
     if (token == LLAMA_TOKEN_NULL) {
@@ -2530,7 +2668,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeWarmup(JNIEnv *, jclass, jl
         if (token == LLAMA_TOKEN_NULL) token = llama_vocab_bos(holder->vocab);
         return token == LLAMA_TOKEN_NULL ? -1 : encoded;
     }, [&]() { return llama_decode(holder->ctx, llama_batch_get_one(&token, 1)); });
-    if (status == 0 && !llama_jni_abort_callback(holder)) {
+    if (status == 0 && !llama_jni_abort_callback(holder.get())) {
         const float * logits = llama_get_logits_ith(holder->ctx, -1);
         if (logits) {
             token = static_cast<llama_token>(std::max_element(logits, logits + llama_vocab_n_tokens(holder->vocab)) - logits);
@@ -2539,14 +2677,16 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeWarmup(JNIEnv *, jclass, jl
     }
     clear_prompt_cache(holder);
     llama_perf_context_reset(holder->ctx);
-    return status == 0 && !llama_jni_abort_callback(holder) ? JNI_TRUE : JNI_FALSE;
+    return status == 0 && !llama_jni_abort_callback(holder.get()) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeResetAfterValidation(
         JNIEnv *, jobject, jlong handle) {
-    if (!handle) return;
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
+    auto holder = acquire_holder(handle);
+    if (!holder) return;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire()) return;
     clear_prompt_cache(holder);
     solus_clear_numerical_anomaly();
     std::lock_guard<std::mutex> lock(g_probe_mutex);
@@ -2585,9 +2725,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeProbeReference(
         jint n_positions,
         jlong operation_control_id) {
 
-    if (!handle) return safe_new_string(env, "{\"success\":false,\"error\":\"Context is null\"}");
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->ctx || !holder->model || !holder->vocab) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return safe_new_string(env, "{\"success\":false,\"error\":\"Context is null\"}");
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->ctx || !holder->model || !holder->vocab) {
         return safe_new_string(env, "{\"success\":false,\"error\":\"Context or model is null\"}");
     }
 
@@ -2597,7 +2738,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeProbeReference(
     std::vector<llama_token> prompt_tokens;
     std::string err;
     int cat = SOLUS_FAILURE_NONE;
-    if (!format_and_tokenize_prompt(holder, env, nullptr, roles_array, contents_array, prompt_tokens, err, cat)) {
+    if (!format_and_tokenize_prompt(holder.get(), env, nullptr, roles_array, contents_array, prompt_tokens, err, cat)) {
         std::string res = std::string("{\"success\":false,\"error\":\"") + escape_json(err) + "\",\"category\":\"" + solus_failure_category_name(cat) + "\"}";
         return safe_new_string(env, res);
     }
@@ -2720,9 +2861,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeProbeCompare(
         jint n_positions,
         jlong operation_control_id) {
 
-    if (!handle) return safe_new_string(env, "{\"success\":false,\"error\":\"Context is null\"}");
-    auto * holder = reinterpret_cast<LlamaContextHolder *>(handle);
-    if (!holder || !holder->ctx || !holder->model || !holder->vocab) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return safe_new_string(env, "{\"success\":false,\"error\":\"Context is null\"}");
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->ctx || !holder->model || !holder->vocab) {
         return safe_new_string(env, "{\"success\":false,\"error\":\"Context or model is null\"}");
     }
 
@@ -2746,7 +2888,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeProbeCompare(
     std::vector<llama_token> prompt_tokens;
     std::string err;
     int cat = SOLUS_FAILURE_NONE;
-    if (!format_and_tokenize_prompt(holder, env, nullptr, roles_array, contents_array, prompt_tokens, err, cat)) {
+    if (!format_and_tokenize_prompt(holder.get(), env, nullptr, roles_array, contents_array, prompt_tokens, err, cat)) {
         std::string res = std::string("{\"success\":false,\"error\":\"") + escape_json(err) + "\",\"category\":\"" + solus_failure_category_name(cat) + "\"}";
         return safe_new_string(env, res);
     }
@@ -2885,15 +3027,15 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFree(
         JNIEnv * /* env */,
         jobject /* thiz */,
         jlong handle) {
-    if (handle == 0) return;
-    auto *holder = reinterpret_cast<LlamaContextHolder *>(handle);
+    auto holder = unregister_holder(handle);
+    if (!holder) return;
 
     holder->is_closed.store(true, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
 
     {
         std::unique_lock<std::mutex> lock(holder->state_mutex);
-        holder->gen_cv.wait(lock, [holder]() {
+        holder->gen_cv.wait(lock, [&holder]() {
             return holder->active_leases.load(std::memory_order_acquire) == 0 &&
                    !holder->is_generating.load(std::memory_order_acquire);
         });
@@ -2912,8 +3054,6 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFree(
         llama_model_free(holder->model);
         holder->model = nullptr;
     }
-
-    delete holder;
     LOGI("SolusLlamaJNI: Native context and model freed safely");
 }
 

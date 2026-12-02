@@ -221,4 +221,32 @@ class ModelRuntimeCoordinatorTest {
         assertFalse(ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat))
         assertFalse(ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Vision))
     }
+
+    @Test
+    fun testReleaseMatchingModel_unloadsActiveSafetensorsSessionForDeletedDirectory() = runBlocking {
+        val stopped = AtomicBoolean(false)
+        val released = AtomicBoolean(false)
+        val safetensorsPath = "/data/user/0/com.shounak.localmeshai/files/models/qwen_portable/gen_42/model.safetensors"
+        val modelDir = "/data/user/0/com.shounak.localmeshai/files/models/qwen_portable"
+
+        ModelRuntimeCoordinator.register(
+            owner = ModelRuntimeOwner.Chat,
+            stableModelIdProvider = { "qwen_portable" },
+            modelPathProvider = { safetensorsPath },
+            requestStop = { stopped.set(true) },
+            release = {
+                released.set(true)
+                ShutdownResult.Success
+            }
+        )
+        ModelRuntimeCoordinator.activate(ModelRuntimeOwner.Chat)
+        assertTrue(ModelRuntimeCoordinator.isModelOrPathActive("qwen_portable", listOf(modelDir)))
+        assertFalse(ModelRuntimeCoordinator.isModelOrPathActive("other_model", listOf("/data/user/0/com.shounak.localmeshai/files/models/other_model")))
+
+        val res = ModelRuntimeCoordinator.releaseMatchingModel("qwen_portable", listOf(modelDir))
+        assertEquals(ShutdownResult.Success, res)
+        assertTrue("Active session must receive stop signal before deletion", stopped.get())
+        assertTrue("Active mmap session must release synchronously before deletion", released.get())
+        assertFalse(ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat))
+    }
 }

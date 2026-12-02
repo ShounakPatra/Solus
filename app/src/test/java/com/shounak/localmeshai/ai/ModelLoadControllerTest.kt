@@ -581,5 +581,28 @@ class ModelLoadControllerTest {
         assertEquals(2048, result.contextWindow)
         assertTrue(controller.isReady)
     }
+
+    @Test
+    fun testUnloadIfPathLoaded_unloadsActiveMmapModelSynchronously() = runBlocking {
+        val controller = ModelLoadController()
+        val identity = ModelLoadIdentity(
+            modelPath = "/data/user/0/com.shounak.localmeshai/files/models/qwen_safetensors/gen_1/model.safetensors",
+            runtimeKind = "Safetensors"
+        )
+        controller.loadOrAttach(identity, this) { _, _ ->
+            ModelActualConfiguration("Safetensors", "CPU", 4, 2048, 256, 128, 0)
+        }
+        assertTrue(controller.isModelPathLoaded("/data/user/0/com.shounak.localmeshai/files/models/qwen_safetensors"))
+        assertFalse(controller.isModelPathLoaded("/data/user/0/com.shounak.localmeshai/files/models/other_model"))
+
+        val unloaded = AtomicBoolean(false)
+        val result = controller.unloadIfPathLoaded("/data/user/0/com.shounak.localmeshai/files/models/qwen_safetensors") {
+            unloaded.set(true)
+        }
+
+        assertEquals(ShutdownResult.Success, result)
+        assertTrue("Active mmap session must be unloaded before deletion returns", unloaded.get())
+        assertEquals(ModelLoadState.Unloaded, controller.loadState.value)
+    }
 }
 

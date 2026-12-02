@@ -152,7 +152,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.shounak.localmeshai.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
@@ -173,7 +173,7 @@
 
         <receiver
             android:name=".receivers.UpdatePackageReplacedReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>

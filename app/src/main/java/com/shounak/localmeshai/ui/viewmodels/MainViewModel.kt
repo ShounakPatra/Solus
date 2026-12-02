@@ -736,6 +736,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (storeState is com.shounak.localmeshai.data.StoreLoadState.RecoveryRequired) {
                                 throw IllegalStateException("Store recovery required")
                             }
+                            if (com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isModelOrPathActive(bundle.id)) {
+                                val res = com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(bundle.id)
+                                if (res !is com.shounak.localmeshai.ai.ShutdownResult.Success) {
+                                    throw IllegalStateException("Cannot replace active model ${bundle.id}: runtime release failed ($res)")
+                                }
+                            }
                             val transaction = if (reservedDraft.stagedArtifactItem != null) {
                                 val stagedItem = reservedDraft.stagedArtifactItem
                                 modelDownloader.artifactStorage.beginTransaction(
@@ -978,10 +984,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DownloadController.getInstance(application).inferenceShutdownAwaiter = { modelId ->
             val target = availableModels.firstOrNull { it.id == modelId }
             var shutdownOk = true
-            val isTextActive = target != null && _selectedTextModelPath.value != null && (_selectedTextModelPath.value == target.localPath || _selectedTextModelPath.value == target.id || _selectedTextModelPath.value == modelId)
-            val isVisionActive = target != null && _selectedVisionModelPath.value != null && (_selectedVisionModelPath.value == target.localPath || _selectedVisionModelPath.value == target.id || _selectedVisionModelPath.value == modelId)
-            if (isTextActive || isVisionActive) {
-                val res = ModelRuntimeCoordinator.releaseAll()
+            val candidatePaths = buildList {
+                target?.localPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+                runCatching { modelDownloader.artifactStorage.getModelDir(modelId, create = false).canonicalPath }.getOrNull()?.let { add(it) }
+            }
+            val isTextActive = _selectedTextModelPath.value != null && (
+                _selectedTextModelPath.value == modelId ||
+                    (target != null && (_selectedTextModelPath.value == target.localPath || _selectedTextModelPath.value == target.id)) ||
+                    ModelRuntimeCoordinator.getActiveStableModelId(ModelRuntimeOwner.Chat) == modelId
+                )
+            val isVisionActive = _selectedVisionModelPath.value != null && (
+                _selectedVisionModelPath.value == modelId ||
+                    (target != null && (_selectedVisionModelPath.value == target.localPath || _selectedVisionModelPath.value == target.id)) ||
+                    ModelRuntimeCoordinator.getActiveStableModelId(ModelRuntimeOwner.Vision) == modelId
+                )
+            if (isTextActive || isVisionActive || ModelRuntimeCoordinator.isModelOrPathActive(modelId, candidatePaths)) {
+                val res = ModelRuntimeCoordinator.releaseMatchingModel(modelId, candidatePaths)
                 if (res == com.shounak.localmeshai.ai.ShutdownResult.Success) {
                     if (isTextActive) _selectedTextModelPath.value = null
                     if (isVisionActive) _selectedVisionModelPath.value = null

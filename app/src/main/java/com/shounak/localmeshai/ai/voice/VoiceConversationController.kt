@@ -19,6 +19,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +59,82 @@ internal object VoiceStartupGate {
     }
 }
 
+internal fun interface PcmReadSource {
+    fun read(dst: ShortArray, offsetInShorts: Int, sizeInShorts: Int): Int
+}
+
+internal suspend fun pumpPcmFrames(
+    frameSamples: Int = SileroVadDetector.FRAME_SAMPLES,
+    source: PcmReadSource,
+    shouldContinue: () -> Boolean,
+    onZeroReadDelay: suspend () -> Unit = { delay(8L) },
+    onFrameReady: suspend (frame: ShortArray) -> Unit
+) {
+    val pcmShorts = ShortArray(frameSamples)
+    var frameOffset = 0
+    while (shouldContinue()) {
+        val read = source.read(pcmShorts, frameOffset, pcmShorts.size - frameOffset)
+        if (read < 0) break
+        if (read == 0) {
+            onZeroReadDelay()
+            continue
+        }
+        frameOffset += read
+        if (frameOffset < pcmShorts.size) continue
+        frameOffset = 0
+        onFrameReady(pcmShorts)
+    }
+}
+
+internal data class QueuedVoiceSpeechItem(
+    val sentence: String,
+    val utteranceId: String,
+    val requestId: String
+)
+
+/**
+ * Serializes streamed sentence enqueues through one FIFO channel/worker so rapid LLM token
+ * bursts can never overtake each other before reaching TinyVoca.
+ */
+internal class SerializedVoiceSpeechQueue(
+    private val scope: CoroutineScope,
+    private val dispatch: suspend (QueuedVoiceSpeechItem) -> Unit
+) {
+    private val lock = Any()
+    private var channel: Channel<QueuedVoiceSpeechItem>? = null
+    private var workerJob: Job? = null
+
+    fun enqueue(item: QueuedVoiceSpeechItem) {
+        synchronized(lock) {
+            val activeChannel = channel
+            if (activeChannel != null && workerJob?.isActive == true) {
+                if (activeChannel.trySend(item).isSuccess) return
+            }
+            val nextChannel = Channel<QueuedVoiceSpeechItem>(Channel.UNLIMITED)
+            nextChannel.trySend(item)
+            channel = nextChannel
+            workerJob = scope.launch {
+                for (queued in nextChannel) {
+                    dispatch(queued)
+                }
+            }
+        }
+    }
+
+    fun reset() {
+        val oldChannel: Channel<QueuedVoiceSpeechItem>?
+        val oldWorker: Job?
+        synchronized(lock) {
+            oldChannel = channel
+            channel = null
+            oldWorker = workerJob
+            workerJob = null
+        }
+        oldChannel?.cancel()
+        oldWorker?.cancel()
+    }
+}
+
 /**
  * Orchestrates Milestone 2's Hands-Free Two-Way Offline Voice loop:
  * AudioRecord (VOICE_COMMUNICATION) -> Silero VAD + 250 ms PreRoll / ~500 ms hangover ->
@@ -72,7 +149,8 @@ class VoiceConversationController(
     private val ttsVoiceProvider: () -> String,
     private val ttsSpeedProvider: () -> Float,
     private val hfTokenProvider: () -> String?,
-    private val isLlmInitialized: () -> Boolean = hasChatModelReadyOrSelected
+    private val isLlmInitialized: () -> Boolean = hasChatModelReadyOrSelected,
+    private val sendDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main.immediate
 ) : VoiceStreamingObserver, AutoCloseable {
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,7 +160,12 @@ class VoiceConversationController(
     val uiState: StateFlow<VoiceModeUiState> = _uiState.asStateFlow()
 
     private val vadTurnState = VadTurnStateMachine()
+    private val vadLock = Any()
     private val sentenceChunker = SentenceSpeechChunker()
+    private var speechDispatcherOverride: (suspend (QueuedVoiceSpeechItem) -> Unit)? = null
+    private val speechQueue = SerializedVoiceSpeechQueue(controllerScope) { item ->
+        dispatchQueuedSpeechItem(item)
+    }
 
     private var captureJob: Job? = null
     private var turnJob: Job? = null
@@ -93,6 +176,7 @@ class VoiceConversationController(
     @Volatile private var audioRecord: AudioRecord? = null
 
     @Volatile private var activeVoiceRequestId: String? = null
+    @Volatile private var pendingDispatchProvisionalId: String? = null
     @Volatile private var isLlmStreamingForVoice = false
     private val sessionOpen = AtomicBoolean(false)
 
@@ -226,11 +310,14 @@ class VoiceConversationController(
             activeWhisper?.cancelActive()
             activeTurn?.cancel()
             activeCapture?.cancel()
+            speechQueue.reset()
             sentenceChunker.reset()
-            vadTurnState.reset()
+            synchronized(vadLock) {
+                vadTurnState.reset()
+            }
 
             if (hadActiveLlmTurn) {
-                controllerScope.launch(Dispatchers.Main.immediate) {
+                controllerScope.launch(sendDispatcher) {
                     runCatching { abortActiveChatTurn() }
                 }
             }
@@ -363,11 +450,77 @@ class VoiceConversationController(
     }
 
     fun toggleMute() {
-        _uiState.update { state ->
-            val nextMuted = !state.isMuted
-            if (nextMuted) vadTurnState.resetBargeInCounter()
-            state.copy(isMuted = nextMuted, micLevel = if (nextMuted) 0f else state.micLevel)
+        setMuted(!_uiState.value.isMuted)
+    }
+
+    fun setMuted(muted: Boolean) {
+        if (muted) {
+            // Reset VAD/pre-roll immediately so muting mid-utterance never leaves inSpeech stuck.
+            synchronized(vadLock) {
+                vadTurnState.reset()
+            }
         }
+        _uiState.update { state ->
+            state.copy(isMuted = muted, micLevel = if (muted) 0f else state.micLevel)
+        }
+    }
+
+    internal fun setSpeechDispatcherForTest(dispatcher: (suspend (QueuedVoiceSpeechItem) -> Unit)?) {
+        speechDispatcherOverride = dispatcher
+    }
+
+    internal fun feedVadFrameForTest(frame: FloatArray, speechProbability: Float, assistantBusy: Boolean): List<VadTurnEvent> {
+        return synchronized(vadLock) {
+            vadTurnState.processFrame(frame, speechProbability, assistantBusy)
+        }
+    }
+
+    internal suspend fun submitCleanTranscriptForTurn(cleanTranscript: String): Boolean {
+        val provisionalId = "voice_pending_${UUID.randomUUID()}"
+        sentenceChunker.reset()
+        speechQueue.reset()
+        isLlmStreamingForVoice = true
+        pendingDispatchProvisionalId = provisionalId
+        activeVoiceRequestId = provisionalId
+        _uiState.update {
+            it.copy(
+                phase = VoiceModePhase.Thinking,
+                lastUserTranscript = cleanTranscript,
+                streamingAssistantText = "",
+                turnCount = it.turnCount + 1
+            )
+        }
+
+        val reqId = try {
+            withContext(sendDispatcher) {
+                sendTranscriptToChat(cleanTranscript)
+            }
+        } catch (t: Throwable) {
+            pendingDispatchProvisionalId = null
+            if (activeVoiceRequestId == provisionalId) {
+                activeVoiceRequestId = null
+            }
+            isLlmStreamingForVoice = false
+            throw t
+        }
+        pendingDispatchProvisionalId = null
+        if (reqId.isNullOrBlank()) {
+            if (activeVoiceRequestId == provisionalId) {
+                activeVoiceRequestId = null
+                isLlmStreamingForVoice = false
+                _uiState.update {
+                    it.copy(
+                        phase = VoiceModePhase.Error,
+                        errorMessage = "Could not start chat turn. Ensure a chat model is selected."
+                    )
+                }
+            }
+            return false
+        }
+        if (activeVoiceRequestId == provisionalId) {
+            activeVoiceRequestId = reqId
+        }
+        return true
     }
 
     fun manualBargeInOrInterrupt() {
@@ -481,21 +634,27 @@ class VoiceConversationController(
                     )
                 }
 
-                val pcmShorts = ShortArray(SileroVadDetector.FRAME_SAMPLES)
                 val pcmFloats = FloatArray(SileroVadDetector.FRAME_SAMPLES)
                 var lastLevelEmitAt = 0L
+                var wasMuted = _uiState.value.isMuted
 
-                while (isActive && sessionOpen.get() && isLlmInitialized()) {
-                    val read = activeRecorder.read(pcmShorts, 0, pcmShorts.size)
-                    if (read <= 0) {
-                        delay(8L)
-                        continue
-                    }
-                    if (read < pcmShorts.size) continue
-
+                pumpPcmFrames(
+                    frameSamples = SileroVadDetector.FRAME_SAMPLES,
+                    source = PcmReadSource { dst, offsetInShorts, sizeInShorts ->
+                        activeRecorder.read(dst, offsetInShorts, sizeInShorts)
+                    },
+                    shouldContinue = { isActive && sessionOpen.get() && isLlmInitialized() }
+                ) { pcmShorts ->
                     val muted = _uiState.value.isMuted
+                    if (muted && !wasMuted) {
+                        synchronized(vadLock) {
+                            vadTurnState.reset()
+                        }
+                    }
+                    wasMuted = muted
+
                     var sumSq = 0.0
-                    for (i in 0 until read) {
+                    for (i in 0 until pcmShorts.size) {
                         val s = if (muted) 0f else (pcmShorts[i] / 32768.0f).coerceIn(-1f, 1f)
                         pcmFloats[i] = s
                         sumSq += (s * s).toDouble()
@@ -504,7 +663,7 @@ class VoiceConversationController(
                     val now = System.currentTimeMillis()
                     if (now - lastLevelEmitAt >= 48L) {
                         lastLevelEmitAt = now
-                        val rawRms = if (muted || read <= 0) 0.0 else sqrt(sumSq / read)
+                        val rawRms = if (muted || pcmShorts.isEmpty()) 0.0 else sqrt(sumSq / pcmShorts.size)
                         val visualLevel = if (muted || rawRms < 0.004) {
                             0f
                         } else {
@@ -513,7 +672,7 @@ class VoiceConversationController(
                         _uiState.update { it.copy(micLevel = visualLevel) }
                     }
 
-                    if (muted) continue
+                    if (muted) return@pumpPcmFrames
 
                     val speechProb = activeVad.predictProbability(pcmFloats)
                     val curPhase = _uiState.value.phase
@@ -521,7 +680,9 @@ class VoiceConversationController(
                         curPhase == VoiceModePhase.Speaking ||
                         curPhase == VoiceModePhase.Transcribing
 
-                    val events = vadTurnState.processFrame(pcmFloats, speechProb, assistantBusy = assistantBusy)
+                    val events = synchronized(vadLock) {
+                        vadTurnState.processFrame(pcmFloats, speechProb, assistantBusy = assistantBusy)
+                    }
                     for (ev in events) {
                         when (ev) {
                             VadTurnEvent.BargeInDetected -> triggerBargeIn()
@@ -569,14 +730,16 @@ class VoiceConversationController(
     private fun triggerBargeIn() {
         Log.i(TAG, "Voice barge-in triggered by user speech")
         activeVoiceRequestId = null
+        pendingDispatchProvisionalId = null
         isLlmStreamingForVoice = false
         turnJob?.cancel()
         turnJob = null
         whisperRecognizer?.cancelActive()
+        speechQueue.reset()
         sentenceChunker.reset()
         TinyVocaManager.getInstance(appContext).flushSpeech()
-        controllerScope.launch(Dispatchers.Main.immediate) {
-            abortActiveChatTurn()
+        controllerScope.launch(sendDispatcher) {
+            runCatching { abortActiveChatTurn() }
         }
         _uiState.update {
             it.copy(
@@ -585,6 +748,10 @@ class VoiceConversationController(
                 streamingAssistantText = ""
             )
         }
+    }
+
+    internal fun setSessionOpenForTest(open: Boolean) {
+        sessionOpen.set(open)
     }
 
     private fun handleCommittedSpeech(samples: FloatArray) {
@@ -611,31 +778,7 @@ class VoiceConversationController(
                     return@launch
                 }
 
-                sentenceChunker.reset()
-                isLlmStreamingForVoice = true
-                _uiState.update {
-                    it.copy(
-                        phase = VoiceModePhase.Thinking,
-                        lastUserTranscript = cleanTranscript,
-                        streamingAssistantText = "",
-                        turnCount = it.turnCount + 1
-                    )
-                }
-
-                val reqId = withContext(Dispatchers.Main.immediate) {
-                    sendTranscriptToChat(cleanTranscript)
-                }
-                if (reqId.isNullOrBlank()) {
-                    isLlmStreamingForVoice = false
-                    _uiState.update {
-                        it.copy(
-                            phase = VoiceModePhase.Error,
-                            errorMessage = "Could not start chat turn. Ensure a chat model is selected."
-                        )
-                    }
-                    return@launch
-                }
-                activeVoiceRequestId = reqId
+                submitCleanTranscriptForTurn(cleanTranscript)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -653,14 +796,25 @@ class VoiceConversationController(
         }
     }
 
+    private fun isMatchingOrAdoptingRequest(requestId: String): Boolean {
+        val current = activeVoiceRequestId ?: return false
+        if (current == requestId) return true
+        val provisional = pendingDispatchProvisionalId
+        if (provisional != null && current == provisional && requestId.isNotBlank()) {
+            activeVoiceRequestId = requestId
+            return true
+        }
+        return false
+    }
+
     override fun onStreamingAnswerSnapshot(requestId: String, fullAnswerText: String) {
-        if (!sessionOpen.get() || activeVoiceRequestId != requestId) return
+        if (!sessionOpen.get() || !isMatchingOrAdoptingRequest(requestId)) return
         _uiState.update { it.copy(streamingAssistantText = fullAnswerText) }
         val completedSentences = synchronized(sentenceChunker) {
             sentenceChunker.updateSnapshot(fullAnswerText)
         }
         if (completedSentences.isNotEmpty()) {
-            queueSentencesForSpeech(completedSentences)
+            queueSentencesForSpeech(completedSentences, requestId)
         }
     }
 
@@ -670,7 +824,7 @@ class VoiceConversationController(
         finalAnswerText: String,
         errorMessage: String?
     ) {
-        if (!sessionOpen.get() || activeVoiceRequestId != requestId) return
+        if (!sessionOpen.get() || !isMatchingOrAdoptingRequest(requestId)) return
         isLlmStreamingForVoice = false
 
         if (status == RequestTerminalStatus.Failed && finalAnswerText.isBlank()) {
@@ -694,10 +848,13 @@ class VoiceConversationController(
             val tail = sentenceChunker.flushRemainder()
             if (tail != null) extra + tail else extra
         }
+        if (finalAnswerText.isNotBlank()) {
+            _uiState.update { it.copy(streamingAssistantText = finalAnswerText) }
+        }
 
         if (tailSentences.isNotEmpty()) {
-            queueSentencesForSpeech(tailSentences)
-        } else {
+            queueSentencesForSpeech(tailSentences, requestId)
+        } else if (speechDispatcherOverride == null) {
             controllerScope.launch {
                 delay(120L)
                 val tts = TinyVocaManager.getInstance(appContext)
@@ -709,38 +866,51 @@ class VoiceConversationController(
         }
     }
 
-    private fun queueSentencesForSpeech(sentences: List<String>) {
-        val tts = TinyVocaManager.getInstance(appContext)
-        val voice = ttsVoiceProvider()
-        val speed = ttsSpeedProvider()
-        controllerScope.launch {
-            for (sentence in sentences) {
-                if (!sessionOpen.get() || activeVoiceRequestId == null) break
-                _uiState.update {
-                    it.copy(
-                        phase = VoiceModePhase.Speaking,
-                        activeSpeechChunk = sentence
-                    )
-                }
-                tts.enqueueSentence(
+    private fun queueSentencesForSpeech(sentences: List<String>, requestId: String) {
+        if (!sessionOpen.get() || sentences.isEmpty()) return
+        for (sentence in sentences) {
+            if (activeVoiceRequestId != requestId) break
+            speechQueue.enqueue(
+                QueuedVoiceSpeechItem(
                     sentence = sentence,
                     utteranceId = "voice_${UUID.randomUUID()}",
-                    voice = voice,
-                    speed = speed,
-                    onQueueEmpty = {
-                        if (sessionOpen.get() && !isLlmStreamingForVoice) {
-                            activeVoiceRequestId = null
-                            _uiState.update {
-                                it.copy(
-                                    phase = VoiceModePhase.Listening,
-                                    activeSpeechChunk = ""
-                                )
-                            }
-                        }
-                    }
+                    requestId = requestId
                 )
-            }
+            )
         }
+    }
+
+    private suspend fun dispatchQueuedSpeechItem(item: QueuedVoiceSpeechItem) {
+        if (!sessionOpen.get() || activeVoiceRequestId != item.requestId) return
+        _uiState.update {
+            it.copy(
+                phase = VoiceModePhase.Speaking,
+                activeSpeechChunk = item.sentence
+            )
+        }
+        val override = speechDispatcherOverride
+        if (override != null) {
+            override.invoke(item)
+            return
+        }
+        val tts = TinyVocaManager.getInstance(appContext)
+        tts.enqueueSentence(
+            sentence = item.sentence,
+            utteranceId = item.utteranceId,
+            voice = ttsVoiceProvider(),
+            speed = ttsSpeedProvider(),
+            onQueueEmpty = {
+                if (sessionOpen.get() && !isLlmStreamingForVoice) {
+                    activeVoiceRequestId = null
+                    _uiState.update {
+                        it.copy(
+                            phase = VoiceModePhase.Listening,
+                            activeSpeechChunk = ""
+                        )
+                    }
+                }
+            }
+        )
     }
 
     private suspend fun releaseCaptureResourcesLocked() {
@@ -763,6 +933,7 @@ class VoiceConversationController(
         val wasOpen = sessionOpen.getAndSet(false)
         val hadActiveLlmTurn = activeVoiceRequestId != null || isLlmStreamingForVoice
         activeVoiceRequestId = null
+        pendingDispatchProvisionalId = null
         isLlmStreamingForVoice = false
 
         val dlJob = downloadJob
@@ -780,11 +951,14 @@ class VoiceConversationController(
         activeWhisper?.cancelActive()
         activeTurn?.cancel()
         activeCapture?.cancel()
+        speechQueue.reset()
         sentenceChunker.reset()
-        vadTurnState.reset()
+        synchronized(vadLock) {
+            vadTurnState.reset()
+        }
 
         if (wasOpen && hadActiveLlmTurn) {
-            controllerScope.launch(Dispatchers.Main.immediate) {
+            controllerScope.launch(sendDispatcher) {
                 runCatching { abortActiveChatTurn() }
             }
         }

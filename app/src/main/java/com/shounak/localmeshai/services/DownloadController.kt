@@ -152,6 +152,23 @@ class DownloadController(
                 if (!canProceed) return@launch
 
                 try {
+                    val candidateModelPaths = listOfNotNull(
+                        runCatching { downloader.artifactStorage.getModelDir(request.modelId, create = false).canonicalPath }.getOrNull(),
+                        runCatching { downloader.artifactStorage.getStagingDir(request.modelId).canonicalPath }.getOrNull()
+                    )
+                    if (downloader.artifactStorage.getManifest(request.modelId) != null &&
+                        com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isModelOrPathActive(request.modelId, candidateModelPaths)) {
+                        val runtimeRelease = withTimeoutOrNull(20_000L) {
+                            com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(request.modelId, candidateModelPaths)
+                        }
+                        val awaiterOk = inferenceShutdownAwaiter?.let { awaiter ->
+                            withTimeoutOrNull(20_000L) { awaiter.invoke(request.modelId) } ?: false
+                        } ?: true
+                        if (runtimeRelease !is com.shounak.localmeshai.ai.ShutdownResult.Success || !awaiterOk) {
+                            throw IllegalStateException("Cannot replace model ${request.modelId}: active runtime could not be released")
+                        }
+                    }
+
                     val result = if (request.downloadSpec != null) {
                         downloader.downloadArtifactBundle(
                             spec = request.downloadSpec,
@@ -459,11 +476,19 @@ class DownloadController(
                 }
 
                 // Await inference shutdown before deleting published files
-                val shutdownOk = inferenceShutdownAwaiter?.let { awaiter ->
-                    withTimeoutOrNull(20_000L) {
-                        awaiter.invoke(modelId)
-                    } ?: false
-                } ?: true
+                val candidateModelPaths = listOfNotNull(
+                    runCatching { downloader.artifactStorage.getModelDir(modelId, create = false).canonicalPath }.getOrNull(),
+                    runCatching { downloader.artifactStorage.getStagingDir(modelId).canonicalPath }.getOrNull()
+                )
+                val runtimeShutdown = withTimeoutOrNull(20_000L) {
+                    com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(modelId, candidateModelPaths)
+                }
+                val shutdownOk = (runtimeShutdown is com.shounak.localmeshai.ai.ShutdownResult.Success) &&
+                    (inferenceShutdownAwaiter?.let { awaiter ->
+                        withTimeoutOrNull(20_000L) {
+                            awaiter.invoke(modelId)
+                        } ?: false
+                    } ?: true)
 
                 if (!shutdownOk) {
                     throw IllegalStateException("Cannot remove model $modelId: inference shutdown stalled or failed")

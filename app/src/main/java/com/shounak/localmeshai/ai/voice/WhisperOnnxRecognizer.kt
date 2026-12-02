@@ -21,6 +21,59 @@ import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.exp
+
+internal object WhisperGreedyDecoder {
+    /**
+     * Selects the next greedy BPE token strictly within `0..eosTokenId`. Control tokens strictly
+     * above [eosTokenId] (`<|startoftranscript|>`, `<|translate|>`, `<|transcribe|>`, `<|startoflm|>`,
+     * `<|startofprev|>`, `<|nospeech|>`, `<|notimestamps|>`, and timestamp tokens) are never eligible
+     * for text output.
+     *
+     * On `step == 0`, if [noSpeechTokenId] dominates over valid text/EOS logits (`prob > 0.6`),
+     * returns `-1` cleanly so pure silence stops before hallucinating text.
+     */
+    fun selectNextToken(
+        logits: FloatArray,
+        eosTokenId: Int,
+        suppressTokens: Set<Int> = emptySet(),
+        step: Int = 0,
+        noSpeechTokenId: Int = -1
+    ): Int {
+        if (logits.isEmpty() || eosTokenId < 0) return -1
+        val upper = minOf(logits.size - 1, eosTokenId)
+        var bestIdx = -1
+        var bestVal = Float.NEGATIVE_INFINITY
+        for (idx in 0..upper) {
+            if (idx in suppressTokens) continue
+            val v = logits[idx]
+            if (v.isFinite() && v > bestVal) {
+                bestVal = v
+                bestIdx = idx
+            }
+        }
+        if (step == 0 && noSpeechTokenId in logits.indices && logits[noSpeechTokenId].isFinite()) {
+            val noSpeechLogit = logits[noSpeechTokenId]
+            val maxLogit = maxOf(bestVal, noSpeechLogit)
+            if (maxLogit.isFinite()) {
+                val noSpeechExp = exp((noSpeechLogit - maxLogit).toDouble())
+                var expSum = noSpeechExp
+                for (idx in 0..upper) {
+                    if (idx in suppressTokens) continue
+                    val v = logits[idx]
+                    if (v.isFinite()) {
+                        expSum += exp((v - maxLogit).toDouble())
+                    }
+                }
+                val noSpeechProb = if (expSum > 0.0) noSpeechExp / expSum else 0.0
+                if (noSpeechProb > 0.6) {
+                    return -1
+                }
+            }
+        }
+        return bestIdx
+    }
+}
 
 /**
  * 100% offline quantized Whisper ONNX speech recognizer (`Xenova/whisper-tiny.en`).
@@ -158,6 +211,7 @@ class WhisperOnnxRecognizer(
                     val eos = CandleBridge.tokenId(tokenizerHandle, "<|endoftext|>")
                     val transcribeTok = CandleBridge.tokenId(tokenizerHandle, "<|transcribe|>")
                     val noTimestamps = CandleBridge.tokenId(tokenizerHandle, "<|notimestamps|>")
+                    val noSpeechTok = CandleBridge.tokenId(tokenizerHandle, "<|nospeech|>")
                     require(sot >= 0 && eos >= 0 && noTimestamps >= 0) {
                         "Required Whisper special tokens missing from tokenizer.json"
                     }
@@ -184,17 +238,13 @@ class WhisperOnnxRecognizer(
                     for (step in 0 until maxGenSteps) {
                         if (cancelFlag.get()) throw CancellationException("Transcription cancelled")
                         val logits = runDecoderStep(tokens, encoderHidden, runOptions)
-                        var bestIdx = -1
-                        var bestVal = Float.NEGATIVE_INFINITY
-                        val upper = minOf(logits.size - 1, noTimestamps)
-                        for (idx in 0..upper) {
-                            if (idx in suppressSet) continue
-                            val v = logits[idx]
-                            if (v.isFinite() && v > bestVal) {
-                                bestVal = v
-                                bestIdx = idx
-                            }
-                        }
+                        val bestIdx = WhisperGreedyDecoder.selectNextToken(
+                            logits = logits,
+                            eosTokenId = eos,
+                            suppressTokens = suppressSet,
+                            step = step,
+                            noSpeechTokenId = noSpeechTok
+                        )
                         if (bestIdx < 0 || bestIdx == eos) break
                         tokens.add(bestIdx)
                     }

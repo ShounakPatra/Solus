@@ -367,7 +367,8 @@ class ModelArtifactStorage(val rootDir: File) {
         val safeName = sanitizeFileName(relativeTargetName)
         val modelDir = getModelDir(sanitizedId, create = true)
         verifyContainment(rootDir, modelDir)
-        verifyContainment(modelDir, stagedSource)
+        val canonicalSource = validateExternalSourcePath(stagedSource)
+        val isInternalStagedSource = canonicalSource.toPath().startsWith(rootDir.canonicalFile.toPath())
 
         val genDirName = "gen_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
         val genDir = File(modelDir, genDirName)
@@ -382,16 +383,24 @@ class ModelArtifactStorage(val rootDir: File) {
         try {
 
             if (stagedSource.isDirectory) {
-                val moved = stagedSource.renameTo(genTarget)
-                if (!moved) {
+                if (isInternalStagedSource) {
+                    val moved = stagedSource.renameTo(genTarget)
+                    if (!moved) {
+                        stagedSource.copyRecursively(genTarget, overwrite = true)
+                        stagedSource.deleteRecursively()
+                    }
+                } else {
                     stagedSource.copyRecursively(genTarget, overwrite = true)
-                    stagedSource.deleteRecursively()
                 }
             } else {
-                val moved = stagedSource.renameTo(genTarget)
-                if (!moved) {
+                if (isInternalStagedSource) {
+                    val moved = stagedSource.renameTo(genTarget)
+                    if (!moved) {
+                        stagedSource.copyTo(genTarget, overwrite = true)
+                        stagedSource.delete()
+                    }
+                } else {
                     stagedSource.copyTo(genTarget, overwrite = true)
-                    stagedSource.delete()
                 }
             }
 
@@ -455,7 +464,9 @@ class ModelArtifactStorage(val rootDir: File) {
             return returnedArtifact
         } catch (e: Throwable) {
             if (!committed) {
-                if (e is kotlinx.coroutines.CancellationException) restoreStagedInputs(listOf(stagedSource to genTarget))
+                if (e is kotlinx.coroutines.CancellationException && isInternalStagedSource) {
+                    restoreStagedInputs(listOf(stagedSource to genTarget))
+                }
                 genDir.deleteRecursively()
             }
             throw e
@@ -622,16 +633,22 @@ class ModelArtifactStorage(val rootDir: File) {
                 if (isCancelled?.invoke() == true) {
                     throw kotlinx.coroutines.CancellationException("Bundle publication cancelled during staging")
                 }
+                val canonicalSource = validateExternalSourcePath(item.stagedFile)
+                val isInternalSource = canonicalSource.toPath().startsWith(rootDir.canonicalFile.toPath())
                 val safeName = targetName(item.relativeTargetName)
                 val genTarget = File(genDir, safeName)
                 verifyContainment(genDir, genTarget)
                 genTarget.parentFile?.let { check(it.isDirectory || it.mkdirs()) { "Cannot create pipeline component directory" } }
-                movedInputs.add(item.stagedFile to genTarget)
 
-                val moved = item.stagedFile.renameTo(genTarget)
-                if (!moved) {
+                if (isInternalSource) {
+                    movedInputs.add(item.stagedFile to genTarget)
+                    val moved = item.stagedFile.renameTo(genTarget)
+                    if (!moved) {
+                        item.stagedFile.copyTo(genTarget, overwrite = true)
+                        item.stagedFile.delete()
+                    }
+                } else {
                     item.stagedFile.copyTo(genTarget, overwrite = true)
-                    item.stagedFile.delete()
                 }
 
                 if (!item.expectedSha256.isNullOrBlank()) {
@@ -1186,6 +1203,17 @@ class ModelArtifactStorage(val rootDir: File) {
                 clean.substringAfterLast('/', defaultName)
             }
             return sanitizeFileName(rawName)
+        }
+
+        fun validateExternalSourcePath(target: File): File {
+            val raw = target.path
+            if (raw.isBlank() || raw.indexOf('\u0000') >= 0) {
+                throw SecurityException("Security violation: path traversal detected for target ${target.absolutePath}")
+            }
+            if (raw.replace('\\', '/').split('/').any { it == ".." }) {
+                throw SecurityException("Security violation: path traversal detected for target ${target.absolutePath}")
+            }
+            return target.canonicalFile
         }
 
         fun verifyContainment(parentDir: File, target: File) {

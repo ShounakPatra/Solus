@@ -408,4 +408,71 @@ class ModelArtifactStorageTest {
         assertTrue("Deletion block must have executed", executed)
         assertFalse(published.exists())
     }
+
+    @Test
+    fun externalUserStoragePath_isAcceptedWithoutTraversalRejection() {
+        val legitimateExternalPath = File("/storage/emulated/0/Download/model.gguf")
+        val resolved = ModelArtifactStorage.validateExternalSourcePath(legitimateExternalPath)
+        assertEquals(legitimateExternalPath.canonicalFile, resolved)
+
+        // Importing/publishing from an external directory outside filesDir/rootDir must not throw
+        val externalDir = tempFolder.newFolder("external_saf_downloads")
+        val externalFile = File(externalDir, "external_model.gguf").apply { writeText("external gguf payload") }
+
+        val published = storage.publishArtifact(
+            modelId = "external_saf_model",
+            stagedSource = externalFile,
+            relativeTargetName = "external_model.gguf",
+            sourceIdentity = "content://com.android.externalstorage/model.gguf"
+        )
+
+        assertTrue(published.exists())
+        assertEquals("external gguf payload", published.readText())
+        // External source outside rootDir must remain untouched
+        assertTrue("External source file must not be deleted", externalFile.exists())
+    }
+
+    @Test
+    fun pathTraversalInExternalAndInternalContainment_isRejected() {
+        try {
+            ModelArtifactStorage.validateExternalSourcePath(File("/storage/emulated/0/Download/../../etc/passwd"))
+            fail("Expected SecurityException for .. traversal in external path")
+        } catch (e: SecurityException) {
+            assertTrue(e.message?.contains("path traversal detected") == true)
+        }
+
+        try {
+            ModelArtifactStorage.verifyContainment(storageRoot, File(storageRoot, "../../etc/passwd"))
+            fail("Expected SecurityException for escaping app-private rootDir")
+        } catch (e: SecurityException) {
+            assertTrue(e.message?.contains("path traversal detected") == true)
+        }
+    }
+
+    @Test
+    fun fileProviderAuthorityAndUpdateReceiverSecurityAreConfiguredSafely() {
+        assertEquals(
+            "${com.shounak.localmeshai.BuildConfig.APPLICATION_ID}.fileprovider",
+            AttachmentViewerUtils.FILE_PROVIDER_AUTHORITY
+        )
+
+        val manifestFile = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Expected AndroidManifest.xml in project tree", manifestFile)
+        val manifestText = manifestFile!!.readText()
+        assertTrue(
+            "FileProvider authority must use \${applicationId}.fileprovider",
+            manifestText.contains("""android:authorities="${'$'}{applicationId}.fileprovider"""")
+        )
+        assertFalse(
+            "FileProvider authority must not hardcode applicationId",
+            manifestText.contains("""android:authorities="com.shounak.localmeshai.fileprovider"""")
+        )
+        assertTrue(
+            "UpdatePackageReplacedReceiver must not be exported",
+            manifestText.contains(Regex("""android:name="\.receivers\.UpdatePackageReplacedReceiver"[^>]*android:exported="false""""))
+        )
+    }
 }

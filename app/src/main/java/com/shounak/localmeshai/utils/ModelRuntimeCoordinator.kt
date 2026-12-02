@@ -266,6 +266,114 @@ object ModelRuntimeCoordinator {
         }
     }
 
+    fun isModelOrPathActive(
+        modelId: String?,
+        candidatePaths: Collection<String> = emptyList()
+    ): Boolean = synchronized(lock) {
+        val activeReg = activeOwner?.let { registrations[it] }
+        val toInspect = buildList {
+            if (activeReg != null) add(activeReg)
+            registrations.values.forEach { if (it !== activeReg) add(it) }
+        }
+        toInspect.any { reg -> matchesTarget(reg, modelId, candidatePaths) }
+    }
+
+    private fun pathsOverlap(pathA: String, pathB: String): Boolean {
+        if (pathA.isBlank() || pathB.isBlank()) return false
+        return runCatching {
+            val pA = java.io.File(pathA).canonicalFile.toPath().normalize()
+            val pB = java.io.File(pathB).canonicalFile.toPath().normalize()
+            pA == pB || pA.startsWith(pB) || pB.startsWith(pA)
+        }.getOrElse {
+            val normA = pathA.replace('\\', '/').trimEnd('/')
+            val normB = pathB.replace('\\', '/').trimEnd('/')
+            normA == normB || normA.startsWith("$normB/") || normB.startsWith("$normA/")
+        }
+    }
+
+    private fun matchesTarget(
+        reg: Registration,
+        modelId: String?,
+        candidatePaths: Collection<String>
+    ): Boolean {
+        val stableId = reg.stableModelIdProvider?.invoke().orEmpty()
+        val regPath = reg.modelPathProvider?.invoke().orEmpty()
+        val legacyIdentity = reg.loadedModelIdentity?.invoke().orEmpty()
+
+        if (!modelId.isNullOrBlank()) {
+            if (stableId == modelId || regPath == modelId || legacyIdentity == modelId) {
+                return true
+            }
+        }
+        return candidatePaths.any { candidate ->
+            candidate.isNotBlank() && (
+                (regPath.isNotBlank() && pathsOverlap(regPath, candidate)) ||
+                    (legacyIdentity.isNotBlank() && pathsOverlap(legacyIdentity, candidate))
+                )
+        }
+    }
+
+    /**
+     * Synchronously stops and releases any runtime owner whose loaded model ID or path overlaps
+     * [modelId] or [candidatePaths] before deleting or overwriting files on disk.
+     */
+    suspend fun releaseMatchingModel(
+        modelId: String?,
+        candidatePaths: Collection<String> = emptyList()
+    ): ShutdownResult = withContext(Dispatchers.IO) {
+        val matchingBeforeLock = synchronized(lock) {
+            registrations.entries
+                .filter { (_, reg) -> matchesTarget(reg, modelId, candidatePaths) }
+                .map { it.key to it.value }
+        }
+        if (matchingBeforeLock.isEmpty()) {
+            return@withContext ShutdownResult.Success
+        }
+
+        matchingBeforeLock.forEach { (_, reg) -> reg.stop() }
+
+        operations.withLock {
+            val targets = synchronized(lock) {
+                registrations.entries
+                    .filter { (_, reg) -> matchesTarget(reg, modelId, candidatePaths) }
+                    .map { it.key to it.value }
+            }
+            if (targets.isEmpty()) {
+                return@withLock ShutdownResult.Success
+            }
+
+            val callbacksToFire = mutableListOf<Pair<((RegistrationToken) -> Unit), RegistrationToken>>()
+            var aggregateResult: ShutdownResult = ShutdownResult.Success
+
+            for ((owner, target) in targets) {
+                val res = withTimeoutOrNull(10_000L) {
+                    try {
+                        target.release()
+                    } catch (e: Throwable) {
+                        ShutdownResult.Failed(e)
+                    }
+                } ?: ShutdownResult.TimedOut
+
+                if (res !is ShutdownResult.Success) {
+                    if (aggregateResult is ShutdownResult.Success) {
+                        aggregateResult = res
+                    }
+                } else {
+                    synchronized(lock) {
+                        if (activeOwner == owner) {
+                            activeOwner = null
+                            _isRuntimeBusy.value = false
+                        }
+                    }
+                    target.onReleased?.let { cb -> callbacksToFire.add(cb to target.token) }
+                }
+            }
+
+            callbacksToFire.forEach { (cb, tok) -> cb.invoke(tok) }
+            aggregateResult
+        }
+    }
+
     suspend fun releaseAll(): ShutdownResult = withContext(Dispatchers.IO) {
         // 1. Signal stop to all registered runtimes outside operationGate
         val targets = synchronized(lock) {

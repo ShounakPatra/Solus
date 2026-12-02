@@ -228,11 +228,31 @@ object ModelRemovalCoordinator {
             )
         }
         try {
-            // 1. Reserve and obtain truthful runtime shutdown if model is active
-            if (isModelSelected(model.id) || ModelRuntimeCoordinator.getActiveStableModelId(ModelRuntimeOwner.Benchmark) == model.id ||
-                (model.localPath != null && ModelRuntimeCoordinator.getActiveModelPath(ModelRuntimeOwner.Benchmark) == model.localPath)) {
+            val safeName = runCatching { ModelArtifactStorage.sanitizeFileName(model.fileName) }.getOrNull()
+            val sanitizedId = runCatching { ModelArtifactStorage.sanitizeId(model.id) }.getOrNull() ?: model.id
+            val isolatedDir = downloader.artifactStorage.getModelDir(sanitizedId, create = false)
+            val stagingDir = downloader.artifactStorage.getStagingDir(sanitizedId)
+
+            val candidateRuntimePaths = buildList {
+                model.localPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+                runCatching { isolatedDir.canonicalPath }.getOrNull()?.let { add(it) }
+                runCatching { stagingDir.canonicalPath }.getOrNull()?.let { add(it) }
+                model.bundle?.allArtifacts?.forEach { artifact ->
+                    val loc = artifact.source.location
+                    if (loc.isNotBlank()) add(loc)
+                }
+            }
+
+            // 1. Reserve and obtain truthful runtime shutdown if model is selected or active/mmapped
+            val runtimeMatches = isModelSelected(model.id) ||
+                ModelRuntimeCoordinator.isModelOrPathActive(model.id, candidateRuntimePaths)
+            if (runtimeMatches) {
                 val shutdownResult = withTimeoutOrNull(10_000L) {
-                    ModelRuntimeCoordinator.releaseAll()
+                    if (isModelSelected(model.id)) {
+                        ModelRuntimeCoordinator.releaseAll()
+                    } else {
+                        ModelRuntimeCoordinator.releaseMatchingModel(model.id, candidateRuntimePaths)
+                    }
                 } ?: ShutdownResult.TimedOut
                 if (shutdownResult !is ShutdownResult.Success) {
                     return@withContext RemovalResult.Failure(
@@ -243,11 +263,6 @@ object ModelRemovalCoordinator {
             }
 
             // 2. Identify owned app-managed artifact paths
-            val safeName = runCatching { ModelArtifactStorage.sanitizeFileName(model.fileName) }.getOrNull()
-            val sanitizedId = runCatching { ModelArtifactStorage.sanitizeId(model.id) }.getOrNull() ?: model.id
-            val isolatedDir = downloader.artifactStorage.getModelDir(sanitizedId, create = false)
-            val stagingDir = downloader.artifactStorage.getStagingDir(sanitizedId)
-
             val canonicalPaths = mutableListOf<String>()
             if (isolatedDir.exists()) {
                 canonicalPaths.add(isolatedDir.canonicalPath)

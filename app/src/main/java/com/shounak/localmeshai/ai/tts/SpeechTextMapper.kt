@@ -99,14 +99,20 @@ object SpeechTextMapper {
         var i = 0
         var atLineStart = true
         var inInlineCode = false
+        var activeInlineMathClose = -1
 
         while (i < n) {
             val ch = rawDisplayText[i]
+
+            if (activeInlineMathClose in 0 until i) {
+                activeInlineMathClose = -1
+            }
 
             // 1. Strip <think>...</think> blocks cleanly.
             if (ch == '<' && THINK_OPEN_REGEX.matchAt(rawDisplayText, i) != null) {
                 val close = THINK_CLOSE_REGEX.find(rawDisplayText, i + 7)
                 i = if (close != null) close.range.last + 1 else n
+                activeInlineMathClose = -1
                 emitSpaceBoundary()
                 atLineStart = true
                 continue
@@ -117,6 +123,7 @@ object SpeechTextMapper {
                 val endFence = rawDisplayText.indexOf("```", i + 3)
                 emitSynthetic(" Code block omitted. ")
                 i = if (endFence >= 0) endFence + 3 else n
+                activeInlineMathClose = -1
                 atLineStart = false
                 continue
             }
@@ -127,17 +134,27 @@ object SpeechTextMapper {
                 if (endMath >= 0) {
                     emitSpaceBoundary()
                     i = endMath + 2
+                    activeInlineMathClose = -1
                     atLineStart = false
                     continue
                 }
             }
 
-            // 4. Inline math delimiter $...$ -> strip delimiters, keep readable inner content.
+            // 4. Inline math delimiter $...$ -> strip delimiters only when it is true LaTeX math,
+            // preserving currency amounts like "$5 and $10" intact with exact character offsets.
             if (!inInlineCode && ch == '$') {
-                val endMath = rawDisplayText.indexOf('$', i + 1)
-                if (endMath > i + 1 && !rawDisplayText.substring(i + 1, endMath).contains('\n')) {
+                if (i == activeInlineMathClose) {
+                    activeInlineMathClose = -1
                     i++
                     continue
+                }
+                if (activeInlineMathClose < 0) {
+                    val endMath = findInlineMathCloseIndex(rawDisplayText, i)
+                    if (endMath > i + 1) {
+                        activeInlineMathClose = endMath
+                        i++
+                        continue
+                    }
                 }
             }
 
@@ -393,5 +410,29 @@ object SpeechTextMapper {
         val prev = if (index > 0) text[index - 1] else ' '
         val next = if (index + 1 < text.length) text[index + 1] else ' '
         return !prev.isLetterOrDigit() || !next.isLetterOrDigit()
+    }
+
+    private fun findInlineMathCloseIndex(text: String, openDollarIdx: Int): Int {
+        val endMath = text.indexOf('$', openDollarIdx + 1)
+        if (endMath <= openDollarIdx + 1 || endMath + 1 <= openDollarIdx + 1) return -1
+        if (openDollarIdx > 0 && text[openDollarIdx - 1] == '\\') return -1
+        if (text[endMath - 1] == '\\') return -1
+        if (endMath + 1 < text.length && text[endMath + 1] == '$') return -1
+
+        val first = text[openDollarIdx + 1]
+        val last = text[endMath - 1]
+        // Currency or invalid inline math guards:
+        // - opening '$' followed by whitespace, digit, comma, or period (e.g. "$5", "$10.50", "$ x")
+        // - closing '$' preceded by whitespace (e.g. "$5 and $10")
+        // - closing '$' immediately followed by a digit (e.g. "$5-$10")
+        if (first.isWhitespace() || first.isDigit() || first == ',' || first == '.') return -1
+        if (last.isWhitespace()) return -1
+        if (endMath + 1 < text.length && text[endMath + 1].isDigit()) return -1
+
+        for (idx in (openDollarIdx + 1) until endMath) {
+            val c = text[idx]
+            if (c == '\n' || c == '\r') return -1
+        }
+        return endMath
     }
 }

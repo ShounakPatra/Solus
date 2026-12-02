@@ -334,7 +334,7 @@ private fun shareAsSolusChatFile(context: Context, snapshot: ShareableChatSnapsh
         val safeTitle = payload.title.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').take(48).ifEmpty { "solus_chat" }
         val outFile = File(exportDir, "$safeTitle.soluschat")
         outFile.writeBytes(ChatShareCodec.encodeToSolusChatBytes(payload))
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val uri = FileProvider.getUriForFile(context, "${com.shounak.localmeshai.BuildConfig.APPLICATION_ID}.fileprovider", outFile)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/octet-stream"
             putExtra(Intent.EXTRA_STREAM, uri)

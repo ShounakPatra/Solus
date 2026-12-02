@@ -37,7 +37,8 @@ fun computeSegmentRangesInDisplayText(
     if (displayText.isEmpty() || segments.isEmpty()) return List(segments.size) { IntRange.EMPTY }
     val ranges = ArrayList<IntRange>(segments.size)
     var cursor = 0
-    for (segment in segments) {
+    for (segIdx in segments.indices) {
+        val segment = segments[segIdx]
         when (segment) {
             is ModelAnswerSegment.Text -> {
                 val trimmed = segment.text.trim('\n')
@@ -50,14 +51,20 @@ fun computeSegmentRangesInDisplayText(
                         ranges.add(found until end)
                         cursor = end
                     } else {
-                        // Fallback anchor on first line / first token when math symbols normalized inline.
-                        val anchor = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.take(16).orEmpty()
-                        val approxStart = if (anchor.isNotEmpty()) {
-                            displayText.indexOf(anchor, startIndex = cursor).takeIf { it >= 0 } ?: cursor
-                        } else {
-                            cursor
-                        }
-                        val approxEnd = (approxStart + trimmed.length).coerceAtMost(displayText.length)
+                        val approxStart = findApproximateStart(displayText, trimmed, cursor)
+                        val nextBoundary = findNextStructuralBoundary(
+                            displayText = displayText,
+                            segments = segments,
+                            nextIndex = segIdx + 1,
+                            searchFrom = approxStart
+                        )
+                        val approxEnd = findApproximateEnd(
+                            displayText = displayText,
+                            trimmed = trimmed,
+                            approxStart = approxStart,
+                            nextBoundary = nextBoundary,
+                            isLastSegment = segIdx == segments.lastIndex
+                        )
                         ranges.add(approxStart until approxEnd)
                         cursor = approxEnd
                     }
@@ -336,6 +343,98 @@ private fun findClosingCharOnLine(text: String, start: Int, target: Char): Int {
         i++
     }
     return -1
+}
+
+private fun findApproximateStart(
+    displayText: String,
+    trimmed: String,
+    cursor: Int
+): Int {
+    val firstLine = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    if (firstLine.isNotEmpty()) {
+        val candidates = listOfNotNull(
+            firstLine.take(24).takeIf { it.isNotEmpty() },
+            firstLine.take(12).takeIf { it.isNotEmpty() },
+            firstLine.split(Regex("""\s+""")).firstOrNull { it.length >= 2 }
+        )
+        for (candidate in candidates) {
+            val idx = displayText.indexOf(candidate, startIndex = cursor)
+            if (idx >= 0) return idx
+        }
+    }
+    var idx = cursor
+    while (idx < displayText.length && (displayText[idx] == '\n' || displayText[idx] == '\r')) {
+        idx++
+    }
+    return idx.coerceIn(cursor, displayText.length)
+}
+
+private fun findNextStructuralBoundary(
+    displayText: String,
+    segments: List<ModelAnswerSegment>,
+    nextIndex: Int,
+    searchFrom: Int
+): Int {
+    for (idx in nextIndex until segments.size) {
+        when (val seg = segments[idx]) {
+            is ModelAnswerSegment.Code -> {
+                val fenceIdx = displayText.indexOf("```", startIndex = searchFrom)
+                if (fenceIdx >= searchFrom) return fenceIdx
+            }
+            is ModelAnswerSegment.DisplayMath -> {
+                val mathIdx = displayText.indexOf("$$", startIndex = searchFrom)
+                if (mathIdx >= searchFrom) return mathIdx
+            }
+            is ModelAnswerSegment.Text -> {
+                val firstLine = seg.text.trim('\n').lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                val token = firstLine.take(16).takeIf { it.isNotEmpty() }
+                if (token != null) {
+                    val found = displayText.indexOf(token, startIndex = searchFrom)
+                    if (found > searchFrom) return found
+                }
+            }
+            is ModelAnswerSegment.InlineMathListItem -> Unit
+        }
+    }
+    return displayText.length
+}
+
+private fun findApproximateEnd(
+    displayText: String,
+    trimmed: String,
+    approxStart: Int,
+    nextBoundary: Int,
+    isLastSegment: Boolean
+): Int {
+    val bound = nextBoundary.coerceIn(approxStart, displayText.length)
+    val lastLine = trimmed.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty()
+    if (lastLine.isNotEmpty() && bound > approxStart) {
+        val candidates = listOfNotNull(
+            lastLine.takeLast(minOf(24, lastLine.length)).takeIf { it.isNotEmpty() },
+            lastLine.takeLast(minOf(12, lastLine.length)).takeIf { it.isNotEmpty() },
+            lastLine.split(Regex("""\s+""")).lastOrNull { it.length >= 2 }
+        )
+        val region = displayText.substring(approxStart, bound)
+        for (candidate in candidates) {
+            val relIdx = region.lastIndexOf(candidate)
+            if (relIdx >= 0) {
+                var endIdx = approxStart + relIdx + candidate.length
+                while (endIdx < bound && displayText[endIdx] != '\n' && displayText[endIdx] != '\r' && !displayText[endIdx].isWhitespace()) {
+                    endIdx++
+                }
+                return endIdx.coerceIn(approxStart, bound)
+            }
+        }
+    }
+    var trimmedBound = bound
+    while (trimmedBound > approxStart && (displayText[trimmedBound - 1] == '\n' || displayText[trimmedBound - 1] == '\r')) {
+        trimmedBound--
+    }
+    return if (trimmedBound > approxStart || isLastSegment) {
+        trimmedBound.coerceIn(approxStart, displayText.length)
+    } else {
+        (approxStart + trimmed.length).coerceIn(approxStart, bound)
+    }
 }
 
 private fun isUnderscoreEmphasisEdge(text: String, index: Int): Boolean {

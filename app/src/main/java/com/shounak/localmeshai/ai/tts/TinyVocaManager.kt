@@ -636,6 +636,7 @@ class TinyVocaManager internal constructor(
         queuePlaybackJob = scope.launch(Dispatchers.IO) {
             var track: AudioTrack? = null
             val timelineRef = AtomicReference<List<WordSampleSpan>>(emptyList())
+            val segmentsRef = AtomicReference<List<PlaybackUtteranceSegment>>(emptyList())
             val totalWrittenSamples = java.util.concurrent.atomic.AtomicLong(0L)
             val currentMsgIdRef = AtomicReference<String?>(null)
             var syncJob: Job? = null
@@ -652,10 +653,15 @@ class TinyVocaManager internal constructor(
                         continue
                     }
 
-                    currentMsgIdRef.set(item.utteranceId)
+                    val hadBufferedSegments = segmentsRef.get().isNotEmpty()
+                    if (!hadBufferedSegments) {
+                        currentMsgIdRef.set(item.utteranceId)
+                    }
                     withContext(Dispatchers.Main.immediate) {
                         _isSpeaking.value = true
-                        _currentSpeakingId.value = item.utteranceId
+                        if (!hadBufferedSegments && _currentSpeakingId.value.isNullOrBlank()) {
+                            _currentSpeakingId.value = item.utteranceId
+                        }
                     }
 
                     for (utt in utterances) {
@@ -670,6 +676,7 @@ class TinyVocaManager internal constructor(
                             syncJob = launchPlaybackSyncMonitor(
                                 track = track,
                                 timelineRef = timelineRef,
+                                segmentsRef = segmentsRef,
                                 totalSamplesProvider = { totalWrittenSamples.get() },
                                 messageIdProvider = { currentMsgIdRef.get().orEmpty() }
                             )
@@ -680,10 +687,20 @@ class TinyVocaManager internal constructor(
                             utterance = utt,
                             durations = synth.durations,
                             audioSampleCount = synth.sampleCount,
-                            cumulativeSampleOffset = offset
+                            cumulativeSampleOffset = offset,
+                            utteranceId = item.utteranceId
                         )
                         if (spans.isNotEmpty()) {
                             timelineRef.set(timelineRef.get() + spans)
+                        }
+                        if (synth.sampleCount > 0L) {
+                            segmentsRef.set(
+                                segmentsRef.get() + PlaybackUtteranceSegment(
+                                    startSample = offset,
+                                    endSample = offset + synth.sampleCount,
+                                    utteranceId = item.utteranceId
+                                )
+                            )
                         }
                         writePcmBlocking(track, synth.pcm16)
                         totalWrittenSamples.addAndGet(synth.sampleCount)
@@ -700,6 +717,7 @@ class TinyVocaManager internal constructor(
                         if (activeAudioTrack === track) activeAudioTrack = null
                         track = null
                         timelineRef.set(emptyList())
+                        segmentsRef.set(emptyList())
                         totalWrittenSamples.set(0L)
                         withContext(Dispatchers.Main.immediate) {
                             if (pendingQueuedUtterances.isEmpty()) {
@@ -878,20 +896,23 @@ class TinyVocaManager internal constructor(
     private fun launchPlaybackSyncMonitor(
         track: AudioTrack,
         timelineRef: AtomicReference<List<WordSampleSpan>>,
+        segmentsRef: AtomicReference<List<PlaybackUtteranceSegment>>,
         totalSamplesProvider: () -> Long,
         messageIdProvider: () -> String
     ): Job = scope.launch(Dispatchers.Default) {
         monitorPlaybackHeadAndEmitHighlights(
             track = track,
             messageIdProvider = messageIdProvider,
-            timelineRef = timelineRef
+            timelineRef = timelineRef,
+            segmentsRef = segmentsRef
         )
     }
 
     private suspend fun monitorPlaybackHeadAndEmitHighlights(
         track: AudioTrack,
         messageIdProvider: () -> String,
-        timelineRef: AtomicReference<List<WordSampleSpan>>
+        timelineRef: AtomicReference<List<WordSampleSpan>>,
+        segmentsRef: AtomicReference<List<PlaybackUtteranceSegment>> = AtomicReference(emptyList())
     ) {
         val timestamp = AudioTimestamp()
         var lastMonotonicSample = 0L
@@ -912,20 +933,18 @@ class TinyVocaManager internal constructor(
             )
             lastMonotonicSample = currentSample
 
-            val span = SpeechTimelineBuilder.findWordAtSample(timelineRef.get(), currentSample)
-            val candidate = if (span != null && span.word.hasDisplaySpan) {
-                SpeechHighlightState(
-                    messageId = messageIdProvider(),
-                    activeWordStart = span.word.displayStart,
-                    activeWordEnd = span.word.displayEnd,
-                    activeSentenceRange = span.sentenceRange,
-                    wordIndex = span.word.wordIndex,
-                    word = span.word.word
-                )
-            } else {
-                null
+            val resolved = resolvePlaybackHighlightState(
+                timeline = timelineRef.get(),
+                segments = segmentsRef.get(),
+                currentSample = currentSample,
+                fallbackMessageId = messageIdProvider()
+            )
+            val activeUtteranceId = resolved.first
+            if (activeUtteranceId.isNotBlank() && _currentSpeakingId.value != activeUtteranceId) {
+                _currentSpeakingId.value = activeUtteranceId
             }
 
+            val candidate = resolved.second
             if (candidate != lastEmitted) {
                 lastEmitted = candidate
                 _speechHighlightState.value = candidate
@@ -1031,6 +1050,32 @@ class TinyVocaManager internal constructor(
             t = t.replace(Regex("""[#*_~>]+"""), " ")
             t = t.replace(Regex("""\s+"""), " ").trim()
             return t
+        }
+
+        internal fun resolvePlaybackHighlightState(
+            timeline: List<WordSampleSpan>,
+            segments: List<PlaybackUtteranceSegment>,
+            currentSample: Long,
+            fallbackMessageId: String
+        ): Pair<String, SpeechHighlightState?> {
+            val span = SpeechTimelineBuilder.findWordAtSample(timeline, currentSample)
+            val segment = SpeechTimelineBuilder.findSegmentAtSample(segments, currentSample)
+            val activeUtteranceId = span?.utteranceId?.takeIf { it.isNotBlank() }
+                ?: segment?.utteranceId?.takeIf { it.isNotBlank() }
+                ?: fallbackMessageId
+            val highlight = if (span != null && span.word.hasDisplaySpan) {
+                SpeechHighlightState(
+                    messageId = activeUtteranceId,
+                    activeWordStart = span.word.displayStart,
+                    activeWordEnd = span.word.displayEnd,
+                    activeSentenceRange = span.sentenceRange,
+                    wordIndex = span.word.wordIndex,
+                    word = span.word.word
+                )
+            } else {
+                null
+            }
+            return activeUtteranceId to highlight
         }
 
         internal fun resolveLatencyCompensatedSample(

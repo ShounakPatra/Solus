@@ -35,7 +35,6 @@ set(LLAMA_BUILD_COMMIT "${SOLUS_LLAMA_UPSTREAM_COMMIT}")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Configure llama.cpp / ggml options before adding subdirectory
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static llama libs" FORCE)
 set(LLAMA_BUILD_COMMON ON CACHE BOOL "Build common utils library" FORCE)
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "Build tools/mtmd library standalone" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Build tests" FORCE)
@@ -50,19 +49,31 @@ set(LLAMA_SUBPROCESS OFF CACHE BOOL "Use subprocess" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "Enable video support in mtmd" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "Use OpenMP" FORCE)
 set(GGML_VULKAN ON CACHE BOOL "Use Vulkan" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "Disable host-probed flags during cross-compilation" FORCE)
 
 # Accelerator & CPU optimization options
 option(SOLUS_ENABLE_QNN_NPU "Enable Qualcomm Hexagon/QNN NPU backend in llama.cpp when Hexagon SDK is configured" OFF)
-option(SOLUS_ENABLE_ARM_DOTPROD "Enable ARMv8.2-A dotprod and fp16 SIMD kernels for arm64-v8a" ON)
-option(SOLUS_ENABLE_ARM_I8MM "Enable ARMv8.6-A i8mm matrix kernels for arm64-v8a (opt-in)" OFF)
+option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build all ARMv8 CPU backend variants with runtime hardware feature dispatch" ON)
 set(SOLUS_KLEIDIAI_SOURCE_DIR "" CACHE PATH "Optional offline KleidiAI source path to avoid network fetches")
 
-if (ANDROID_ABI STREQUAL "arm64-v8a" AND NOT GGML_CPU_ARM_ARCH)
-    if (SOLUS_ENABLE_ARM_I8MM)
-        set(GGML_CPU_ARM_ARCH "armv8.6-a+fp16+dotprod+i8mm" CACHE STRING "Target ARM architecture features" FORCE)
-    elseif (SOLUS_ENABLE_ARM_DOTPROD)
-        set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16+dotprod" CACHE STRING "Target ARM architecture features" FORCE)
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    if (SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS)
+        # Dynamic backend loading allows shipping baseline ARMv8-A alongside ARMv8.2+ variants
+        # selected at runtime via getauxval(AT_HWCAP) instead of crashing ARMv8.0/8.1 devices with SIGILL.
+        set(GGML_CPU_ARM_ARCH "" CACHE STRING "Disabled when GGML_CPU_ALL_VARIANTS is ON" FORCE)
+        set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared libs for dynamic ggml backends" FORCE)
+        set(GGML_BACKEND_DL ON CACHE BOOL "Enable dynamic backend loading for CPU feature dispatch" FORCE)
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "Build all ARMv8 CPU feature variants" FORCE)
+    else()
+        set(GGML_BACKEND_DL OFF CACHE BOOL "Disable dynamic backend loading" FORCE)
+        set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "Disable multi-variant CPU backends" FORCE)
+        set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static llama libs" FORCE)
+        if (NOT GGML_CPU_ARM_ARCH)
+            set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "Baseline ARMv8-A architecture" FORCE)
+        endif()
     endif()
+elseif (NOT DEFINED BUILD_SHARED_LIBS)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static llama libs" FORCE)
 endif()
 
 if (SOLUS_KLEIDIAI_SOURCE_DIR AND EXISTS "${SOLUS_KLEIDIAI_SOURCE_DIR}/CMakeLists.txt")
@@ -115,13 +126,17 @@ set(Vulkan_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include" CAC
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include")
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/spirv-headers/include")
 
-# Add optimizations and release mode definitions for all targets including llama.cpp and ggml
-add_compile_options(-O3 -DNDEBUG -ffunction-sections -fdata-sections)
+# Add optimizations and release mode definitions for Release configurations only so Debug remains debuggable
+add_compile_options(
+    $<$<CONFIG:Release>:-O3>
+    $<$<CONFIG:Release>:-DNDEBUG>
+    $<$<CONFIG:Release>:-ffunction-sections>
+    $<$<CONFIG:Release>:-fdata-sections>
+)
 
 # Interprocedural Optimization (LTO) for Release and RelWithDebInfo configurations
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
     list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-    set(CMAKE_ANDROID_NDK_VERSION "28.2" CACHE STRING "" FORCE)
     set(CMAKE_C_COMPILE_OPTIONS_IPO "-flto=thin")
     set(CMAKE_CXX_COMPILE_OPTIONS_IPO "-flto=thin")
     set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld")

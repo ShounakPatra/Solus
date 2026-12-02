@@ -644,7 +644,7 @@ object CrashReportManager {
             val targetFile = existing ?: File(dir, "solus_crash_${report.timestamp}.txt").apply {
                 writeText(CrashLogSanitizer.sanitize(report.details))
             }
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
+            FileProvider.getUriForFile(context, "${com.shounak.localmeshai.BuildConfig.APPLICATION_ID}.fileprovider", targetFile)
         }.onFailure {
             Log.w(TAG, "Failed to export crash report .txt via FileProvider: ${it.message}")
         }.getOrNull()

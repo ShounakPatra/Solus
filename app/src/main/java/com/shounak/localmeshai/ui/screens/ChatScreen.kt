@@ -1047,7 +1047,7 @@ fun ChatScreen(
                 try {
                     val uri = androidx.core.content.FileProvider.getUriForFile(
                         context,
-                        "${context.packageName}.fileprovider",
+                        "${com.shounak.localmeshai.BuildConfig.APPLICATION_ID}.fileprovider",
                         targetFile
                     )
                     val bmp = loadBitmap(context, uri)

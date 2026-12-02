@@ -147,6 +147,18 @@ open class ModelDownloader(
     }
 
     fun deleteDownload(modelId: String, fileName: String, packageType: ModelPackage) {
+        val candidatePaths = listOfNotNull(
+            runCatching { artifactStorage.getModelDir(modelId, create = false).canonicalPath }.getOrNull(),
+            runCatching { artifactStorage.getStagingDir(modelId).canonicalPath }.getOrNull()
+        )
+        if (ModelRuntimeCoordinator.isModelOrPathActive(modelId, candidatePaths)) {
+            val res = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                ModelRuntimeCoordinator.releaseMatchingModel(modelId, candidatePaths)
+            }
+            if (res !is com.shounak.localmeshai.ai.ShutdownResult.Success) {
+                throw IllegalStateException("Cannot delete active model $modelId: runtime release failed ($res)")
+            }
+        }
         deleteStagingDownload(modelId, fileName)
         artifactStorage.deleteModel(modelId)
     }

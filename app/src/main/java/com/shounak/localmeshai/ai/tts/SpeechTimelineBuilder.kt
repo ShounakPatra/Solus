@@ -10,7 +10,8 @@ data class WordSampleSpan(
     val sentenceDisplayStart: Int,
     val sentenceDisplayEnd: Int,
     val startSample: Long,
-    val endSample: Long
+    val endSample: Long,
+    val utteranceId: String = ""
 ) {
     val sentenceRange: IntRange
         get() = if (sentenceDisplayStart >= 0 && sentenceDisplayEnd > sentenceDisplayStart) {
@@ -19,6 +20,15 @@ data class WordSampleSpan(
             IntRange.EMPTY
         }
 }
+
+/**
+ * Tracks which queued [utteranceId] owns a contiguous `[startSample, endSample)` slice in `AudioTrack`.
+ */
+data class PlaybackUtteranceSegment(
+    val startSample: Long,
+    val endSample: Long,
+    val utteranceId: String
+)
 
 /**
  * Sample-exact word highlight snapshot emitted only when the active word changes.
@@ -52,11 +62,13 @@ object SpeechTimelineBuilder {
         utterance: PhonemizedUtterance,
         durations: LongArray?,
         audioSampleCount: Long,
-        cumulativeSampleOffset: Long = 0L
+        cumulativeSampleOffset: Long = 0L,
+        utteranceId: String = ""
     ): List<WordSampleSpan> {
         val tokenCount = utterance.tokenIds.size
         if (tokenCount == 0 || utterance.wordRanges.isEmpty()) return emptyList()
 
+        val clampedAudioSamples = audioSampleCount.coerceAtLeast(0L)
         val prefixSamples = LongArray(tokenCount + 1)
         if (durations != null && durations.size == tokenCount) {
             var acc = 0L
@@ -66,10 +78,17 @@ object SpeechTimelineBuilder {
                 acc += frames * HOP_SAMPLES
             }
             prefixSamples[tokenCount] = acc
+            if (clampedAudioSamples > 0L && acc > 0L && acc != clampedAudioSamples) {
+                val scale = clampedAudioSamples.toDouble() / acc.toDouble()
+                for (i in 1 until tokenCount) {
+                    val scaled = (prefixSamples[i].toDouble() * scale).roundToLong()
+                    prefixSamples[i] = scaled.coerceIn(prefixSamples[i - 1], clampedAudioSamples)
+                }
+                prefixSamples[tokenCount] = clampedAudioSamples
+            }
         } else {
-            val totalSamples = audioSampleCount.coerceAtLeast(0L)
             for (i in 0..tokenCount) {
-                prefixSamples[i] = ((i.toDouble() / tokenCount.toDouble()) * totalSamples).roundToLong()
+                prefixSamples[i] = ((i.toDouble() / tokenCount.toDouble()) * clampedAudioSamples).roundToLong()
             }
         }
 
@@ -86,7 +105,8 @@ object SpeechTimelineBuilder {
                         sentenceDisplayStart = utterance.sentenceDisplayStart,
                         sentenceDisplayEnd = utterance.sentenceDisplayEnd,
                         startSample = cumulativeSampleOffset + localStart,
-                        endSample = cumulativeSampleOffset + localEnd
+                        endSample = cumulativeSampleOffset + localEnd,
+                        utteranceId = utteranceId
                     )
                 )
             }
@@ -96,7 +116,7 @@ object SpeechTimelineBuilder {
 
     /**
      * Builds the full timeline for a multi-utterance message where each utterance's sample
-     * offsets are shifted by the cumulative sample count of all preceding utterances.
+     * offsets are shifted strictly by the actual cumulative PCM sample count written to AudioTrack.
      */
     fun buildMessageTimeline(
         utterancesWithDurations: List<Triple<PhonemizedUtterance, LongArray?, Long>>
@@ -111,14 +131,35 @@ object SpeechTimelineBuilder {
                 cumulativeSampleOffset = cumulativeSamples
             )
             result.addAll(spans)
-            val utteranceDurationSamples = if (durations != null && durations.size == utterance.tokenIds.size) {
-                durations.sumOf { it.coerceAtLeast(0L) } * HOP_SAMPLES
-            } else {
-                audioSamples
-            }
-            cumulativeSamples += maxOf(audioSamples, utteranceDurationSamples)
+            cumulativeSamples += audioSamples.coerceAtLeast(0L)
         }
         return result
+    }
+
+    /**
+     * Binary searches sorted [PlaybackUtteranceSegment]s for the utterance owning [sampleIndex].
+     */
+    fun findSegmentAtSample(
+        segments: List<PlaybackUtteranceSegment>,
+        sampleIndex: Long
+    ): PlaybackUtteranceSegment? {
+        if (segments.isEmpty() || sampleIndex < 0L) return null
+        if (sampleIndex < segments.first().startSample || sampleIndex >= segments.last().endSample) {
+            return null
+        }
+
+        var low = 0
+        var high = segments.lastIndex
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val candidate = segments[mid]
+            when {
+                sampleIndex < candidate.startSample -> high = mid - 1
+                sampleIndex >= candidate.endSample -> low = mid + 1
+                else -> return candidate
+            }
+        }
+        return null
     }
 
     /**

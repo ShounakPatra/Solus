@@ -297,7 +297,7 @@ object AppUpdateManager {
             val appContext = context.applicationContext
             val contentUri = FileProvider.getUriForFile(
                 appContext,
-                "${appContext.packageName}.fileprovider",
+                "${com.shounak.localmeshai.BuildConfig.APPLICATION_ID}.fileprovider",
                 apkFile
             )
 

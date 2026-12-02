@@ -9,6 +9,7 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.shounak.localmeshai.BuildConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -22,7 +23,7 @@ import org.json.JSONArray
 object AttachmentViewerUtils {
     private val viewerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private const val TAG = "AttachmentViewerUtils"
-    private const val FILE_PROVIDER_AUTHORITY = "com.shounak.localmeshai.fileprovider"
+    const val FILE_PROVIDER_AUTHORITY = "${BuildConfig.APPLICATION_ID}.fileprovider"
 
     /**
      * Resolves the MIME type for a given file name or extension.
