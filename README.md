@@ -69,15 +69,15 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 | Feature | **Solus v7.0.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Plus sub for extras | 💰 Optional Cloud | ✅ 100% Free | ✅ 100% Free |
-| **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | 💰 Paid Plus on Play | ❌ | ⚠️ Audio Scribe only | ❌ |
+| **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
+| **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |
 | **Sample-Exact Live Word Highlighting** | ✅ Duration-synced TTS | ❌ | ❌ | ❌ | ❌ |
 | **Offline 512×512 Image Generation** | ✅ Inline in chat | ❌ | ❌ | ❌ | ❌ |
-| **Local OpenAI-Compatible API Server** | ✅ Free (localhost / LAN) | 💰 Paid Plus | ❌ | ❌ | ❌ |
-| **Qualcomm & MediaTek NPU Support** | ✅ LiteRT NPU + Vulkan | ✅ Snapdragon NPU | ❌ CPU (`llama.rn`) | ✅ LiteRT NPU | ⚠️ OpenCL GPU |
-| **Multi-Format Local Runtimes** | ✅ **6 formats** (4 engines) | GGUF only | GGUF + Cloud APIs | LiteRT only | Compiled MLC only |
-| **Offline PDF/DOCX RAG + Sources** | ✅ Rust + `potion-base-2M` | ❌ | ✅ Workspace RAG | ⚠️ Media search | ❌ |
-| **Zero Telemetry & No Account** | ✅ 100% Zero Telemetry | ✅ Local-first | ⚠️ PostHog opt-out | ✅ Local | ✅ Local |
+| **Local OpenAI-Compatible API Server** | ✅ Free (localhost / LAN) | ✅ Local API server (PoC / Plus) | ❌ | ❌ | ❌ |
+| **Hardware Acceleration** | ✅ LiteRT NPU (Hexagon & MediaTek) + Vulkan | ✅ Snapdragon NPU & OpenCL | ⚠️ CPU (`llama.rn`) | ✅ First-party LiteRT NPU & Tensor/TPU | ✅ OpenCL GPU (Adreno & Mali) |
+| **Multi-Format Local Runtimes** | ✅ **6 formats** (4 engines) | GGUF (`llama.cpp`) | GGUF + Cloud/Desktop sync | LiteRT only | Compiled MLC packages |
+| **Offline Document RAG & Workspaces** | ✅ Rust + `potion-base-2M` (PDF/DOCX) | ❌ | ✅ On-device embeddings, vector search, reranking & multi-format | ⚠️ Media search | ❌ |
+| **Zero Telemetry & No Account** | ✅ 100% Zero Telemetry | ✅ Local-first | ⚠️ Optional PostHog opt-out | ✅ Local | ✅ Local |
 
 <sub>Publicly documented features as of late 2026 from [PocketPal AI](https://github.com/a-ghorbani/pocketpal-ai), [AnythingLLM Mobile](https://github.com/Mintplex-Labs/anythingllm-mobile), [AI Edge Gallery](https://github.com/google-ai-edge/gallery), and [MLC LLM](https://github.com/mlc-ai/mlc-llm). Features and pricing can change; check each project's latest release.</sub>
 
