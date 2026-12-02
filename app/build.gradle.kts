@@ -456,7 +456,7 @@ dependencies {
     implementation(libs.litert.lm)
     implementation(libs.litert)
     implementation(libs.tensorflow.lite)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation(libs.pdfbox.android)
     implementation(libs.haze)
     implementation(libs.haze.materials)
