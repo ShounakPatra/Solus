@@ -172,9 +172,9 @@ llama_model_rwkv7::graph::graph(const llama_model & model, const llm_graph_param
 
         token_shift = ggml_concat(ctx0,
                                   ggml_view_3d(ctx0, att_norm, n_embd, 1, n_seqs, att_norm->nb[1], att_norm->nb[2],
-                                               (n_seq_tokens - 1) * n_embd * ggml_element_size(att_norm)),
+                                               static_cast<size_t>(n_seq_tokens - 1) * n_embd * ggml_element_size(att_norm)),
                                   ggml_view_3d(ctx0, ffn_norm, n_embd, 1, n_seqs, ffn_norm->nb[1], ffn_norm->nb[2],
-                                               (n_seq_tokens - 1) * n_embd * ggml_element_size(ffn_norm)),
+                                               static_cast<size_t>(n_seq_tokens - 1) * n_embd * ggml_element_size(ffn_norm)),
                                   1);
         ggml_build_forward_expand(gf, build_rwkv_token_shift_store(token_shift, ubatch, il));
 

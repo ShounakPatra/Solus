@@ -139,12 +139,12 @@ ggml_tensor * llm_build_rwkv6_base::build_rwkv6_time_mix(llm_graph_input_rs * in
         wkv_output = ggml_rwkv_wkv6(ctx0, k, v, r, layer.time_mix_first, w, wkv_state);
     }
     cur       = ggml_view_1d(ctx0, wkv_output, n_embd * n_tokens, 0);
-    wkv_state = ggml_view_1d(ctx0, wkv_output, n_embd * head_size * n_seqs, n_embd * n_tokens * sizeof(float));
+    wkv_state = ggml_view_1d(ctx0, wkv_output, n_embd * head_size * n_seqs, static_cast<size_t>(n_embd) * n_tokens * sizeof(float));
 
     ggml_build_forward_expand(
         gf, ggml_cpy(ctx0, wkv_state,
-                     ggml_view_1d(ctx0, mctx_cur->get_s_l(il), hparams.n_embd_s() * n_seqs,
-                                  hparams.n_embd_s() * kv_head * ggml_element_size(mctx_cur->get_s_l(il)))));
+                     ggml_view_1d(ctx0, mctx_cur->get_s_l(il), static_cast<int64_t>(hparams.n_embd_s()) * n_seqs,
+                                  static_cast<size_t>(hparams.n_embd_s()) * kv_head * ggml_element_size(mctx_cur->get_s_l(il)))));
 
     if (!is_qrwkv) {
         // group norm with head_count groups

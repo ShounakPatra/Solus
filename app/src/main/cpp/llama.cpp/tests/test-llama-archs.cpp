@@ -552,7 +552,7 @@ static std::vector<float> get_logits(
     }
 
     std::vector<float> ret;
-    ret.reserve(n_tokens*n_vocab);
+    ret.reserve(static_cast<size_t>(n_tokens)*n_vocab);
     for (uint32_t i = 0; i < n_tokens; i++) {
         const float * logits_ith = llama_get_logits_ith(lctx, i);
         for (uint32_t j = 0; j < n_vocab; j++) {
@@ -581,7 +581,7 @@ static int32_t get_logits_mixed(
     llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
 
     ret.clear();
-    ret.reserve(n_tokens*n_vocab);
+    ret.reserve(static_cast<size_t>(n_tokens)*n_vocab);
     for (size_t c = 0; c + 1 < bounds.size(); c++) {
         llama_batch_ext_clear(batch.get());
         for (uint32_t i = bounds[c]; i < bounds[c + 1]; i++) {
