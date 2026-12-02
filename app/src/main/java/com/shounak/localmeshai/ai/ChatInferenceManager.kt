@@ -29,6 +29,7 @@ import com.shounak.localmeshai.utils.AppSettings
 import com.shounak.localmeshai.utils.ChatPromptPolicy
 import com.shounak.localmeshai.utils.ChatRuntimePolicy
 import com.shounak.localmeshai.utils.DeviceUtils
+import com.shounak.localmeshai.utils.ErrorClassifier
 import com.shounak.localmeshai.utils.InferenceBackend
 import com.shounak.localmeshai.utils.InferenceTiming
 import com.shounak.localmeshai.utils.InitCrashGuard
@@ -38,6 +39,7 @@ import com.shounak.localmeshai.utils.ModelDownloader
 import com.shounak.localmeshai.utils.ModelOutputSanitizer
 import com.shounak.localmeshai.utils.ModelResponseQuality
 import com.shounak.localmeshai.utils.ModelSourceResolver
+import com.shounak.localmeshai.utils.NativeBreadcrumbStore
 import com.shounak.localmeshai.utils.NonGgufBundleInspector
 import com.shounak.localmeshai.utils.PromptMathNormalizer
 import com.shounak.localmeshai.utils.StreamingResponsePublisher
@@ -157,6 +159,8 @@ class ChatInferenceManager(context: Context) {
     private var requestsSinceLoad = 0
     private var warmupMs = 0L
     private var runtimeThreads = 0
+    @Volatile private var activeModelDisplayName: String = ""
+    @Volatile private var activeModelFormatName: String = ""
     @Volatile private var currentGgufVerifiedSha: String = ""
     @Volatile private var currentGgufModelPath: String = ""
     @Volatile private var currentGgufThreads: Int = 4
@@ -224,6 +228,7 @@ class ChatInferenceManager(context: Context) {
         val effectiveId = modelId.ifBlank { bundle?.id ?: file?.nameWithoutExtension.orEmpty() }
         val effectiveName = modelName.ifBlank { bundle?.displayName ?: file?.nameWithoutExtension.orEmpty() }
         val shutdownResult = close()
+        activeModelDisplayName = effectiveName.ifBlank { effectiveId }
         requestsSinceLoad = 0
         warmupMs = 0
         runtimeThreads = threadCountOverride?.takeIf { it > 0 } ?: RuntimeExecutionPolicy.resolve(context, effectiveId).cpuThreads
@@ -343,6 +348,16 @@ class ChatInferenceManager(context: Context) {
                     null,
                     null
                 )
+                activeModelFormatName = "GGUF"
+                NativeBreadcrumbStore.record(
+                    context = context,
+                    lastAction = if (selectedBackend == LlamaBackend.VULKAN) "gguf_vulkan_load" else "gguf_cpu_load",
+                    activeModelName = activeModelDisplayName,
+                    modelFormat = "GGUF",
+                    activeBackend = selectedBackend.displayName,
+                    contextWindow = dynamicContext
+                )
+                try {
                 initializeGgufEngine(engine) {
                     if (bundle != null) {
                         engine.initializeBundle(
@@ -375,6 +390,9 @@ class ChatInferenceManager(context: Context) {
                 }
                 if (RuntimeWarmup.enabled(context)) onModelProgress?.invoke(ModelLoadStage.WarmingUp, null, null)
                 warmupMs = RuntimeWarmup.gguf(context, engine)
+                } finally {
+                    NativeBreadcrumbStore.markIdle(context)
+                }
             } catch (t: Throwable) {
                 if (t is CancellationException) { engine.close(); throw t }
                 if (selectedBackend == LlamaBackend.VULKAN) {
@@ -384,6 +402,14 @@ class ChatInferenceManager(context: Context) {
                     engine.close() // Release failed GPU engine completely before retrying
                     val cpuRetryEngine = LlamaCppEngine(context)
                     try {
+                        NativeBreadcrumbStore.withBreadcrumb(
+                            context = context,
+                            lastAction = "gguf_cpu_load",
+                            activeModelName = activeModelDisplayName,
+                            modelFormat = "GGUF",
+                            activeBackend = LlamaBackend.CPU.displayName,
+                            contextWindow = dynamicContext
+                        ) {
                         initializeGgufEngine(cpuRetryEngine) {
                             if (bundle != null) {
                                 cpuRetryEngine.initializeBundle(
@@ -416,6 +442,7 @@ class ChatInferenceManager(context: Context) {
                         }
                         if (RuntimeWarmup.enabled(context)) onModelProgress?.invoke(ModelLoadStage.WarmingUp, null, null)
                         warmupMs = RuntimeWarmup.gguf(context, cpuRetryEngine)
+                        }
                         engine = cpuRetryEngine
                         selectedBackend = LlamaBackend.CPU
                     } catch (cpuError: Throwable) {
@@ -485,8 +512,23 @@ class ChatInferenceManager(context: Context) {
             if (InitCrashGuard.isModelBlocked(context, effectiveId)) throw IllegalStateException(InitCrashGuard.blockedModelMessage())
             onModelProgress?.invoke(ModelLoadStage.VerifyingFile, null, null)
             InitCrashGuard.markInitStarted(context, effectiveId)
+            val portableFormatLabel = when (detectedFormat) {
+                ModelFormat.Safetensors -> "Candle"
+                ModelFormat.Onnx -> "ONNX"
+                else -> detectedFormat.name
+            }
+            activeModelFormatName = portableFormatLabel
             val engine = try {
-                PortableTextEngine.open(effectiveFile, detectedFormat, configuredContextWindow ?: 2048, runtimeThreads)
+                NativeBreadcrumbStore.withBreadcrumb(
+                    context = context,
+                    lastAction = "load_model",
+                    activeModelName = activeModelDisplayName,
+                    modelFormat = portableFormatLabel,
+                    activeBackend = "CPU",
+                    contextWindow = configuredContextWindow ?: 2048
+                ) {
+                    PortableTextEngine.open(effectiveFile, detectedFormat, configuredContextWindow ?: 2048, runtimeThreads)
+                }
             } catch (t: Throwable) {
                 InitCrashGuard.markInitFailed(context, effectiveId)
                 throw t
@@ -521,8 +563,7 @@ class ChatInferenceManager(context: Context) {
         if (shouldUseLiteRtLmConversation) {
             val npuSnapshot = NpuCapabilityDetector.detect(context, effectiveId)
             val canTryLiteRtNpu = (detectedFormat == ModelFormat.LiteRtLm || detectedFormat == ModelFormat.MediaPipeTask) &&
-                npuSnapshot.litertLm.supported &&
-                !InitCrashGuard.isNpuBlocked(context, effectiveId)
+                npuSnapshot.litertLm.supported
             var blockedAutoLoad = false
             val inferenceBackend = when {
                 pref == "CPU" -> InferenceBackend.LITERT_CPU
@@ -625,30 +666,35 @@ class ChatInferenceManager(context: Context) {
                             throw gpuOrCpuFailure
                         }
                     }
-                } else if (pref == "AUTO" && inferenceBackend == InferenceBackend.LITERT_GPU) {
-                    RuntimeSpeedTuner.recordGpuFailure(context, effectiveId, resolvedModelPath)
+                } else if (inferenceBackend == InferenceBackend.LITERT_GPU) {
+                    if (pref == "AUTO") {
+                        RuntimeSpeedTuner.recordGpuFailure(context, effectiveId, resolvedModelPath)
+                    }
                     liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                     liteRtCacheDir = null
-                    loadedBackend = InferenceBackend.LITERT_CPU
-                    onModelProgress?.invoke(ModelLoadStage.ContextPreparation("CPU"), null, null)
-                    warmupMs = 0
-                    Log.w(TAG, "Measured GPU failed; retrying LiteRT initialization on CPU", failure)
-                    try {
-                        initLiteRtLm(resolvedModelPath, effectiveId, loadedBackend, configuredContextWindow) {
-                            onModelProgress?.invoke(ModelLoadStage.WarmingUp, null, null)
-                        }
-                    } catch (cpuFailure: Exception) {
-                        if (cpuFailure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null ||
-                            detectedFormat != ModelFormat.MediaPipeTask) throw cpuFailure
-                        Log.w(TAG, "LiteRT-LM CPU conversation unavailable for .task bundle; falling back to MediaPipe", cpuFailure)
-                        liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
-                        liteRtCacheDir = null
+                    if (detectedFormat == ModelFormat.MediaPipeTask) {
+                        // .task bundles (such as Gemma 3 270M q8) are MediaPipe archives that often lack
+                        // LiteRT-LM OpenCL GPU delegate kernels; try MediaPipe GPU/CPU directly first.
+                        Log.w(TAG, "LiteRT-LM GPU failed for .task bundle; trying MediaPipe runtime ($pref)", failure)
                         val mpLabel = initMediaPipe(resolvedModelPath, configuredContextWindow, pref)
                         activeBackendDisplayName = mpLabel
                         InitCrashGuard.markInitSucceeded(context, effectiveId)
                         fellBackToMediaPipe = true
+                    } else {
+                        loadedBackend = InferenceBackend.LITERT_CPU
+                        onModelProgress?.invoke(ModelLoadStage.ContextPreparation("CPU"), null, null)
+                        warmupMs = 0
+                        Log.w(TAG, "LiteRT-LM GPU failed (pref=$pref); falling back to CPU", failure)
+                        try {
+                            initLiteRtLm(resolvedModelPath, effectiveId, loadedBackend, configuredContextWindow) {
+                                onModelProgress?.invoke(ModelLoadStage.WarmingUp, null, null)
+                            }
+                        } catch (cpuFailure: Exception) {
+                            if (cpuFailure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null) throw cpuFailure
+                            throw cpuFailure
+                        }
                     }
-                } else if (pref == "AUTO" && detectedFormat == ModelFormat.MediaPipeTask) {
+                } else if (detectedFormat == ModelFormat.MediaPipeTask && (pref == "AUTO" || pref == "VULKAN" || pref == "GPU")) {
                     Log.w(TAG, "LiteRT-LM conversation unavailable for .task bundle; falling back to MediaPipe", failure)
                     liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                     liteRtCacheDir = null
@@ -715,6 +761,25 @@ class ChatInferenceManager(context: Context) {
         // If that happens, InitCrashGuard.checkAndRecoverCrash() on next
         // app launch will detect it and blocklist this model (or NPU).
         val effectiveMaxTokens = (contextWindowTokens ?: 4096).coerceIn(RuntimeExecutionPolicy.MIN_RECOVERY_CONTEXT_TOKENS, 8192)
+        val breadcrumbBackend = when (inferenceBackend) {
+            InferenceBackend.LITERT_NPU -> runCatching { NpuCapabilityDetector.detect(context, modelId).primaryBadgeLabel }.getOrDefault("NPU")
+            InferenceBackend.LITERT_GPU -> "LiteRT-LM GPU"
+            else -> "LiteRT-LM CPU"
+        }
+        val breadcrumbAction = when (inferenceBackend) {
+            InferenceBackend.LITERT_NPU -> "litert_npu_init"
+            InferenceBackend.LITERT_GPU -> "litert_gpu_init"
+            else -> "litert_cpu_init"
+        }
+        activeModelFormatName = "LiteRT"
+        NativeBreadcrumbStore.record(
+            context = context,
+            lastAction = breadcrumbAction,
+            activeModelName = activeModelDisplayName.ifBlank { modelId },
+            modelFormat = "LiteRT",
+            activeBackend = breadcrumbBackend,
+            contextWindow = effectiveMaxTokens
+        )
         var engine: Engine? = null
         try {
             val executionPolicy = RuntimeExecutionPolicy.resolve(context, modelId)
@@ -797,6 +862,8 @@ class ChatInferenceManager(context: Context) {
             if (t !is CancellationException && !stopRequested && !isBeingClosed) LiteRtRuntimeCache.clear(context, liteRtCacheDir)
             liteRtCacheDir = null
             throw t
+        } finally {
+            NativeBreadcrumbStore.markIdle(context)
         }
     }
 
@@ -810,6 +877,7 @@ class ChatInferenceManager(context: Context) {
         val tryGpuFirst = preferredPref.equals("NPU", ignoreCase = true) ||
             preferredPref.equals("VULKAN", ignoreCase = true) ||
             preferredPref.equals("GPU", ignoreCase = true)
+        activeModelFormatName = "LiteRT"
         if (tryGpuFirst) {
             try {
                 val gpuOptions = LlmInference.LlmInferenceOptions.builder()
@@ -818,7 +886,16 @@ class ChatInferenceManager(context: Context) {
                     .setMaxTopK(MEDIA_PIPE_MAX_TOP_K)
                     .setPreferredBackend(LlmInference.Backend.GPU)
                     .build()
-                mediaPipeInference = runtimeContextCapacity.initialize(effectiveTokens) { LlmInference.createFromOptions(context, gpuOptions) }
+                mediaPipeInference = NativeBreadcrumbStore.withBreadcrumb(
+                    context = context,
+                    lastAction = "mediapipe_load",
+                    activeModelName = activeModelDisplayName,
+                    modelFormat = "LiteRT",
+                    activeBackend = "MediaPipe GPU",
+                    contextWindow = effectiveTokens
+                ) {
+                    runtimeContextCapacity.initialize(effectiveTokens) { LlmInference.createFromOptions(context, gpuOptions) }
+                }
                 runtime = RuntimeKind.MediaPipe
                 Log.i(TAG, "MediaPipe LLM inference ready on GPU backend: $modelPath")
                 return "MediaPipe GPU"
@@ -833,7 +910,16 @@ class ChatInferenceManager(context: Context) {
             .setPreferredBackend(LlmInference.Backend.CPU)
             .build()
 
-        mediaPipeInference = runtimeContextCapacity.initialize(effectiveTokens) { LlmInference.createFromOptions(context, options) }
+        mediaPipeInference = NativeBreadcrumbStore.withBreadcrumb(
+            context = context,
+            lastAction = "mediapipe_load",
+            activeModelName = activeModelDisplayName,
+            modelFormat = "LiteRT",
+            activeBackend = "MediaPipe CPU",
+            contextWindow = effectiveTokens
+        ) {
+            runtimeContextCapacity.initialize(effectiveTokens) { LlmInference.createFromOptions(context, options) }
+        }
         runtime = RuntimeKind.MediaPipe
         Log.i(TAG, "MediaPipe LLM inference ready on CPU-safe backend: $modelPath")
         return "MediaPipe CPU"
@@ -966,6 +1052,144 @@ class ChatInferenceManager(context: Context) {
             evaluatedTokens = lastLlamaMetrics?.evaluatedTokens
         )
 
+        val effectiveContextWindow = runtimeContextCapacity.tokens ?: when (runtime) {
+            RuntimeKind.LlamaCpp -> currentGgufContext
+            RuntimeKind.Portable -> portableTextEngine?.contextTokens ?: 2048
+            else -> 4096
+        }
+        var budgetedStructuredMessages = structuredMessages
+        var budgetedPrompt = inferencePrompt
+        var budgetedLiteRtText = liteRtUserText
+        var budgetedMediaPipePrompt = mediaPipePrompt
+        var budgetedOutputLimit: Int? = null
+
+        when (runtime) {
+            RuntimeKind.LlamaCpp -> {
+                val sampling = profileSampling()
+                val baseMsgs = structuredMessages ?: listOf("user" to (inferenceUserText.ifBlank { inferencePrompt }))
+                when (val budget = PortableHistoryBudget.enforce(
+                    contextWindow = effectiveContextWindow,
+                    requestedOutputTokens = sampling.maxTokens,
+                    messages = baseMsgs,
+                    prompt = inferencePrompt
+                )) {
+                    is PortableHistoryBudget.BudgetResult.ExceedsContextLimit -> {
+                        timing?.endGeneration()
+                        return@withContext InferenceExecutionResult(
+                            text = "",
+                            status = RequestTerminalStatus.Failed,
+                            error = budget.warningMessage,
+                            metrics = currentMetrics(),
+                            requestId = requestId,
+                            attemptId = attempt,
+                            isRecoverableError = true
+                        )
+                    }
+                    is PortableHistoryBudget.BudgetResult.Fit -> {
+                        budgetedStructuredMessages = budget.messages
+                        budgetedPrompt = budget.prompt
+                        if (budget.shrunkReserve) budgetedOutputLimit = budget.outputReserve
+                    }
+                }
+            }
+            RuntimeKind.Portable -> {
+                val sampling = profileSampling()
+                when (val budget = PortableHistoryBudget.enforce(
+                    contextWindow = effectiveContextWindow,
+                    requestedOutputTokens = sampling.maxTokens,
+                    messages = structuredMessages,
+                    prompt = inferencePrompt
+                )) {
+                    is PortableHistoryBudget.BudgetResult.ExceedsContextLimit -> {
+                        timing?.endGeneration()
+                        return@withContext InferenceExecutionResult(
+                            text = "",
+                            status = RequestTerminalStatus.Failed,
+                            error = budget.warningMessage,
+                            metrics = currentMetrics(),
+                            requestId = requestId,
+                            attemptId = attempt,
+                            isRecoverableError = true
+                        )
+                    }
+                    is PortableHistoryBudget.BudgetResult.Fit -> {
+                        budgetedStructuredMessages = budget.messages
+                        budgetedPrompt = budget.prompt
+                        if (budget.shrunkReserve) budgetedOutputLimit = budget.outputReserve
+                    }
+                }
+            }
+            RuntimeKind.LiteRtLm -> {
+                val kvBefore = runCatching { liteRtConversation?.getTokenCount() ?: 0 }.getOrDefault(0).coerceAtLeast(0)
+                val requestedOut = configuredLiteRtMaxOutputTokens() ?: MAX_RESPONSE_TOKENS
+                var budget = PortableHistoryBudget.enforce(
+                    contextWindow = effectiveContextWindow,
+                    requestedOutputTokens = requestedOut,
+                    messages = null,
+                    prompt = liteRtUserText,
+                    priorSessionTokens = kvBefore
+                )
+                if (budget is PortableHistoryBudget.BudgetResult.ExceedsContextLimit && kvBefore > 0) {
+                    val freshPrompt = if (memoryPrefix.isNotBlank()) "$memoryPrefix$inferenceUserText" else inferenceUserText
+                    val freshBudget = PortableHistoryBudget.enforce(
+                        contextWindow = effectiveContextWindow,
+                        requestedOutputTokens = requestedOut,
+                        messages = null,
+                        prompt = freshPrompt,
+                        priorSessionTokens = 0
+                    )
+                    if (freshBudget is PortableHistoryBudget.BudgetResult.Fit) {
+                        resetConversation(thinkingMode = thinkingMode)
+                        liteRtMessageCount = 1
+                        budget = freshBudget
+                    }
+                }
+                when (budget) {
+                    is PortableHistoryBudget.BudgetResult.ExceedsContextLimit -> {
+                        timing?.endGeneration()
+                        return@withContext InferenceExecutionResult(
+                            text = "",
+                            status = RequestTerminalStatus.Failed,
+                            error = budget.warningMessage,
+                            metrics = currentMetrics(),
+                            requestId = requestId,
+                            attemptId = attempt,
+                            isRecoverableError = true
+                        )
+                    }
+                    is PortableHistoryBudget.BudgetResult.Fit -> {
+                        budgetedLiteRtText = budget.prompt
+                    }
+                }
+            }
+            RuntimeKind.MediaPipe -> {
+                val sampling = profileSampling()
+                when (val budget = PortableHistoryBudget.enforce(
+                    contextWindow = effectiveContextWindow,
+                    requestedOutputTokens = sampling.maxTokens,
+                    messages = null,
+                    prompt = mediaPipePrompt
+                )) {
+                    is PortableHistoryBudget.BudgetResult.ExceedsContextLimit -> {
+                        timing?.endGeneration()
+                        return@withContext InferenceExecutionResult(
+                            text = "",
+                            status = RequestTerminalStatus.Failed,
+                            error = budget.warningMessage,
+                            metrics = currentMetrics(),
+                            requestId = requestId,
+                            attemptId = attempt,
+                            isRecoverableError = true
+                        )
+                    }
+                    is PortableHistoryBudget.BudgetResult.Fit -> {
+                        budgetedMediaPipePrompt = budget.prompt
+                    }
+                }
+            }
+            RuntimeKind.None -> Unit
+        }
+
         try {
             val response = promptDeadline.run(::cancelGeneration,
                 onTimeout = { onProgress?.invoke(RequestProgress.StoppingAfterTimeout) }
@@ -973,12 +1197,21 @@ class ChatInferenceManager(context: Context) {
                 RuntimeKind.Portable -> {
                     val sampling = profileSampling()
                     val engine = requireNotNull(portableTextEngine)
-                    val runPortable: suspend (List<Pair<String, String>>?, String, String) -> String = { msgs, promptStr, mem ->
+                    NativeBreadcrumbStore.record(
+                        context = context,
+                        lastAction = if (activeModelFormatName.equals("Candle", ignoreCase = true)) "candle_generate" else "onnx_generate",
+                        activeModelName = activeModelDisplayName,
+                        modelFormat = activeModelFormatName.ifBlank { "Portable" },
+                        activeBackend = activeBackendDisplayName.ifBlank { "CPU" },
+                        contextWindow = effectiveContextWindow
+                    )
+                    val runPortable: suspend (List<Pair<String, String>>?, String, String, Float?) -> String = { msgs, promptStr, mem, tempOverride ->
                         var firstToken = true
+                        val requestedLimit = if (sampling.maxTokens > 0) sampling.maxTokens else MAX_RESPONSE_TOKENS
                         engine.generate(
                             prompt = engine.renderPrompt(msgs, promptStr, mem, thinkingMode),
-                            limit = if (sampling.maxTokens > 0) sampling.maxTokens else MAX_RESPONSE_TOKENS,
-                            temperature = sampling.temperature, topP = sampling.topP, topK = sampling.topK,
+                            limit = budgetedOutputLimit?.let { minOf(requestedLimit, it) } ?: requestedLimit,
+                            temperature = tempOverride ?: sampling.temperature, topP = sampling.topP, topK = sampling.topK,
                             onText = { delta -> timing?.recordChunk(delta); effectiveOnUpdate(delta) },
                             onToken = {
                                 lastNonLlamaTokenCount = it
@@ -986,30 +1219,38 @@ class ChatInferenceManager(context: Context) {
                             }
                         )
                     }
-                    val firstOutput = runPortable(structuredMessages, inferencePrompt, memoryContext)
+                    val firstOutput = runPortable(budgetedStructuredMessages, budgetedPrompt, memoryContext, null)
                     val candidateFirst = responseController.getFinalAnswer()
-                        .ifBlank { ModelOutputSanitizer.cleanAssistantText(firstOutput, rawUserText) }
+                        .ifBlank { ThinkingTextUtils.finalResponseOrReasoning(ModelOutputSanitizer.cleanAssistantText(firstOutput, rawUserText), allowReasoningFallback = false) }
+                    val isBlank = candidateFirst.isBlank()
                     val hasSystemWrapper = memoryContext.isNotBlank() ||
-                        structuredMessages?.any { it.first == "system" } == true
-                    if (!stopRequested && !isBeingClosed && hasSystemWrapper &&
-                        ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
-                    ) {
-                        Log.w(TAG, "Portable returned generic non-answer; retrying once without system wrapper")
+                        budgetedStructuredMessages?.any { it.first == "system" } == true
+                    val isBoilerplate = !isBlank && hasSystemWrapper && ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
+                    if (!stopRequested && !isBeingClosed && (isBlank || isBoilerplate)) {
+                        Log.w(TAG, "Portable returned ${if (isBlank) "empty" else "generic non-answer"} on attempt 1; retrying once directly")
                         attempt = 2
                         lastNonLlamaTokenCount = null
                         timing?.beginAttempt()
                         responseController.beginAttempt(2)
                         publisher.beginAttempt(2)
-                        val directMessages = structuredMessages?.filter { it.first != "system" }
+                        val directMessages = budgetedStructuredMessages?.filter { it.first != "system" }
                             ?.takeIf { it.isNotEmpty() } ?: listOf("user" to inferenceUserText.trim())
-                        runPortable(directMessages, inferenceUserText.trim(), "")
+                        runPortable(directMessages, inferenceUserText.trim(), "", maxOf(sampling.temperature, RETRY_TEMPERATURE))
                     } else {
                         firstOutput
                     }
                 }
                 RuntimeKind.LiteRtLm -> {
+                    NativeBreadcrumbStore.record(
+                        context = context,
+                        lastAction = "litert_generate",
+                        activeModelName = activeModelDisplayName,
+                        modelFormat = "LiteRT",
+                        activeBackend = activeBackendDisplayName,
+                        contextWindow = effectiveContextWindow
+                    )
                     val firstOutput = streamLiteRtLm(
-                        prompt = liteRtUserText,
+                        prompt = budgetedLiteRtText,
                         thinkingMode = thinkingMode,
                         requestId = requestId,
                         timing = timing,
@@ -1022,10 +1263,10 @@ class ChatInferenceManager(context: Context) {
                         onUpdate = effectiveOnUpdate
                     )
                     val candidateFirst = ModelOutputSanitizer.cleanAssistantText(firstOutput, rawUserText)
-                    if (!stopRequested && !isBeingClosed && memoryPrefix.isNotBlank() &&
-                        ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
-                    ) {
-                        Log.w(TAG, "LiteRtLm returned generic non-answer; retrying once with direct user prompt")
+                    val isBlank = candidateFirst.isBlank()
+                    val isBoilerplate = !isBlank && memoryPrefix.isNotBlank() && ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
+                    if (!stopRequested && !isBeingClosed && (isBlank || isBoilerplate)) {
+                        Log.w(TAG, "LiteRtLm returned ${if (isBlank) "empty" else "generic non-answer"} on attempt 1; retrying once directly")
                         attempt = 2
                         lastNonLlamaTokenCount = null
                         timing?.beginAttempt()
@@ -1050,8 +1291,16 @@ class ChatInferenceManager(context: Context) {
                     }
                 }
                 RuntimeKind.MediaPipe -> {
+                    NativeBreadcrumbStore.record(
+                        context = context,
+                        lastAction = "mediapipe_generate",
+                        activeModelName = activeModelDisplayName,
+                        modelFormat = "LiteRT",
+                        activeBackend = activeBackendDisplayName,
+                        contextWindow = effectiveContextWindow
+                    )
                     val firstOutput = streamMediaPipe(
-                        prompt = mediaPipePrompt,
+                        prompt = budgetedMediaPipePrompt,
                         timing = timing,
                         onProgress = reportProgress,
                         onTokensGenerated = { lastNonLlamaTokenCount = it },
@@ -1073,7 +1322,7 @@ class ChatInferenceManager(context: Context) {
                         publisher.beginAttempt(2)
                         // Retry directly with the bare user prompt so tiny models do not acknowledge
                         // meta-instructions ("Okay, I understand...") instead of answering the user.
-                        val retryPrompt = inferenceUserText.trim().ifBlank { mediaPipeBasePrompt }
+                        val retryPrompt = inferenceUserText.trim().ifBlank { budgetedMediaPipePrompt }
                         streamMediaPipe(
                             prompt = retryPrompt,
                             temperatureOverride = RETRY_TEMPERATURE,
@@ -1089,12 +1338,26 @@ class ChatInferenceManager(context: Context) {
                     }
                 }
                 RuntimeKind.LlamaCpp -> {
+                    val isVulkan = llamaCppEngine?.activeBackend == LlamaBackend.VULKAN
+                    NativeBreadcrumbStore.record(
+                        context = context,
+                        lastAction = if (isVulkan) "gguf_vulkan_prefill" else "gguf_cpu_prefill",
+                        activeModelName = activeModelDisplayName,
+                        modelFormat = "GGUF",
+                        activeBackend = activeBackendDisplayName.ifBlank { if (isVulkan) "Vulkan GPU" else "CPU" },
+                        contextWindow = effectiveContextWindow
+                    )
+                    val baseSampling = profileSampling()
+                    val effectiveSamplingOverride = budgetedOutputLimit?.let {
+                        baseSampling.copy(maxTokens = minOf(baseSampling.maxTokens, it))
+                    }
                     val firstOutput = streamLlamaCpp(
-                        prompt = inferencePrompt,
+                        prompt = budgetedPrompt,
                         rawUserText = inferenceUserText,
-                        structuredMessages = structuredMessages,
+                        structuredMessages = budgetedStructuredMessages,
                         mediaInputs = mediaInputs,
                         noThinking = !thinkingMode,
+                        samplingOverride = effectiveSamplingOverride,
                         requestId = requestId,
                         timing = timing,
                         onProgress = reportProgress,
@@ -1105,26 +1368,44 @@ class ChatInferenceManager(context: Context) {
                         onUpdate = effectiveOnUpdate,
                         onAttemptChanged = { attempt = it; lastNonLlamaTokenCount = null; timing?.beginAttempt() }
                     )
-                    val candidateFirst = responseController.getFinalAnswer()
+                    val controllerAnswer = responseController.getFinalAnswer()
+                    val recoveredRaw = if (controllerAnswer.isBlank() && responseController.getRawText().isNotBlank()) {
+                        ModelOutputSanitizer.cleanAssistantText(
+                            ThinkingTextUtils.finalResponseOrReasoning(responseController.getRawText(), allowReasoningFallback = true),
+                            rawUserText
+                        )
+                    } else ""
+                    val candidateFirst = controllerAnswer
+                        .ifBlank { recoveredRaw }
                         .ifBlank { ModelOutputSanitizer.cleanAssistantText(firstOutput, rawUserText) }
-                    val hasSystemTurn = structuredMessages?.any { it.first == "system" } == true
-                    if (!stopRequested && !isBeingClosed && mediaInputs.isEmpty() &&
-                        hasSystemTurn && ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
-                    ) {
-                        Log.w(TAG, "LlamaCpp returned generic non-answer; retrying once without system wrapper")
+                    val isBlank = candidateFirst.isBlank() && responseController.getReasoningText().isBlank()
+                    val hasSystemTurn = budgetedStructuredMessages?.any { it.first == "system" } == true
+                    val isBoilerplate = !isBlank && hasSystemTurn && ModelResponseQuality.isGenericNonAnswer(candidateFirst, rawUserText)
+                    if (!stopRequested && !isBeingClosed && mediaInputs.isEmpty() && (isBlank || isBoilerplate)) {
+                        Log.w(TAG, "LlamaCpp returned ${if (isBlank) "empty response" else "generic non-answer"} on attempt 1; retrying once directly")
                         attempt = 2
                         lastLlamaMetrics = null
                         timing?.beginAttempt()
                         responseController.beginAttempt(2)
                         publisher.beginAttempt(2)
-                        val directMessages = structuredMessages.filter { it.first != "system" }
-                            .takeIf { it.isNotEmpty() } ?: listOf("user" to inferenceUserText.trim())
+                        val directMessages = if (isBlank) {
+                            listOf("user" to inferenceUserText.trim().ifBlank { budgetedPrompt.trim() })
+                        } else {
+                            budgetedStructuredMessages?.filter { it.first != "system" }
+                                ?.takeIf { it.isNotEmpty() } ?: listOf("user" to inferenceUserText.trim())
+                        }
+                        val retrySampling = (effectiveSamplingOverride ?: baseSampling).copy(
+                            temperature = maxOf(baseSampling.temperature, RETRY_TEMPERATURE),
+                            seed = baseSampling.seed + 1
+                        )
                         streamLlamaCpp(
                             prompt = inferenceUserText,
                             rawUserText = inferenceUserText,
                             structuredMessages = directMessages,
                             mediaInputs = mediaInputs,
                             noThinking = !thinkingMode,
+                            samplingOverride = retrySampling,
+                            attemptId = 2,
                             requestId = requestId,
                             timing = timing,
                             onProgress = reportProgress,
@@ -1212,21 +1493,35 @@ class ChatInferenceManager(context: Context) {
             val acceptedAnswer = responseController.getFinalAnswer()
             val rawReasoning = responseController.getReasoningText()
             timing?.endGeneration()
+            val isContextLimit = exception is ContextCapacityException ||
+                (exception is LlamaExecutionException && exception.category == LlamaFailureCategory.ContextCapacityExceeded)
+            val isRecoverable = isContextLimit || ErrorClassifier.isRecoverableInlineError(exception, exception.message)
+            val effectiveException = if (isContextLimit) {
+                ContextCapacityException(
+                    effectiveContextWindow,
+                    0,
+                    PortableHistoryBudget.formatContextLimitWarning(effectiveContextWindow)
+                )
+            } else exception
             val finalized = ResponseFinalizer.finalize(
                 requestId = requestId,
                 attemptId = attempt,
                 rawAnswer = acceptedAnswer,
                 rawReasoning = rawReasoning,
                 isStopped = stopRequested && exception !is PromptTimeoutException,
-                sdkError = if (stopRequested && exception !is PromptTimeoutException) null else exception,
+                sdkError = if (stopRequested && exception !is PromptTimeoutException) null else effectiveException,
                 acceptedAnswerFallback = responseController.acceptedAnswerText(),
                 acceptedReasoningFallback = responseController.acceptedReasoningText(),
                 thinkingMode = thinkingMode
             )
             val finalFormatted = responseController.formatFinal(finalized.answerText, finalized.reasoningText)
             publisher.finishExplicit(finalFormatted)
-            finalized.toExecutionResult(currentMetrics())
-        } finally { liteRtToolRecorder.onProgress = null; this@ChatInferenceManager.documentSearchDocumentIds = emptySet() }
+            finalized.toExecutionResult(currentMetrics()).copy(isRecoverableError = isRecoverable)
+        } finally {
+            liteRtToolRecorder.onProgress = null
+            this@ChatInferenceManager.documentSearchDocumentIds = emptySet()
+            NativeBreadcrumbStore.markIdle(context)
+        }
     }
 
     @OptIn(ExperimentalApi::class)
@@ -1491,6 +1786,8 @@ class ChatInferenceManager(context: Context) {
         structuredMessages: List<Pair<String, String>>? = null,
         mediaInputs: List<MultimodalMediaInput> = emptyList(),
         noThinking: Boolean = false,
+        samplingOverride: LlamaSamplingParams? = null,
+        attemptId: Int = 1,
         requestId: String = "",
         timing: InferenceTiming? = null,
         onProgress: ((RequestProgress) -> Unit)? = null,
@@ -1502,6 +1799,7 @@ class ChatInferenceManager(context: Context) {
         onAttemptChanged: ((Int) -> Unit)? = null
     ): String {
         val engine = llamaCppEngine ?: throw IllegalStateException("GGUF engine not initialized")
+        val effectiveSampling = samplingOverride ?: profileSampling()
         // Use structured messages directly when available.
         // When they are absent, synthesise a single user turn from rawUserText.
         val baseMessages: List<Pair<String, String>> = structuredMessages
@@ -1520,7 +1818,7 @@ class ChatInferenceManager(context: Context) {
                 val toolStream = com.shounak.localmeshai.ai.tools.GgufToolTurnStream(
                     publish = { answer, reasoning, thinking ->
                         responseController?.appendStructured(answer, reasoning, thinking,
-                            reqId = requestId, attemptId = 1, replaceSnapshot = true)
+                            reqId = requestId, attemptId = attemptId, replaceSnapshot = true)
                         publisher?.notifyStructuredUpdate(allowEmpty = true)
                     },
                     onText = { text ->
@@ -1551,7 +1849,7 @@ class ChatInferenceManager(context: Context) {
                         onProgress?.invoke(RequestProgress.ProcessingPrompt)
                         val status = engine.generateMultimodalStream(
                             prompt = prompt, messages = messages, enableThinking = !noThinking,
-                            samplingParams = profileSampling(), onMetrics = onMetrics,
+                            samplingParams = effectiveSampling, onMetrics = onMetrics,
                             toolRequestJson = request, onToolResponse = { parsed = it },
                             // Raw tokens can be tool arguments. Only parsed answer/reasoning is visible progress.
                             onFirstToken = {},
@@ -1583,7 +1881,7 @@ class ChatInferenceManager(context: Context) {
                 messages = messages,
                 mediaInputs = mediaInputs,
                 enableThinking = !noThinking,
-                samplingParams = profileSampling(),
+                samplingParams = effectiveSampling,
                 onMetrics = onMetrics,
                 onFirstToken = { timing?.recordFirstToken(); onProgress?.invoke(RequestProgress.Generating) },
                 onStructuredToken = { answer, reasoning, isThinkingActive ->
@@ -1592,7 +1890,7 @@ class ChatInferenceManager(context: Context) {
                         reasoning = reasoning,
                         isThinkingActive = isThinkingActive,
                         reqId = requestId,
-                        attemptId = 1
+                        attemptId = attemptId
                     )
                     publisher?.notifyStructuredUpdate()
                 }
@@ -1826,14 +2124,7 @@ class ChatInferenceManager(context: Context) {
     }
 
     private fun createLiteRtConversationSafely(engine: Engine, config: ConversationConfig): Conversation {
-        return try {
-            engine.createConversation(config)
-        } catch (failure: Exception) {
-            if (failure is CancellationException || stopRequested || isBeingClosed) throw failure
-            if (config.thinkingConfig == null && config.extraContext.isEmpty()) throw failure
-            Log.w(TAG, "LiteRT conversation rejected thinking config/extraContext; retrying without thinking overrides", failure)
-            engine.createConversation(config.copy(thinkingConfig = null, extraContext = emptyMap()))
-        }
+        return createLiteRtConversationSafely(engine, config, TAG) { stopRequested || isBeingClosed }
     }
 
     @OptIn(ExperimentalApi::class)
@@ -1946,6 +2237,8 @@ class ChatInferenceManager(context: Context) {
         mediaPipeTemperature = DEFAULT_TEMPERATURE
         liteRtConversationThinking = null
         activeBackendDisplayName = ""
+        activeModelDisplayName = ""
+        activeModelFormatName = ""
         isBeingClosed = false
         AppCacheCleaner.clearAppCache(context)
 

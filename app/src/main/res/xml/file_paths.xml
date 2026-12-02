@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="updates" path="updates/" />
+    <files-path name="crash_reports" path="crash_reports/" />
     <cache-path name="camera_inputs" path="camera_inputs/" />
     <cache-path name="shared_exports" path="shared_exports/" />
 </paths>

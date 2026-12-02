@@ -82,7 +82,12 @@ class SettingsSearchIndexTest {
             "crash" to SettingsSubMenu.TROUBLESHOOTING,
             "diagnostics" to SettingsSubMenu.TROUBLESHOOTING,
             "about" to SettingsSubMenu.ABOUT,
-            "check for updates" to SettingsSubMenu.ABOUT
+            "check for updates" to SettingsSubMenu.ABOUT,
+            "mcp" to SettingsSubMenu.AGENT_TOOLS,
+            "openai api" to SettingsSubMenu.PROVIDERS,
+            "workspaces" to SettingsSubMenu.RAG,
+            "npu" to SettingsSubMenu.ENGINE,
+            "automatic chat backup" to SettingsSubMenu.BACKUP
         )
 
         for ((query, expectedSubMenu) in queriesToExpectedSubmenus) {
@@ -127,6 +132,8 @@ class SettingsSearchIndexTest {
     fun testNonMatchingQueryReturnsEmptyList() {
         val results = SettingsSearchIndex.search("xyzzyNonExistent12345SettingTerm")
         assertTrue("Non-matching query should return empty list", results.isEmpty())
+        assertTrue("F-Droid index entries should be removed", SettingsSearchIndex.search("fdroid").isEmpty())
+        assertTrue("FOSS keywords should be removed", SettingsSearchIndex.search("foss").isEmpty())
     }
 
     @Test

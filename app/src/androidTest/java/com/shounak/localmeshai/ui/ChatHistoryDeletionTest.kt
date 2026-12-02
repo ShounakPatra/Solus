@@ -5,9 +5,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.shounak.localmeshai.ui.screens.ChatHistoryDialog
 import com.shounak.localmeshai.ui.viewmodels.ChatSession
@@ -36,7 +37,7 @@ class ChatHistoryDeletionTest {
             }
         }
         for (title in listOf("Text deletion fixture", "Vision deletion fixture")) {
-            compose.onNodeWithContentDescription("Conversation actions for $title").performClick()
+            compose.onNodeWithText(title).performTouchInput { longClick() }
             compose.onNodeWithText("Delete").performClick()
             compose.onNodeWithText("Delete").performClick()
             compose.onNodeWithText(title).assertDoesNotExist()

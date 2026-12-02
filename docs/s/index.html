@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>Solus — Shared Offline Chat</title>
+  <style>
+    :root {
+      --bg: #080a10;
+      --surface: rgba(18, 22, 34, 0.78);
+      --surface-user: rgba(45, 96, 212, 0.22);
+      --surface-ai: rgba(24, 29, 44, 0.84);
+      --border: rgba(148, 163, 184, 0.22);
+      --border-accent: rgba(96, 165, 250, 0.42);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #60a5fa;
+      --accent-strong: #3b82f6;
+      --accent-text: #061326;
+      --code-bg: rgba(8, 11, 18, 0.85);
+      --target-size: 40px;
+      color-scheme: dark light;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #eef2f9;
+        --surface: rgba(255, 255, 255, 0.82);
+        --surface-user: rgba(37, 99, 235, 0.12);
+        --surface-ai: rgba(248, 250, 252, 0.92);
+        --border: rgba(15, 23, 42, 0.14);
+        --border-accent: rgba(37, 99, 235, 0.35);
+        --text: #0f172a;
+        --text-muted: #475569;
+        --accent: #2563eb;
+        --accent-strong: #1d4ed8;
+        --accent-text: #ffffff;
+        --code-bg: rgba(15, 23, 42, 0.06);
+      }
+    }
+
+    @media (pointer: coarse) {
+      :root {
+        --target-size: 44px;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-padding-top: 1rem;
+      scroll-padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+    }
+
+    body {
+      margin: 0;
+      min-block-size: 100dvh;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(60rem 36rem at 12% -6%, rgba(59, 130, 246, 0.22), transparent 60%),
+        radial-gradient(50rem 34rem at 92% 8%, rgba(168, 85, 247, 0.18), transparent 62%);
+      color: var(--text);
+      line-height: 1.55;
+      overflow-wrap: break-word;
+      padding:
+        max(1rem, env(safe-area-inset-top, 0px))
+        max(1rem, env(safe-area-inset-right, 0px))
+        max(2rem, env(safe-area-inset-bottom, 0px))
+        max(1rem, env(safe-area-inset-left, 0px));
+    }
+
+    .container {
+      max-inline-size: 48rem;
+      margin-inline: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .glass-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      padding: 1.25rem;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+    }
+
+    .brand-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-weight: 700;
+      font-size: 0.95rem;
+      letter-spacing: -0.01em;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #60a5fa, #a855f7);
+      flex-shrink: 0;
+    }
+
+    .privacy-pill {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.25rem 0.65rem;
+    }
+
+    h1 {
+      margin: 0 0 0.45rem 0;
+      font-size: clamp(1.25rem, 3.2vw, 1.65rem);
+      line-height: 1.25;
+      text-wrap: balance;
+    }
+
+    .meta-line {
+      margin: 0 0 1rem 0;
+      font-size: 0.875rem;
+      color: var(--text-muted);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: var(--target-size);
+      min-inline-size: var(--target-size);
+      padding: 0.6rem 1.05rem;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+      color: #ffffff;
+      border-color: transparent;
+    }
+
+    .btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border-color: var(--border-accent);
+    }
+
+    .messages {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .msg {
+      border-radius: 16px;
+      padding: 0.95rem 1.05rem;
+      border: 1px solid var(--border);
+    }
+
+    .msg-user {
+      background: var(--surface-user);
+      border-color: var(--border-accent);
+    }
+
+    .msg-ai {
+      background: var(--surface-ai);
+    }
+
+    .msg-role {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.35rem;
+    }
+
+    .msg-body {
+      margin: 0;
+      white-space: pre-wrap;
+      text-wrap: pretty;
+    }
+
+    .msg-code {
+      margin: 0.6rem 0 0 0;
+      padding: 0.75rem;
+      border-radius: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      overflow-wrap: anywhere;
+    }
+
+    .status-note {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="glass-card" aria-labelledby="chat-title">
+      <div class="brand-row">
+        <span class="brand-badge"><span class="dot" aria-hidden="true"></span>Solus Shared Chat</span>
+        <span class="privacy-pill">Zero-server link · Data stays in URL fragment</span>
+      </div>
+      <h1 id="chat-title">Opening shared conversation…</h1>
+      <p id="chat-meta" class="meta-line">Decoding payload locally in your browser.</p>
+      <div class="actions">
+        <a id="open-solus-btn" class="btn btn-primary" href="solus://share">Open in Solus</a>
+        <a class="btn btn-secondary" href="https://github.com/ShounakPatra/Solus/releases" rel="noopener noreferrer">Download Solus (GitHub Releases)</a>
+      </div>
+    </section>
+
+    <section id="preview-card" class="glass-card" hidden>
+      <div id="messages" class="messages" aria-live="polite"></div>
+    </section>
+
+    <section id="error-card" class="glass-card" hidden>
+      <p id="error-text" class="status-note"></p>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
+      const titleEl = document.getElementById('chat-title');
+      const metaEl = document.getElementById('chat-meta');
+      const openBtn = document.getElementById('open-solus-btn');
+      const previewCard = document.getElementById('preview-card');
+      const messagesEl = document.getElementById('messages');
+      const errorCard = document.getElementById('error-card');
+      const errorText = document.getElementById('error-text');
+
+      function showError(msg) {
+        titleEl.textContent = 'Shared Solus Chat';
+        metaEl.textContent = 'Offline link bridge';
+        errorText.textContent = msg;
+        errorCard.hidden = false;
+      }
+
+      function extractV1Token(hash) {
+        if (!hash || hash.length < 2) return null;
+        const body = hash.startsWith('#') ? hash.slice(1) : hash;
+        for (const part of body.split('&')) {
+          if (part.startsWith('v1=')) {
+            const token = part.slice(3).trim();
+            if (/^[A-Za-z0-9_-]+$/.test(token)) return token;
+          }
+        }
+        return null;
+      }
+
+      function base64UrlToBytes(b64url) {
+        const padded = b64url.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64url.length + 3) % 4);
+        const binary = atob(padded);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
+      }
+
+      async function decompressGzipBounded(bytes) {
+        if (typeof DecompressionStream === 'undefined') {
+          throw new Error('This browser does not support DecompressionStream("gzip"). Tap "Open in Solus" above to view in the app.');
+        }
+        const ds = new DecompressionStream('gzip');
+        const stream = new Blob([bytes]).stream().pipeThrough(ds);
+        const reader = stream.getReader();
+        const chunks = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_DECOMPRESSED_BYTES) {
+            await reader.cancel();
+            throw new Error('Shared payload exceeds the 2 MB safety limit.');
+          }
+          chunks.push(value);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        return new TextDecoder('utf-8', { fatal: true }).decode(merged);
+      }
+
+      function renderMessageText(container, text) {
+        const parts = String(text).split(/```/);
+        for (let i = 0; i < parts.length; i++) {
+          const chunk = parts[i];
+          if (!chunk) continue;
+          if (i % 2 === 1) {
+            const pre = document.createElement('pre');
+            pre.className = 'msg-code';
+            const code = document.createElement('code');
+            code.textContent = chunk.replace(/^[a-zA-Z0-9_-]+\n/, '');
+            pre.appendChild(code);
+            container.appendChild(pre);
+          } else {
+            const p = document.createElement('p');
+            p.className = 'msg-body';
+            p.textContent = chunk.trim();
+            container.appendChild(p);
+          }
+        }
+      }
+
+      function renderChat(payload) {
+        if (!payload || payload.v !== 1 || !Array.isArray(payload.m) || payload.m.length === 0) {
+          showError('This shared link has an unrecognized format.');
+          return;
+        }
+        const title = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : 'Shared Solus Chat';
+        titleEl.textContent = title;
+        const metaParts = [`${payload.m.length} messages`];
+        if (typeof payload.model === 'string' && payload.model.trim()) {
+          metaParts.push(`Model: ${payload.model.trim()}`);
+        }
+        metaEl.textContent = metaParts.join(' · ');
+
+        messagesEl.replaceChildren();
+        for (const entry of payload.m) {
+          if (!Array.isArray(entry) || entry.length < 2) continue;
+          const roleRaw = String(entry[0]).toLowerCase();
+          const isUser = roleRaw === 'u' || roleRaw === 'user';
+          const text = String(entry[1] ?? '');
+
+          const card = document.createElement('article');
+          card.className = `msg ${isUser ? 'msg-user' : 'msg-ai'}`;
+
+          const roleEl = document.createElement('div');
+          roleEl.className = 'msg-role';
+          roleEl.textContent = isUser ? 'User' : 'Solus';
+          card.appendChild(roleEl);
+
+          renderMessageText(card, text);
+          messagesEl.appendChild(card);
+        }
+        previewCard.hidden = false;
+      }
+
+      async function boot() {
+        const token = extractV1Token(window.location.hash);
+        if (!token) {
+          showError('No shared chat payload found in this URL (#v1=...).');
+          return;
+        }
+
+        const isAndroid = /Android/i.test(navigator.userAgent || '');
+        const customUri = `solus://share#v1=${token}`;
+        const fallbackUrl = encodeURIComponent('https://github.com/ShounakPatra/Solus/releases');
+        const intentUri = `intent://share#v1=${token}#Intent;scheme=solus;package=com.shounak.localmeshai;S.browser_fallback_url=${fallbackUrl};end`;
+        openBtn.setAttribute('href', isAndroid ? intentUri : customUri);
+
+        if (isAndroid) {
+          window.setTimeout(() => {
+            window.location.href = customUri;
+          }, 120);
+        }
+
+        try {
+          const compressed = base64UrlToBytes(token);
+          const jsonText = await decompressGzipBounded(compressed);
+          const payload = JSON.parse(jsonText);
+          renderChat(payload);
+        } catch (err) {
+          showError(err && err.message ? err.message : 'Unable to decode this shared conversation.');
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

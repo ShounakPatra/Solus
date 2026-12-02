@@ -26,6 +26,11 @@ object SessionCodec {
             sObj.put("title", session.title)
             sObj.put("updatedAt", session.updatedAt)
             sObj.put("documentId", session.documentId ?: "")
+            if (!session.sourceSessionId.isNullOrBlank()) sObj.put("sourceSessionId", session.sourceSessionId)
+            if (!session.backendPreference.isNullOrBlank()) sObj.put("backendPreference", session.backendPreference)
+            if (session.attachedWorkspaceIds.isNotEmpty()) {
+                sObj.put("workspaceIds", JSONArray(session.attachedWorkspaceIds.distinct()))
+            }
 
             val messagesArray = JSONArray()
             session.messages.forEach { msg ->
@@ -49,6 +54,7 @@ object SessionCodec {
                 if (msg.imageSeed != null) mObj.put("imageSeed", msg.imageSeed)
                 if (msg.imageGenerationTimeMs != null) mObj.put("imageGenerationTimeMs", msg.imageGenerationTimeMs)
                 if (!msg.imageModelName.isNullOrBlank()) mObj.put("imageModelName", msg.imageModelName)
+                if (!msg.imageStageTimings.isNullOrBlank()) mObj.put("imageStageTimings", msg.imageStageTimings)
                 if (!msg.ragDocumentId.isNullOrBlank()) mObj.put("ragDocumentId", msg.ragDocumentId)
 
                 if (msg.ragSources.isNotEmpty()) {
@@ -95,8 +101,12 @@ object SessionCodec {
         }
         for (i in 0 until sessions.length()) {
             val session = sessions.getJSONObject(i)
-            validateStrings(session, listOf("id", "title", "documentId", "question", "answer", "imagePath", "audioPath", "audioName", "documentName"))
+            validateStrings(session, listOf("id", "title", "documentId", "sourceSessionId", "backendPreference", "question", "answer", "imagePath", "audioPath", "audioName", "documentName"))
             validateIntegers(session, listOf("updatedAt", "updated_at", "timestamp", "audioDurationMs"))
+            if (session.has("workspaceIds")) {
+                val wsArr = session.getJSONArray("workspaceIds")
+                for (w in 0 until wsArr.length()) require(wsArr.get(w) is String && wsArr.getString(w).isNotBlank()) { "Invalid workspace ID" }
+            }
             if (!legacy) {
                 require(session.get("id") is String && session.getString("id").isNotBlank()) { "Invalid chat ID" }
                 require(session.get("title") is String) { "Invalid chat title" }
@@ -112,7 +122,7 @@ object SessionCodec {
                 val message = messages.getJSONObject(j)
                 require(message.get("text") is String && message.get("isUser") is Boolean) { "Invalid message text or role" }
                 validateStrings(message, listOf("id", "userMessageId", "requestId", "reasoningText", "documentName", "documentPath", "ragDocumentId",
-                    "imagePath", "imageModelName", "audioPath", "audioName", "terminalStatus", "errorMessage", "emptyReason"))
+                    "imagePath", "imageModelName", "imageStageTimings", "audioPath", "audioName", "terminalStatus", "errorMessage", "emptyReason"))
                 validateIntegers(message, listOf("attemptId", "responseFormatVersion", "ragChunkCount", "ragTopMatchPct", "audioDurationMs", "imageSeed", "imageGenerationTimeMs"))
                 if (!legacy) require(message.get("id") is String && message.getString("id").isNotBlank()) { "Invalid message ID" }
                 if (message.has("ragSources")) {
@@ -193,6 +203,7 @@ object SessionCodec {
                 val imageSeed = if (mObj.has("imageSeed") && !mObj.isNull("imageSeed")) mObj.optLong("imageSeed") else null
                 val imageGenerationTimeMs = if (mObj.has("imageGenerationTimeMs") && !mObj.isNull("imageGenerationTimeMs")) mObj.optLong("imageGenerationTimeMs") else null
                 val imageModelName = mObj.optString("imageModelName").takeIf { it.isNotBlank() }
+                val imageStageTimings = mObj.optString("imageStageTimings").takeIf { it.isNotBlank() }
 
                 val responseFormatVersion = mObj.optInt("responseFormatVersion", 0)
                 val statusStr = mObj.optString("terminalStatus").takeIf { it.isNotBlank() }
@@ -256,6 +267,7 @@ object SessionCodec {
                         imageSeed = imageSeed,
                         imageGenerationTimeMs = imageGenerationTimeMs,
                         imageModelName = imageModelName,
+                        imageStageTimings = imageStageTimings,
                         ragDocumentId = mObj.optString("ragDocumentId").takeIf { it.isNotBlank() },
                         terminalStatus = terminalStatus,
                         errorMessage = errorMsg,
@@ -271,13 +283,22 @@ object SessionCodec {
 
             // Normalization: Preserve incomplete turns and represent them as failed
             val normalizedMessages = normalizeChatMessages(parsedMessages)
+            val backendPreference = item.optString("backendPreference").trim()
+                .uppercase(java.util.Locale.US)
+                .takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+            val workspaceIds = item.optJSONArray("workspaceIds")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }.distinct()
+            } ?: emptyList()
             sessions.add(
                 ChatSession(
                     id = sessionId,
                     title = title,
                     messages = normalizedMessages,
                     updatedAt = updatedAt,
-                    documentId = documentId
+                    documentId = documentId,
+                    backendPreference = backendPreference,
+                    attachedWorkspaceIds = workspaceIds,
+                    sourceSessionId = item.optString("sourceSessionId").takeIf { it.isNotBlank() }
                 )
             )
         }
@@ -335,6 +356,11 @@ object SessionCodec {
             sObj.put("audioDurationMs", session.audioDurationMs)
             sObj.put("documentName", session.documentName ?: "")
             sObj.put("documentId", session.documentId ?: "")
+            if (!session.sourceSessionId.isNullOrBlank()) sObj.put("sourceSessionId", session.sourceSessionId)
+            if (!session.backendPreference.isNullOrBlank()) sObj.put("backendPreference", session.backendPreference)
+            if (session.attachedWorkspaceIds.isNotEmpty()) {
+                sObj.put("workspaceIds", JSONArray(session.attachedWorkspaceIds.distinct()))
+            }
 
             val messagesArray = JSONArray()
             session.messages.forEach { msg ->
@@ -543,6 +569,12 @@ object SessionCodec {
             }
 
             val normalized = normalizeVisionMessages(parsedMessages)
+            val backendPreference = item.optString("backendPreference").trim()
+                .uppercase(java.util.Locale.US)
+                .takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+            val workspaceIds = item.optJSONArray("workspaceIds")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }.distinct()
+            } ?: emptyList()
             // Note: Never filter out a session solely because its answer is blank!
             sessions.add(
                 VisionChatSession(
@@ -557,7 +589,10 @@ object SessionCodec {
                     audioDurationMs = audioDurationMs,
                     documentName = documentName,
                     documentId = documentId,
-                    messages = normalized
+                    messages = normalized,
+                    backendPreference = backendPreference,
+                    attachedWorkspaceIds = workspaceIds,
+                    sourceSessionId = item.optString("sourceSessionId").takeIf { it.isNotBlank() }
                 )
             )
         }

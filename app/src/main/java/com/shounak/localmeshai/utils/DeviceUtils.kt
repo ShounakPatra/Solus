@@ -335,6 +335,7 @@ object DeviceUtils {
 
         // 9. Solus App Info
         map["Solus Version"] = "${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})"
+        map["Native Build ID"] = BuildConfig.NATIVE_BUILD_ID
         map["Build Type"] = BuildConfig.BUILD_TYPE
 
         return map
@@ -495,6 +496,148 @@ object DeviceUtils {
     fun getDeviceSocModel(context: Context? = null): String {
         val info = getDeviceSoCInfo(context)
         return info.title
+    }
+
+    data class HardwareAcceleratorNames(
+        val npuName: String,
+        val cpuName: String,
+        val gpuName: String,
+        val manufacturerName: String
+    )
+
+    @Volatile
+    private var cachedGlRendererName: String? = null
+
+    fun resolveManufacturerFallback(): String {
+        val socMfr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MANUFACTURER.orEmpty()
+                .takeUnless { it.equals(Build.UNKNOWN, ignoreCase = true) }
+                .orEmpty()
+        } else {
+            ""
+        }.ifBlank { getSystemProperty("ro.soc.manufacturer") }
+        val raw = socMfr.ifBlank { Build.MANUFACTURER.orEmpty() }.trim()
+        return raw.takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, ignoreCase = true) }
+            ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            ?: "Unknown"
+    }
+
+    fun getExactCpuName(context: Context? = null): String {
+        val fallback = resolveManufacturerFallback()
+        val soc = getDeviceSoCInfo(context)
+        val candidate = soc.title.trim()
+        val isGeneric = candidate.isBlank() ||
+            candidate.equals("Unknown SoC", ignoreCase = true) ||
+            candidate.equals("Generic ARM64 SoC", ignoreCase = true) ||
+            candidate.equals("unknown", ignoreCase = true) ||
+            candidate.equals("this chipset", ignoreCase = true)
+        if (!isGeneric) return candidate
+
+        val cpuInfoProcessor = runCatching {
+            java.io.File("/proc/cpuinfo").useLines { lines ->
+                lines.firstOrNull { line ->
+                    line.startsWith("model name", ignoreCase = true) ||
+                        line.startsWith("Processor", ignoreCase = true) ||
+                        line.startsWith("Hardware", ignoreCase = true)
+                }?.substringAfter(":")?.trim().orEmpty()
+            }
+        }.getOrDefault("")
+        if (cpuInfoProcessor.isNotBlank() &&
+            !cpuInfoProcessor.equals("unknown", ignoreCase = true) &&
+            !cpuInfoProcessor.equals("AArch64 Processor", ignoreCase = true)
+        ) {
+            return cpuInfoProcessor
+        }
+        return fallback
+    }
+
+    fun getExactGpuName(): String {
+        val fallback = resolveManufacturerFallback()
+        val vulkanGpu = runCatching {
+            com.shounak.localmeshai.ai.LlamaCppEngine.getVulkanDeviceInfo()
+                ?.devices
+                ?.firstOrNull()
+                ?.name
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        }.getOrNull()
+        if (!vulkanGpu.isNullOrBlank()) return vulkanGpu
+
+        val glGpu = cachedGlRendererName ?: probeEglGpuRenderer().also {
+            if (!it.isNullOrBlank()) cachedGlRendererName = it
+        }
+        if (!glGpu.isNullOrBlank() && !glGpu.equals("unknown", ignoreCase = true)) {
+            return glGpu
+        }
+        return fallback
+    }
+
+    private fun probeEglGpuRenderer(): String? = runCatching {
+        val display = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY)
+        if (display == android.opengl.EGL14.EGL_NO_DISPLAY) return@runCatching null
+        val version = IntArray(2)
+        if (!android.opengl.EGL14.eglInitialize(display, version, 0, version, 1)) return@runCatching null
+        var config: android.opengl.EGLConfig? = null
+        var surface: android.opengl.EGLSurface = android.opengl.EGL14.EGL_NO_SURFACE
+        var eglContext: android.opengl.EGLContext = android.opengl.EGL14.EGL_NO_CONTEXT
+        try {
+            val attribList = intArrayOf(
+                android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT,
+                android.opengl.EGL14.EGL_RED_SIZE, 8,
+                android.opengl.EGL14.EGL_GREEN_SIZE, 8,
+                android.opengl.EGL14.EGL_BLUE_SIZE, 8,
+                android.opengl.EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            if (!android.opengl.EGL14.eglChooseConfig(display, attribList, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+                return@runCatching null
+            }
+            config = configs[0] ?: return@runCatching null
+            val ctxAttribs = intArrayOf(android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE)
+            eglContext = android.opengl.EGL14.eglCreateContext(display, config, android.opengl.EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            if (eglContext == android.opengl.EGL14.EGL_NO_CONTEXT) return@runCatching null
+            val surfAttribs = intArrayOf(
+                android.opengl.EGL14.EGL_WIDTH, 1,
+                android.opengl.EGL14.EGL_HEIGHT, 1,
+                android.opengl.EGL14.EGL_NONE
+            )
+            surface = android.opengl.EGL14.eglCreatePbufferSurface(display, config, surfAttribs, 0)
+            if (surface == android.opengl.EGL14.EGL_NO_SURFACE) return@runCatching null
+            if (!android.opengl.EGL14.eglMakeCurrent(display, surface, surface, eglContext)) return@runCatching null
+            val renderer = android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER)?.trim()
+            val vendor = android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_VENDOR)?.trim()
+            renderer?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                ?: vendor?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        } finally {
+            android.opengl.EGL14.eglMakeCurrent(
+                display,
+                android.opengl.EGL14.EGL_NO_SURFACE,
+                android.opengl.EGL14.EGL_NO_SURFACE,
+                android.opengl.EGL14.EGL_NO_CONTEXT
+            )
+            if (surface != android.opengl.EGL14.EGL_NO_SURFACE) android.opengl.EGL14.eglDestroySurface(display, surface)
+            if (eglContext != android.opengl.EGL14.EGL_NO_CONTEXT) android.opengl.EGL14.eglDestroyContext(display, eglContext)
+            android.opengl.EGL14.eglTerminate(display)
+        }
+    }.getOrNull()
+
+    fun getHardwareAcceleratorNames(
+        context: Context,
+        npuSnapshot: com.shounak.localmeshai.ai.NpuCapabilitySnapshot? = null
+    ): HardwareAcceleratorNames {
+        val mfr = resolveManufacturerFallback()
+        val snap = npuSnapshot ?: runCatching { com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(context) }.getOrNull()
+        val npuName = snap?.exactNpuName?.takeIf { it.isNotBlank() && !it.equals("NPU", ignoreCase = true) } ?: mfr
+        val cpuName = getExactCpuName(context)
+        val gpuName = getExactGpuName()
+        return HardwareAcceleratorNames(
+            npuName = npuName,
+            cpuName = cpuName,
+            gpuName = gpuName,
+            manufacturerName = mfr
+        )
     }
 
     fun currentDeviceChipLabel(): String {

@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -70,8 +71,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 // ── Custom AGSL Dispersion Shader for Android 13+ ──────────────────────────────────────
@@ -612,6 +615,7 @@ fun GlassDropdownMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     transformOrigin: TransformOrigin = TransformOrigin(0.14f, 0f),
     properties: PopupProperties = PopupProperties(focusable = false),
+    centerUnderAnchor: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -680,19 +684,60 @@ fun GlassDropdownMenu(
             shape = shape
         )
 
-    DropdownMenu(
-        expanded = true,
-        onDismissRequest = onDismissRequest,
-        modifier = glassModifier,
-        shape = shape,
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        offset = offset,
-        properties = properties,
-        border = null,
-        content = content
-    )
+    if (centerUnderAnchor) {
+        val density = LocalDensity.current
+        val horizontalMarginPx = with(density) { 12.dp.roundToPx() }
+        val offsetXPx = with(density) { offset.x.roundToPx() }
+        val offsetYPx = with(density) { offset.y.roundToPx() }
+        val positionProvider = remember(horizontalMarginPx, offsetXPx, offsetYPx) {
+            object : androidx.compose.ui.window.PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: androidx.compose.ui.unit.IntRect,
+                    windowSize: androidx.compose.ui.unit.IntSize,
+                    layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                    popupContentSize: androidx.compose.ui.unit.IntSize
+                ): androidx.compose.ui.unit.IntOffset {
+                    val maxX = (windowSize.width - popupContentSize.width - horizontalMarginPx)
+                        .coerceAtLeast(horizontalMarginPx)
+                    val centeredX = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2 + offsetXPx
+                    val x = centeredX.coerceIn(horizontalMarginPx, maxX)
+                    val belowY = anchorBounds.bottom + offsetYPx
+                    val maxY = (windowSize.height - popupContentSize.height - horizontalMarginPx)
+                        .coerceAtLeast(horizontalMarginPx)
+                    val y = if (belowY + popupContentSize.height <= windowSize.height - horizontalMarginPx) {
+                        belowY
+                    } else {
+                        (anchorBounds.top - popupContentSize.height - offsetYPx).coerceIn(horizontalMarginPx, maxY)
+                    }
+                    return androidx.compose.ui.unit.IntOffset(x, y)
+                }
+            }
+        }
+        androidx.compose.ui.window.Popup(
+            popupPositionProvider = positionProvider,
+            onDismissRequest = onDismissRequest,
+            properties = properties
+        ) {
+            Column(
+                modifier = glassModifier.padding(vertical = 8.dp),
+                content = content
+            )
+        }
+    } else {
+        DropdownMenu(
+            expanded = true,
+            onDismissRequest = onDismissRequest,
+            modifier = glassModifier,
+            shape = shape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            offset = offset,
+            properties = properties,
+            border = null,
+            content = content
+        )
+    }
 }
 
 // ── Glass Dispersion Card using AGSL Shaders (Android 13+) ───────────────────────────────
@@ -873,4 +918,52 @@ private fun DrawScope.drawCausticShader(
         brush = ShaderBrush(shader),
         blendMode = BlendMode.Screen
     )
+}
+
+@Stable
+class SendFlightState internal constructor(
+    val progress: Animatable<Float, AnimationVector1D>,
+    private val triggerState: MutableIntState
+) {
+    fun launch() {
+        triggerState.intValue += 1
+    }
+}
+
+/**
+ * Crash- and cancellation-safe send icon pulse/flight driver.
+ * Always resets to 0f inside [NonCancellable] cleanup and whenever [resetImmediately] flips true
+ * so interruptions or inference errors never leave the send button frozen mid-flight.
+ */
+@Composable
+fun rememberSendFlightState(resetImmediately: Boolean): SendFlightState {
+    val progress = remember { Animatable(0f) }
+    val trigger = remember { mutableIntStateOf(0) }
+    LaunchedEffect(trigger.intValue) {
+        if (trigger.intValue == 0) return@LaunchedEffect
+        try {
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 150)
+            )
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        } finally {
+            withContext(NonCancellable) {
+                progress.snapTo(0f)
+            }
+        }
+    }
+    LaunchedEffect(resetImmediately) {
+        if (resetImmediately && progress.value != 0f) {
+            progress.snapTo(0f)
+        }
+    }
+    return remember(progress, trigger) { SendFlightState(progress, trigger) }
 }

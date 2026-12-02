@@ -59,6 +59,16 @@ static common_chat_templates_ptr safe_chat_templates(const llama_model * model) 
     return nullptr;
 }
 
+// Templates like Gemma 2/3/4 prepend <bos> themselves; strip any duplicate added by add_special=true.
+static void strip_duplicate_leading_bos(const llama_vocab * vocab, std::vector<llama_token> & tokens) {
+    if (!vocab || !llama_vocab_get_add_bos(vocab)) return;
+    const llama_token bos = llama_vocab_bos(vocab);
+    if (bos == LLAMA_TOKEN_NULL) return;
+    while (tokens.size() >= 2 && tokens[0] == bos && tokens[1] == bos) {
+        tokens.erase(tokens.begin());
+    }
+}
+
 enum SolusBackend {
     SOLUS_BACKEND_CPU = 0,
     SOLUS_BACKEND_VULKAN = 1
@@ -541,22 +551,41 @@ static bool format_and_tokenize_prompt(
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
             auto params = common_chat_templates_apply(tmpls.get(), inputs);
             out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
-            const auto reserve = output_token_reserve(holder->n_ctx, requested_output_tokens);
-            while (out_tokens.size() + reserve >= static_cast<size_t>(holder->n_ctx)) {
+            strip_duplicate_leading_bos(holder->vocab, out_tokens);
+            uint32_t reserve = output_token_reserve(holder->n_ctx, requested_output_tokens);
+            while (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
                 // Drop complete old user turns, preserving all calls/results in the current turn.
                 size_t last_user = inputs.messages.size();
                 for (size_t i = 0; i < inputs.messages.size(); ++i) if (inputs.messages[i].role == "user") last_user = i;
                 size_t first = 0;
                 while (first < inputs.messages.size() && inputs.messages[first].role == "system") ++first;
-                if (first >= last_user) break;
-                size_t end = first + 1;
-                while (end < last_user && inputs.messages[end].role != "user") ++end;
-                inputs.messages.erase(inputs.messages.begin() + first, inputs.messages.begin() + end);
+                if (first < last_user) {
+                    size_t end = first + 1;
+                    while (end < last_user && inputs.messages[end].role != "user") ++end;
+                    inputs.messages.erase(inputs.messages.begin() + first, inputs.messages.begin() + end);
+                } else {
+                    bool trimmed = false;
+                    for (size_t i = inputs.messages.size(); i-- > 0;) {
+                        if (inputs.messages[i].role == "user" && trim_lowest_ranked_rag_chunk(inputs.messages[i].content)) {
+                            trimmed = true;
+                            break;
+                        }
+                    }
+                    if (!trimmed) break;
+                }
                 params = common_chat_templates_apply(tmpls.get(), inputs);
                 out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
+                strip_duplicate_leading_bos(holder->vocab, out_tokens);
             }
-            if (out_tokens.empty() || out_tokens.size() + reserve >= static_cast<size_t>(holder->n_ctx)) {
-                out_error = "Tool conversation exceeds context capacity";
+            if (!out_tokens.empty() && out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+                const uint32_t shrunk = shrink_output_token_reserve(out_tokens.size(), static_cast<uint32_t>(holder->n_ctx), reserve);
+                if (shrunk > 0u) {
+                    reserve = shrunk;
+                }
+            }
+            if (out_tokens.empty() || out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+                out_error = "This message is too long for the model's " + std::to_string(holder->n_ctx) +
+                            "-token context window. Shorten it or switch to a larger-context model.";
                 out_failure_category = SOLUS_FAILURE_CONTEXT_CAPACITY;
                 return false;
             }
@@ -678,6 +707,7 @@ static bool format_and_tokenize_prompt(
     }
 
     out_tokens = common_tokenize(holder->ctx, formatted_prompt, true, true);
+    strip_duplicate_leading_bos(holder->vocab, out_tokens);
 
     if (out_tokens.empty()) {
         out_error = "Prompt produced 0 tokens";
@@ -687,17 +717,7 @@ static bool format_and_tokenize_prompt(
 
     uint32_t reserve = output_token_reserve(static_cast<uint32_t>(holder->n_ctx), requested_output_tokens);
 
-    while (out_tokens.size() + reserve >= static_cast<size_t>(holder->n_ctx)) {
-        size_t drop_count = oldest_history_turn_size(roles_storage);
-        if (drop_count == 0) {
-            break;
-        }
-        size_t first = 0;
-        while (first < roles_storage.size() && roles_storage[first] == "system") ++first;
-        for (size_t d = 0; d < drop_count && first < roles_storage.size(); ++d) {
-            roles_storage.erase(roles_storage.begin() + first);
-            contents_storage.erase(contents_storage.begin() + first);
-        }
+    auto reformat_and_tokenize = [&]() -> bool {
         common_chat_templates_ptr loop_tmpls = safe_chat_templates(holder->model);
         if (loop_tmpls) {
             common_chat_templates_inputs loop_inputs;
@@ -716,15 +736,64 @@ static bool format_and_tokenize_prompt(
                 common_chat_params chat_params = common_chat_templates_apply(loop_tmpls.get(), loop_inputs);
                 formatted_prompt = chat_params.prompt.str();
                 out_tokens = common_tokenize(holder->ctx, formatted_prompt, true, true);
+                strip_duplicate_leading_bos(holder->vocab, out_tokens);
+                return true;
             } catch (...) {
+                return false;
+            }
+        } else if (!had_structured_messages && !contents_storage.empty()) {
+            formatted_prompt = contents_storage.back();
+            out_tokens = common_tokenize(holder->ctx, formatted_prompt, true, true);
+            strip_duplicate_leading_bos(holder->vocab, out_tokens);
+            return true;
+        }
+        return false;
+    };
+
+    // Step 1: Drop the oldest conversation turns first.
+    while (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+        size_t drop_count = oldest_history_turn_size(roles_storage);
+        if (drop_count == 0) {
+            break;
+        }
+        size_t first = 0;
+        while (first < roles_storage.size() && roles_storage[first] == "system") ++first;
+        for (size_t d = 0; d < drop_count && first < roles_storage.size(); ++d) {
+            roles_storage.erase(roles_storage.begin() + first);
+            contents_storage.erase(contents_storage.begin() + first);
+        }
+        if (!reformat_and_tokenize()) break;
+    }
+
+    // Step 2: Trim lower-ranked RAG chunks (and attached document tail if present).
+    while (!contents_storage.empty() && out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+        if (!trim_lowest_ranked_rag_chunk(contents_storage.back())) {
+            break;
+        }
+        if (!reformat_and_tokenize()) break;
+    }
+    if (!contents_storage.empty() && out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+        size_t doc_cap = contents_storage.back().size() / 2;
+        while (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+            if (!limit_attached_document(contents_storage.back(), doc_cap)) {
                 break;
             }
-        } else {
-            break;
+            if (!reformat_and_tokenize()) break;
+            if (doc_cap == 0) break;
+            doc_cap = (doc_cap > 256) ? (doc_cap / 2) : 0;
         }
     }
 
-    if (out_tokens.size() + reserve >= static_cast<size_t>(holder->n_ctx)) {
+    // Step 3: Dynamically shrink output reserve down to kMinOutputTokenReserve (128).
+    if (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
+        const uint32_t shrunk = shrink_output_token_reserve(out_tokens.size(), static_cast<uint32_t>(holder->n_ctx), reserve);
+        if (shrunk > 0u) {
+            reserve = shrunk;
+        }
+    }
+
+    // Step 4: If single turn + system prompt still exceeds contextWindow - 128, report clean capacity error.
+    if (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
         out_error = "Context capacity exceeded: prompt tokens (" + std::to_string(out_tokens.size()) +
                     ") + output reserve (" + std::to_string(reserve) +
                     ") exceeds context window (" + std::to_string(holder->n_ctx) + ")";
@@ -2191,13 +2260,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     break;
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
-                    std::string err_msg = std::string("Response format parsing error: ") + e.what();
-                    set_last_failure(SOLUS_FAILURE_RESPONSE_FORMAT_ERROR, -8, err_msg);
-                    if (on_error_method) {
-                        call_jni_string_method_checked(env, callback_obj, on_error_method, err_msg.c_str());
-                    }
-                    aborted = true;
-                    break;
+                    LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive failures; falling back to raw token stream (%s)",
+                         consecutive_parser_failures, e.what());
+                    chat_session.reset();
                 }
             } catch (...) {
                 consecutive_parser_failures++;
@@ -2208,13 +2273,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     break;
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
-                    std::string err_msg = "Response format parsing error: unknown parser exception";
-                    set_last_failure(SOLUS_FAILURE_RESPONSE_FORMAT_ERROR, -8, err_msg);
-                    if (on_error_method) {
-                        call_jni_string_method_checked(env, callback_obj, on_error_method, err_msg.c_str());
-                    }
-                    aborted = true;
-                    break;
+                    LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive unknown failures; falling back to raw token stream",
+                         consecutive_parser_failures);
+                    chat_session.reset();
                 }
             }
         }

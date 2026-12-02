@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.utils
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.shounak.localmeshai.BuildConfig
 import java.io.BufferedReader
 import java.io.File
@@ -95,16 +98,10 @@ object CrashReportManager {
     }
 
     /**
-     * Sanitizes sensitive tokens, API keys, and personal credentials before saving or transmitting.
+     * Sanitizes sensitive tokens, API keys, personal paths, and IP addresses before saving or sharing.
      */
     fun sanitizeLog(raw: String): String {
-        return raw
-            // Hugging Face tokens
-            .replace(Regex("""hf_[A-Za-z0-9_]{20,}"""), "hf_***REDACTED***")
-            // Google API keys
-            .replace(Regex("""AIza[0-9A-Za-z-_]{35}"""), "AIza***REDACTED***")
-            // Bearer authorization tokens
-            .replace(Regex("""(?i)bearer\s+[A-Za-z0-9_\-\.]{20,}"""), "Bearer ***REDACTED***")
+        return CrashLogSanitizer.sanitize(raw)
     }
 
     /**
@@ -117,21 +114,29 @@ object CrashReportManager {
         modelInfo: String? = null,
         extraContext: String? = null,
         isNative: Boolean = false,
-        includeLogcat: Boolean = true
+        includeLogcat: Boolean = true,
+        breadcrumb: NativeBreadcrumb? = null
     ): String {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US).format(Date())
-        val deviceSpecs = DeviceUtils.formatFullDeviceDiagnostics(context)
+        val deviceSpecs = CrashLogSanitizer.sanitize(DeviceUtils.formatFullDeviceDiagnostics(context))
         val debugLog = if (includeLogcat) captureCrashDebugLogs(350) else "Logcat capture bypassed."
+        val safeTitle = CrashLogSanitizer.sanitize(title)
+        val safeStack = CrashLogSanitizer.sanitize(stackTrace)
+        val safeModel = modelInfo?.let { CrashLogSanitizer.sanitize(it) }
+        val safeExtra = extraContext?.let { CrashLogSanitizer.sanitize(it) }
 
         return buildString {
             appendLine("### Solus Crash Debug Report")
             appendLine("- **Report Date/Time:** $dateFormat")
             appendLine("- **Crash Classification:** ${if (isNative) "Native Runtime / Engine Failure" else "JVM / App Runtime Exception"}")
-            if (!extraContext.isNullOrBlank()) {
-                appendLine("- **Execution Context:** $extraContext")
+            if (!safeExtra.isNullOrBlank()) {
+                appendLine("- **Execution Context:** $safeExtra")
             }
-            if (!modelInfo.isNullOrBlank()) {
-                appendLine("- **Active Model Diagnostics:** $modelInfo")
+            if (!safeModel.isNullOrBlank()) {
+                appendLine("- **Active Model Diagnostics:** $safeModel")
+            }
+            if (breadcrumb != null) {
+                appendLine("- **Pre-Native Breadcrumb:** ${breadcrumb.formatSummary()}")
             }
             appendLine()
             appendLine("#### 📱 Complete Device Specifications & Hardware Info")
@@ -139,10 +144,10 @@ object CrashReportManager {
             appendLine()
             appendLine("#### 💥 Error Summary & Stack Trace")
             appendLine("```")
-            appendLine(title)
-            if (stackTrace.isNotBlank() && stackTrace != title) {
+            appendLine(safeTitle)
+            if (safeStack.isNotBlank() && safeStack != safeTitle) {
                 appendLine()
-                appendLine(stackTrace.trim())
+                appendLine(safeStack.trim())
             }
             appendLine("```")
             appendLine()
@@ -170,16 +175,42 @@ object CrashReportManager {
         )
     }
 
+    @Synchronized
     fun recordNativeCrash(context: Context, modelId: String, details: String) {
+        val breadcrumb = NativeBreadcrumbStore.read(context)
+            ?.takeIf { it.lastAction != NativeBreadcrumbStore.ACTION_IDLE }
+        val exitCapture = consumeLatestUnhandledExit(context)
+        val combinedDetails = buildString {
+            appendLine(CrashLogSanitizer.sanitize(details))
+            if (exitCapture != null) {
+                appendLine()
+                append(exitCapture.formattedDetails)
+            }
+        }.trim()
+        val effectiveModelInfo = buildString {
+            append("Model: ${CrashLogSanitizer.sanitizeModelName(modelId)}")
+            if (breadcrumb != null) {
+                if (breadcrumb.modelFormat.isNotBlank()) append(" (${breadcrumb.modelFormat})")
+                if (breadcrumb.activeBackend.isNotBlank()) append(" | Backend: ${breadcrumb.activeBackend}")
+                if (breadcrumb.contextWindow > 0) append(" | Ctx: ${breadcrumb.contextWindow}")
+            }
+        }
+        val title = if (exitCapture != null && exitCapture.tombstone.crashingLibrary.isNotBlank()) {
+            "Native Crash (${exitCapture.tombstone.signal.ifBlank { "SIGABRT/SIGSEGV" }}) in ${exitCapture.tombstone.crashingLibrary}: ${CrashLogSanitizer.sanitizeModelName(modelId)}"
+        } else {
+            "Native Engine Crash: ${CrashLogSanitizer.sanitizeModelName(modelId)}"
+        }
         val report = buildCompleteCrashReportString(
             context = context,
-            title = "Native Engine Crash: $modelId",
-            stackTrace = details,
-            modelInfo = "Model ID: $modelId",
+            title = title,
+            stackTrace = combinedDetails,
+            modelInfo = effectiveModelInfo,
             extraContext = "Native initialization crash detected by InitCrashGuard.",
             isNative = true,
-            includeLogcat = true
+            includeLogcat = true,
+            breadcrumb = breadcrumb
         )
+        NativeBreadcrumbStore.markIdle(context)
         saveReport(context, report, isNative = true)
     }
 
@@ -188,6 +219,8 @@ object CrashReportManager {
         throwable.printStackTrace(PrintWriter(sw))
         val stackTrace = sw.toString()
         val title = "${throwable.javaClass.simpleName}: ${throwable.message ?: "Uncaught Exception"}"
+        val breadcrumb = NativeBreadcrumbStore.read(context)
+            ?.takeIf { it.lastAction != NativeBreadcrumbStore.ACTION_IDLE }
         @Suppress("DEPRECATION")
         val threadId = thread.id
         // Persist crash marker synchronously BEFORE slow logcat capture so rapid process teardown never loses it.
@@ -197,7 +230,8 @@ object CrashReportManager {
             stackTrace = stackTrace,
             extraContext = "Crashed Thread: ${thread.name} (id: $threadId)",
             isNative = false,
-            includeLogcat = false
+            includeLogcat = false,
+            breadcrumb = breadcrumb
         )
         val savedFile = saveReport(context, report, isNative = false)
         if (savedFile != null) {
@@ -208,7 +242,8 @@ object CrashReportManager {
                     stackTrace = stackTrace,
                     extraContext = "Crashed Thread: ${thread.name} (id: $threadId)",
                     isNative = false,
-                    includeLogcat = true
+                    includeLogcat = true,
+                    breadcrumb = breadcrumb
                 )
                 savedFile.writeText(enriched)
             }
@@ -233,15 +268,18 @@ object CrashReportManager {
         } else {
             errorMessage
         }
-        val title = "Model Runtime Crash: $modelName ($modelId)"
+        val breadcrumb = NativeBreadcrumbStore.read(context)
+            ?.takeIf { it.lastAction != NativeBreadcrumbStore.ACTION_IDLE }
+        val title = "Model Runtime Crash: ${CrashLogSanitizer.sanitizeModelName(modelName)} (${CrashLogSanitizer.sanitizeModelName(modelId)})"
         val reportText = buildCompleteCrashReportString(
             context = context,
             title = title,
             stackTrace = stackTrace,
-            modelInfo = "Model: $modelName | ID: $modelId${if (!runtimeInfo.isNullOrBlank()) " | $runtimeInfo" else ""}",
+            modelInfo = "Model: ${CrashLogSanitizer.sanitizeModelName(modelName)} | ID: ${CrashLogSanitizer.sanitizeModelName(modelId)}${if (!runtimeInfo.isNullOrBlank()) " | $runtimeInfo" else ""}",
             extraContext = "Model execution / inference error",
             isNative = true,
-            includeLogcat = true
+            includeLogcat = true,
+            breadcrumb = breadcrumb
         )
         saveReport(context, reportText, isNative = true)
         return CrashReport(
@@ -292,74 +330,152 @@ object CrashReportManager {
         }
     }
 
-    /**
-     * Checks Android 11+ [android.app.ActivityManager.getHistoricalProcessExitReasons] so native
-     * C++/Rust/ONNX crashes (SIGSEGV/SIGABRT) that bypass Thread.UncaughtExceptionHandler are also
-     * captured and surfaced in the Crash Detected prompt on reopen.
-     */
-    fun checkAndRecordHistoricalProcessExit(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return
-            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
-            if (exits.isEmpty()) return
+    private data class ExitTombstoneCapture(
+        val exitReason: Int,
+        val reasonLabel: String,
+        val isNative: Boolean,
+        val pid: Int,
+        val timestamp: Long,
+        val tombstone: NativeTombstoneSummary,
+        val formattedDetails: String
+    )
+
+    @Synchronized
+    private fun consumeLatestUnhandledExit(context: Context): ExitTombstoneCapture? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+            if (exits.isEmpty()) return null
             val sp = prefs(context)
             val lastCheckedExitTs = sp.getLong(KEY_LAST_CHECKED_EXIT_TS, 0L)
             val newestOverallTs = exits.maxOf { it.timestamp }
 
             val candidate = exits.firstOrNull { info ->
                 info.timestamp > lastCheckedExitTs && (
-                    info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                        info.reason == android.app.ApplicationExitInfo.REASON_CRASH ||
-                        info.reason == android.app.ApplicationExitInfo.REASON_ANR
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                        info.reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+                        info.reason == ApplicationExitInfo.REASON_CRASH ||
+                        info.reason == ApplicationExitInfo.REASON_ANR
                     )
             }
 
             if (newestOverallTs > lastCheckedExitTs) {
                 sp.edit().putLong(KEY_LAST_CHECKED_EXIT_TS, newestOverallTs).commit()
             }
+            if (candidate == null) return null
 
-            if (candidate != null) {
-                val lastSavedTs = sp.getLong(KEY_LAST_SAVED_REPORT_TS, 0L)
-                val alreadyCovered = kotlin.math.abs(candidate.timestamp - lastSavedTs) <= 15_000L
-                if (!alreadyCovered && !hasPendingCrashPrompt(context)) {
-                    val isNative = candidate.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
-                    val reasonLabel = when (candidate.reason) {
-                        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native Crash (SIGSEGV/SIGABRT)"
-                        android.app.ApplicationExitInfo.REASON_CRASH -> "Uncaught Process Crash"
-                        android.app.ApplicationExitInfo.REASON_ANR -> "App Not Responding (ANR)"
-                        else -> "Unexpected Exit (${candidate.reason})"
-                    }
-                    val traceSnippet = runCatching {
-                        candidate.traceInputStream?.bufferedReader()?.use { reader ->
-                            reader.readText().take(32_000)
-                        }
-                    }.getOrNull().orEmpty()
-                    val details = buildString {
-                        appendLine("Exit Reason: $reasonLabel (code=${candidate.reason}, status=${candidate.status})")
-                        if (!candidate.description.isNullOrBlank()) {
-                            appendLine("Description: ${candidate.description}")
-                        }
-                        appendLine("Process: ${candidate.processName} (importance=${candidate.importance})")
-                        if (traceSnippet.isNotBlank()) {
-                            appendLine()
-                            appendLine("Native / Process Trace:")
-                            appendLine(traceSnippet)
-                        }
-                    }
-                    val report = buildCompleteCrashReportString(
-                        context = context,
-                        title = "Unexpected App Crash: $reasonLabel",
-                        stackTrace = details,
-                        extraContext = "Recovered on reopen from Android ApplicationExitInfo (pid=${candidate.pid})",
-                        isNative = isNative,
-                        includeLogcat = true
-                    )
-                    saveReport(context, report, isNative = isNative, timestampMs = candidate.timestamp)
+            val isNative = candidate.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                candidate.reason == ApplicationExitInfo.REASON_LOW_MEMORY
+            val reasonLabel = when (candidate.reason) {
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native Crash (SIGSEGV/SIGABRT)"
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "Low Memory Process Kill (LMK)"
+                ApplicationExitInfo.REASON_CRASH -> "Uncaught Process Crash"
+                ApplicationExitInfo.REASON_ANR -> "App Not Responding (ANR)"
+                else -> "Unexpected Exit (${candidate.reason})"
+            }
+            val tombstone = runCatching {
+                NativeTombstoneParser.parseStream(
+                    stream = candidate.traceInputStream,
+                    exitStatus = candidate.status,
+                    exitDescription = candidate.description
+                )
+            }.getOrElse {
+                NativeTombstoneSummary(
+                    signal = reasonLabel,
+                    abortMessage = CrashLogSanitizer.sanitize(candidate.description.orEmpty())
+                )
+            }
+            val formatted = buildString {
+                appendLine("Exit Reason: $reasonLabel (code=${candidate.reason}, status=${candidate.status})")
+                if (tombstone.signal.isNotBlank()) {
+                    appendLine("Signal: ${tombstone.signal}")
+                }
+                if (tombstone.crashingLibrary.isNotBlank()) {
+                    appendLine("Crashing Library: ${tombstone.crashingLibrary}")
+                }
+                if (tombstone.abortMessage.isNotBlank()) {
+                    appendLine("Abort message: ${tombstone.abortMessage}")
+                } else if (!candidate.description.isNullOrBlank()) {
+                    appendLine("Description: ${CrashLogSanitizer.sanitize(candidate.description.orEmpty())}")
+                }
+                appendLine("Process: ${candidate.processName} (importance=${candidate.importance})")
+                if (tombstone.frames.isNotEmpty()) {
+                    appendLine()
+                    appendLine("backtrace:")
+                    tombstone.frames.forEach { appendLine("    $it") }
                 }
             }
+            ExitTombstoneCapture(
+                exitReason = candidate.reason,
+                reasonLabel = reasonLabel,
+                isNative = isNative,
+                pid = candidate.pid,
+                timestamp = candidate.timestamp,
+                tombstone = tombstone,
+                formattedDetails = formatted.trim()
+            )
         }.onFailure {
             Log.w(TAG, "Could not inspect historical process exit reasons: ${it.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * Checks Android 11+ [android.app.ActivityManager.getHistoricalProcessExitReasons] so native
+     * C++/Rust/ONNX crashes (SIGSEGV/SIGABRT) and LMK kills that bypass Thread.UncaughtExceptionHandler
+     * are parsed (first 64 KB of tombstone) and combined with the pre-native breadcrumb.
+     */
+    @Synchronized
+    fun checkAndRecordHistoricalProcessExit(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val capture = consumeLatestUnhandledExit(context) ?: return
+        val sp = prefs(context)
+        val lastSavedTs = sp.getLong(KEY_LAST_SAVED_REPORT_TS, 0L)
+        val alreadyCovered = kotlin.math.abs(capture.timestamp - lastSavedTs) <= 15_000L
+        if (!alreadyCovered && !hasPendingCrashPrompt(context)) {
+            val breadcrumb = NativeBreadcrumbStore.read(context)
+                ?.takeIf { it.lastAction != NativeBreadcrumbStore.ACTION_IDLE }
+            val title = buildString {
+                append("Unexpected App Crash: ")
+                if (capture.tombstone.signal.isNotBlank() && capture.tombstone.signal != "Native Crash") {
+                    append(capture.tombstone.signal)
+                    if (capture.tombstone.crashingLibrary.isNotBlank()) {
+                        append(" in ").append(capture.tombstone.crashingLibrary)
+                    }
+                } else {
+                    append(capture.reasonLabel)
+                }
+            }
+            val modelInfo = breadcrumb?.let { b ->
+                buildString {
+                    if (b.activeModelName.isNotBlank()) {
+                        append("Model: ${b.activeModelName}")
+                        if (b.modelFormat.isNotBlank()) append(" (${b.modelFormat})")
+                    }
+                    if (b.activeBackend.isNotBlank()) {
+                        if (isNotEmpty()) append(" | ")
+                        append("Backend: ${b.activeBackend}")
+                    }
+                    if (b.contextWindow > 0) {
+                        if (isNotEmpty()) append(" | ")
+                        append("Ctx: ${b.contextWindow}")
+                    }
+                }.takeIf { it.isNotBlank() }
+            }
+            val report = buildCompleteCrashReportString(
+                context = context,
+                title = title,
+                stackTrace = capture.formattedDetails,
+                modelInfo = modelInfo,
+                extraContext = "Recovered on reopen from Android ApplicationExitInfo (pid=${capture.pid})",
+                isNative = capture.isNative,
+                includeLogcat = true,
+                breadcrumb = breadcrumb
+            )
+            NativeBreadcrumbStore.markIdle(context)
+            saveReport(context, report, isNative = capture.isNative, timestampMs = capture.timestamp)
+        } else {
+            NativeBreadcrumbStore.markIdle(context)
         }
     }
 
@@ -454,83 +570,109 @@ object CrashReportManager {
     }
 
     /**
+     * Builds the self-contained GitHub issue URL whose `?body=` parameter contains all populated
+     * crash diagnostics (App, Device, Model/Backend Context, Crash Cause, and Top Stack Frames)
+     * strictly within `<= 1,400` raw characters and `<= 2,400` URL-encoded characters.
+     */
+    fun buildGitHubIssueUrl(
+        context: Context,
+        reportText: String,
+        titleHint: String? = null
+    ): String {
+        val issueTitle = CrashLogSanitizer.sanitize(titleHint ?: "[Crash Report] Solus Issue").take(90)
+        val payload = CompactCrashIssueBuilder.fromReportText(context, reportText, issueTitle)
+        val compactBody = CompactCrashIssueBuilder.buildCompactBody(payload)
+        return CompactCrashIssueBuilder.buildIssueUrl(
+            repoOwner = GITHUB_REPO_OWNER,
+            repoName = GITHUB_REPO_NAME,
+            title = issueTitle,
+            compactBody = compactBody
+        )
+    }
+
+    /**
      * Reports the crash to the GitHub repository:
-     * 1. Copies the ENTIRE crash debug log and device specifications to the Android clipboard.
-     * 2. Opens the repository's new issue page with prefilled title and formatted markdown body.
+     * 1. Copies the complete sanitized verbose crash debug log to the Android clipboard as an optional supplement.
+     * 2. Opens the repository's new issue page with a self-contained, URL-safe diagnostics summary inside `?body=`.
      */
     fun sendToGitHub(context: Context, reportText: String, titleHint: String? = null) {
-        // 1. Copy the WHOLE crash debug log and device info to system clipboard
+        val sanitizedFull = CrashLogSanitizer.sanitize(reportText)
+        // 1. Copy the full verbose crash log to clipboard as an optional supplement
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = ClipData.newPlainText("Solus Crash Debug Report", reportText)
+            val clip = ClipData.newPlainText("Solus Crash Debug Report", sanitizedFull)
             clipboard?.setPrimaryClip(clip)
-            Toast.makeText(context, "Full crash debug log & device info copied to clipboard!", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Diagnostics pre-filled for GitHub (full log copied to clipboard).", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             Log.w(TAG, "Could not copy crash report to clipboard", e)
         }
 
-        // 2. Open GitHub issue with pre-filled title and structured markdown body
+        // 2. Open GitHub issue with self-contained populated diagnostics inside ?body=
         try {
-            val issueTitle = (titleHint ?: "[Crash Report] Solus Issue").take(90)
-
-            // Keep the GET query parameter strictly under 400 characters so that even after
-            // double URL-encoding by GitHub's login return_to redirect, the URL remains < 1200 bytes,
-            // preventing HTTP 414 / "Whoops, something went wrong" errors.
-            val errorSummary = reportText.lineSequence()
-                .filter { it.isNotBlank() && !it.startsWith("---") && !it.startsWith("===") }
-                .take(3)
-                .joinToString("\n")
-                .take(180)
-
-            val safeBody = buildString {
-                appendLine("### Description")
-                appendLine("*(Describe what you were doing when the crash occurred)*\n")
-                appendLine("> [!IMPORTANT]")
-                appendLine("> 📋 **The complete crash log & device specifications have been copied to your clipboard.**")
-                appendLine("> Please **paste** (Ctrl+V / Long-press -> Paste) below:\n")
-                if (errorSummary.isNotBlank()) {
-                    appendLine("```")
-                    appendLine(errorSummary)
-                    appendLine("```")
-                }
-            }
-
-            val encodedTitle = URLEncoder.encode(issueTitle, "UTF-8")
-            val encodedBody = URLEncoder.encode(safeBody, "UTF-8")
-            val issueUrl = "$GITHUB_ISSUES_URL?title=$encodedTitle&body=$encodedBody"
+            val issueUrl = buildGitHubIssueUrl(context, sanitizedFull, titleHint)
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(issueUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to open GitHub issues page", e)
-            Toast.makeText(context, "Unable to open browser. The complete crash report & device info were copied to your clipboard.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Unable to open browser. The complete crash report was copied to your clipboard.", Toast.LENGTH_LONG).show()
         }
     }
 
     fun openNewIssue(context: Context, title: String = "[Issue / Crash Report]", body: String = "") {
         val fullBody = if (body.isNotBlank()) {
-            body
+            CrashLogSanitizer.sanitize(body)
         } else {
-            val deviceSpecs = DeviceUtils.formatFullDeviceDiagnostics(context)
-            "### Description\n(Describe your issue here)\n\n### Device Info\n$deviceSpecs"
+            val deviceSpecs = CrashLogSanitizer.sanitize(DeviceUtils.formatFullDeviceDiagnostics(context))
+            "#### 💥 Error Summary\n```\n${CrashLogSanitizer.sanitize(title)}\n```\n\n#### 📱 Complete Device Specifications & Hardware Info\n$deviceSpecs"
         }
         sendToGitHub(context, fullBody, title)
     }
 
     /**
-     * Shares the complete crash debug log and device specs using Android's system share sheet.
+     * Exports a sanitized `.txt` crash report file under `filesDir/crash_reports/` and returns its
+     * [FileProvider] content URI so users can save or attach it on GitHub.
+     */
+    fun exportCrashReportTxtUri(context: Context, report: CrashReport): Uri? {
+        return runCatching {
+            val dir = getReportsDir(context)
+            val existing = report.filePath
+                .takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.isFile && it.parentFile?.canonicalFile == dir.canonicalFile }
+            val targetFile = existing ?: File(dir, "solus_crash_${report.timestamp}.txt").apply {
+                writeText(CrashLogSanitizer.sanitize(report.details))
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
+        }.onFailure {
+            Log.w(TAG, "Failed to export crash report .txt via FileProvider: ${it.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * Saves/shares the complete sanitized crash debug log as a `.txt` attachment via Android's
+     * FileProvider share sheet (falling back to plain text if FileProvider is unavailable).
      */
     fun shareCrashReport(context: Context, report: CrashReport) {
         try {
+            val sanitizedDetails = CrashLogSanitizer.sanitize(report.details)
+            val uri = exportCrashReportTxtUri(context, report)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, report.title)
-                putExtra(Intent.EXTRA_TEXT, report.details)
+                putExtra(Intent.EXTRA_SUBJECT, CrashLogSanitizer.sanitize(report.title).take(120))
+                if (uri != null) {
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("Solus Crash Log (.txt)", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } else {
+                    putExtra(Intent.EXTRA_TEXT, sanitizedDetails)
+                }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(sendIntent, "Share Crash Debug Log & Device Info").apply {
+            val chooser = Intent.createChooser(sendIntent, "Save / Share Full Crash Log (.txt)").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (uri != null) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(chooser)
         } catch (e: Exception) {

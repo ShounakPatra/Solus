@@ -27,7 +27,11 @@ data class RagChunkRecord(
     val text: String,
     val embedding: FloatArray,
     val timestamp: Long = System.currentTimeMillis(),
-    val contentFingerprint: String? = null
+    val contentFingerprint: String? = null,
+    val sectionHeading: String? = null,
+    val blockType: String = "text",
+    val pageIdx: Int? = null,
+    val mediaPath: String? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -51,6 +55,13 @@ data class RagDocumentSummary(
     val totalChars: Int,
     val addedAt: Long,
     val contentFingerprint: String? = null
+)
+
+data class VectorStoreCompatibility(
+    val isCompatible: Boolean,
+    val storedAlgorithmId: String? = null,
+    val storedDimension: Int? = null,
+    val reason: String? = null
 )
 
 class IncompatibleVectorStoreException(message: String) : IllegalStateException(message)
@@ -390,6 +401,10 @@ class InMemoryRagVectorStore(
                         put("text", rec.text)
                         put("ts", rec.timestamp)
                         rec.contentFingerprint?.let { put("fp", it) }
+                        rec.sectionHeading?.takeIf { it.isNotBlank() }?.let { put("sec", it) }
+                        if (rec.blockType != "text" && rec.blockType.isNotBlank()) put("bt", rec.blockType)
+                        rec.pageIdx?.let { put("pg", it) }
+                        rec.mediaPath?.takeIf { it.isNotBlank() }?.let { put("mp", it) }
                         val embArr = JSONArray()
                         for (v in rec.embedding) {
                             embArr.put(v.toDouble())
@@ -457,6 +472,10 @@ class InMemoryRagVectorStore(
                 require(index <= Int.MAX_VALUE)
                 if (obj.has("ts")) nonnegativeInteger(obj, "ts")
                 if (obj.has("fp")) require(obj.get("fp") is String)
+                val sec = obj.optString("sec").takeIf { it.isNotBlank() }
+                val bt = obj.optString("bt", "text").trim().lowercase().ifBlank { "text" }
+                val pg = if (obj.has("pg") && !obj.isNull("pg")) obj.optInt("pg", -1).takeIf { it >= 0 } else null
+                val mp = obj.optString("mp").takeIf { it.isNotBlank() }
                 val embArr = obj.getJSONArray("emb")
                 require(embArr.length() > 0 && (fileDimension == null || embArr.length() == fileDimension)) { "Invalid stored embedding dimension" }
                 val emb = FloatArray(embArr.length()) { j ->
@@ -468,7 +487,11 @@ class InMemoryRagVectorStore(
                     id = obj.getString("id"), documentId = obj.getString("docId"), documentName = obj.getString("name"),
                     chunkIndex = index.toInt(), text = obj.getString("text"), embedding = emb,
                     timestamp = obj.optLong("ts", System.currentTimeMillis()),
-                    contentFingerprint = if (obj.has("fp")) obj.getString("fp") else null
+                    contentFingerprint = if (obj.has("fp")) obj.getString("fp") else null,
+                    sectionHeading = sec,
+                    blockType = bt,
+                    pageIdx = pg,
+                    mediaPath = mp
                 ))
             }
             if (expectedDimension != null && fileDimension != null && expectedDimension != fileDimension) {
@@ -484,6 +507,46 @@ class InMemoryRagVectorStore(
                 throw IncompatibleVectorStoreException("Chunk embedding dimension does not match target dimension $expectedDimension")
             }
             return loaded
+        }
+
+        /**
+         * Inspects persisted vector-store metadata headers without loading into an active index,
+         * cleanly reporting embedder or dimension mismatches for re-index flagging.
+         */
+        fun inspectCompatibility(
+            text: String,
+            expectedAlgorithmId: String,
+            expectedDimension: Int
+        ): VectorStoreCompatibility {
+            return try {
+                val root = JSONObject(text.trim())
+                val storedAlg = root.optString("algorithmId").takeIf { it.isNotBlank() }
+                val storedDim = if (root.has("dimension")) root.optInt("dimension", -1).takeIf { it > 0 } else null
+                when {
+                    storedAlg != null && storedAlg != expectedAlgorithmId -> VectorStoreCompatibility(
+                        isCompatible = false,
+                        storedAlgorithmId = storedAlg,
+                        storedDimension = storedDim,
+                        reason = "Embedder changed from '$storedAlg' to '$expectedAlgorithmId'"
+                    )
+                    storedDim != null && storedDim != expectedDimension -> VectorStoreCompatibility(
+                        isCompatible = false,
+                        storedAlgorithmId = storedAlg,
+                        storedDimension = storedDim,
+                        reason = "Vector dimension changed from $storedDim to $expectedDimension"
+                    )
+                    else -> VectorStoreCompatibility(
+                        isCompatible = true,
+                        storedAlgorithmId = storedAlg,
+                        storedDimension = storedDim
+                    )
+                }
+            } catch (e: Exception) {
+                VectorStoreCompatibility(
+                    isCompatible = false,
+                    reason = e.message ?: "Unreadable vector header"
+                )
+            }
         }
     }
 }

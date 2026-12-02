@@ -318,6 +318,14 @@ object SettingsSearchIndex {
             category = "AGENT > Agent & Tools",
             targetSubMenu = SettingsSubMenu.AGENT_TOOLS
         ),
+        SearchableSetting(
+            id = "agent_mcp_client",
+            title = "MCP Servers & Tool Permissions",
+            subtitle = "Connect Model Context Protocol HTTP/SSE tool servers and approve individual tools",
+            keywords = "mcp model context protocol json rpc 2.0 sse http tools list call permissions server endpoint external tools bearer auth",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
 
         // ==========================================
         // 8. WORKFLOWS (AGENT > Workflows)
@@ -450,6 +458,22 @@ object SettingsSearchIndex {
             category = "AGENT > Knowledge Base (RAG)",
             targetSubMenu = SettingsSubMenu.RAG
         ),
+        SearchableSetting(
+            id = "rag_top_k_similarity",
+            title = "Top-K Chunks & Min Relevance",
+            subtitle = "Configure retrieved chunk count, similarity threshold, and clear knowledge base",
+            keywords = "top k chunks min relevance similarity threshold percentage filter clear knowledge base hnsw bm25 rust",
+            category = "AGENT > Knowledge Base (RAG)",
+            targetSubMenu = SettingsSubMenu.RAG
+        ),
+        SearchableSetting(
+            id = "rag_workspaces",
+            title = "Knowledge Base Workspaces",
+            subtitle = "Create, switch, and organize isolated document workspaces for multi-project RAG",
+            keywords = "workspaces library projects knowledge base isolate folder switch create delete",
+            category = "AGENT > Knowledge Base (RAG)",
+            targetSubMenu = SettingsSubMenu.RAG
+        ),
 
         // ==========================================
         // 11. TELEMETRY & THERMAL GUARD (AGENT > Telemetry & Thermal Guard)
@@ -492,25 +516,25 @@ object SettingsSearchIndex {
         // ==========================================
         SearchableSetting(
             id = "engine_backend_preference",
-            title = "Inference Backend (GPU/CPU)",
-            subtitle = "Choose Auto, Vulkan GPU accelerator, or CPU safe mode",
-            keywords = "inference backend vulkan gpu cpu accelerator hardware safe mode litert gguf llama chip driver",
+            title = "Inference Backend (Auto / NPU / GPU / CPU)",
+            subtitle = "Choose Auto, Hardware NPU (Hexagon / NeuroPilot), Vulkan / LiteRT GPU, or ARM CPU safe mode",
+            keywords = "inference backend npu hexagon qnn neuropilot apu mediatek snapdragon qualcomm vulkan gpu cpu accelerator hardware safe mode litert gguf llama chip driver",
             category = "MODELS > On-Device Engine",
             targetSubMenu = SettingsSubMenu.ENGINE
         ),
         SearchableSetting(
             id = "engine_detected_hardware",
             title = "Detected Hardware Accelerator",
-            subtitle = "View detected Vulkan GPU adapter, OpenCL support, and chip specifications",
-            keywords = "detected hardware accelerator gpu name vulkan device adapter chip adreno mali qualcomm mediatek",
+            subtitle = "View detected Qualcomm/MediaTek NPU name, Vulkan GPU adapter, and chip specs",
+            keywords = "detected hardware accelerator gpu name npu name vulkan device adapter chip adreno mali qualcomm mediatek dimensity snapdragon",
             category = "MODELS > On-Device Engine",
             targetSubMenu = SettingsSubMenu.ENGINE
         ),
         SearchableSetting(
             id = "engine_speed_tuner",
             title = "Runtime Speed Tuner",
-            subtitle = "Measure and tune CPU threads and GPU probe speeds for optimal latency",
-            keywords = "runtime speed tuner threads probe measure optimize latency benchmark cpu threads test tuning",
+            subtitle = "Measure and tune CPU threads, GPU, and NPU probe speeds for optimal latency",
+            keywords = "runtime speed tuner threads probe measure optimize latency benchmark cpu threads gpu npu test tuning",
             category = "MODELS > On-Device Engine",
             targetSubMenu = SettingsSubMenu.ENGINE
         ),
@@ -539,6 +563,14 @@ object SettingsSearchIndex {
             title = "Token Creation Tutorial",
             subtitle = "Open step-by-step tutorial on creating a free Hugging Face token",
             keywords = "token creation tutorial guide instructions how to hugging face help link video walkthrough",
+            category = "MODELS > Providers & API",
+            targetSubMenu = SettingsSubMenu.PROVIDERS
+        ),
+        SearchableSetting(
+            id = "provider_local_openai_api",
+            title = "Local OpenAI-Compatible API Server",
+            subtitle = "Serve /v1/models, /v1/chat/completions (SSE), and /v1/embeddings on localhost or authenticated LAN",
+            keywords = "local openai api server http sse localhost 127.0.0.1 lan 0.0.0.0 bearer token port v1 models chat completions embeddings",
             category = "MODELS > Providers & API",
             targetSubMenu = SettingsSubMenu.PROVIDERS
         ),
@@ -597,16 +629,24 @@ object SettingsSearchIndex {
         SearchableSetting(
             id = "backup_export",
             title = "Export Backup",
-            subtitle = "Export chat history, memories, and portable settings to a portable ZIP archive",
-            keywords = "export backup save zip transfer archive portable download chats history memories export",
+            subtitle = "Export chat history, memories, workspaces, and portable settings to a portable ZIP archive",
+            keywords = "export backup save zip transfer archive portable download chats history memories workspaces attachments",
             category = "DATA > Backup & Import",
             targetSubMenu = SettingsSubMenu.BACKUP
         ),
         SearchableSetting(
             id = "backup_restore",
             title = "Restore Backup",
-            subtitle = "Import saved chats, memories, and portable settings from a ZIP backup archive",
-            keywords = "restore backup import zip load migrate transfer data chats archive restore",
+            subtitle = "Import saved chats, memories, workspaces, and portable settings from a ZIP backup archive",
+            keywords = "restore backup import zip load migrate transfer data chats archive workspaces restore",
+            category = "DATA > Backup & Import",
+            targetSubMenu = SettingsSubMenu.BACKUP
+        ),
+        SearchableSetting(
+            id = "backup_automatic_chat",
+            title = "Automatic Chat Backup & Attachments",
+            subtitle = "Automatically back up chats on change and optionally include photos, audio, and documents",
+            keywords = "automatic chat backup auto restore include attachments photos audio documents",
             category = "DATA > Backup & Import",
             targetSubMenu = SettingsSubMenu.BACKUP
         ),
@@ -616,7 +656,7 @@ object SettingsSearchIndex {
         // ==========================================
         SearchableSetting(
             id = "privacy_zero_cloud",
-            title = "100% On-Device AI Architecture",
+            title = "Privacy & 100% On-Device AI Architecture",
             subtitle = "Zero cloud processing, zero analytics, zero external telemetry or tracking",
             keywords = "privacy architecture 100% offline local-only security safety zero cloud telemetry tracking private safe",
             category = "DATA > Privacy & Architecture",
@@ -695,18 +735,26 @@ object SettingsSearchIndex {
             targetSubMenu = SettingsSubMenu.ABOUT
         ),
         SearchableSetting(
-            id = "about_foss_licenses",
-            title = "Open Source Licenses",
-            subtitle = "Third-party open source licenses and software attribution",
-            keywords = "open source licenses foss attribution notices terms apache mit candle llamacpp onnx litert",
+            id = "about_auto_check_updates",
+            title = "Automatic Check for Updates",
+            subtitle = "Periodically check for newer GitHub releases in background and notify",
+            keywords = "automatic check updates background notification github releases apk auto updater",
             category = "HELP > About Solus",
             targetSubMenu = SettingsSubMenu.ABOUT
         ),
         SearchableSetting(
-            id = "about_fdroid_info",
-            title = "F-Droid Distribution",
-            subtitle = "100% Free and Open Source Software (FOSS) compliant distribution",
-            keywords = "fdroid f-droid foss reproducible free software distribution repo package",
+            id = "about_open_source_licenses",
+            title = "Open Source Licenses",
+            subtitle = "Third-party open source licenses and software attribution",
+            keywords = "open source licenses attribution notices terms apache mit candle llamacpp onnx litert",
+            category = "HELP > About Solus",
+            targetSubMenu = SettingsSubMenu.ABOUT
+        ),
+        SearchableSetting(
+            id = "about_support_links",
+            title = "Website, Source Code & Support",
+            subtitle = "GitHub repository, Hugging Face profile, privacy policy, and developer contact",
+            keywords = "website source code github support email contact privacy policy terms hugging face",
             category = "HELP > About Solus",
             targetSubMenu = SettingsSubMenu.ABOUT
         )
@@ -789,12 +837,13 @@ object SettingsSearchIndex {
     fun syncAvailableModels(models: List<com.shounak.localmeshai.models.ModelInfo>) {
         dynamicSettings.removeAll { it.id.startsWith("model_profile_") }
         for (model in models) {
+            val displayName = model.cleanDisplayName
             registerDynamicSetting(
                 SearchableSetting(
                     id = "model_profile_${model.id}",
-                    title = "Model: ${model.name}",
-                    subtitle = "Configure custom profile, sampling parameters and prompt for ${model.name}",
-                    keywords = "model profile ${model.name} ${model.id} ${model.fileName} sampling context prompt weights",
+                    title = "Model: $displayName",
+                    subtitle = "Configure custom profile, sampling parameters and prompt for $displayName",
+                    keywords = "model profile $displayName ${model.name} ${model.id} ${model.fileName} ${model.taskLabel} sampling context prompt weights rename",
                     category = "MODELS > Model Profiles",
                     targetSubMenu = SettingsSubMenu.MODEL_PROFILES
                 )

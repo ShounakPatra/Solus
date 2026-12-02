@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
@@ -10,8 +12,9 @@ import com.shounak.localmeshai.utils.LocalModelImporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.animation.AnimatedVisibility
+import com.shounak.localmeshai.ui.components.GlassActionButton
+import com.shounak.localmeshai.ui.components.GlassContentDialog
 import com.shounak.localmeshai.ui.components.SlidingGlassTab
 import com.shounak.localmeshai.ui.components.SlidingGlassTabs
 import androidx.compose.animation.core.Spring
@@ -66,29 +69,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Eject
-import androidx.compose.material.icons.filled.HourglassTop
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
@@ -133,6 +113,13 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 
+private data class ModelRenameCallbacks(
+    val onRename: (ModelInfo, String) -> Unit,
+    val onReset: (ModelInfo) -> Unit
+)
+
+private val LocalModelRenameController = compositionLocalOf<ModelRenameCallbacks?> { null }
+
 /**
  * Parameter-count buckets shown as filter chips on the Models tab.
  * `All` matches every model; the others only match models whose parameter
@@ -167,6 +154,19 @@ enum class SizeTier(val display: String) {
 enum class ModelSourceFilter(val display: String) {
     All("All models"),
     Imported("Imported");
+}
+
+/**
+ * Category/section filter chips on the Models tab.
+ */
+enum class ModelCategoryFilter(val display: String) {
+    All("All"),
+    Downloaded("Downloaded"),
+    Recommended("Recommended"),
+    Text("Text models"),
+    ImageGeneration("Image gen"),
+    Multimodal("Image & audio"),
+    Gated("Licensed / HF")
 }
 
 
@@ -386,11 +386,12 @@ fun ModelManagerScreen(
 
     val hiddenIds by mainViewModel.hiddenFromPresentationIds.collectAsState()
 
-    // Search + tier + source filter state. rememberSaveable so they survive config
+    // Search + tier + source + category filter state. rememberSaveable so they survive config
     // changes (rotation, dark mode toggle, etc.).
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedTier by rememberSaveable { mutableStateOf(SizeTier.All) }
     var selectedSourceFilter by rememberSaveable { mutableStateOf(ModelSourceFilter.All) }
+    var selectedCategoryFilter by rememberSaveable { mutableStateOf(ModelCategoryFilter.All) }
 
     val isSearching = searchQuery.isNotBlank()
 
@@ -400,48 +401,38 @@ fun ModelManagerScreen(
         ModelSourceFilter.Imported -> visibleAvailableModels.filter { it.isCustom }
     }
     val filteredModels = filteredSourceModels.filter { it.matches(searchQuery, selectedTier) }
-    val specializedImageModels = filteredModels.filter {
-        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it)
+    val isImageGenCatalogEntry: (ModelInfo) -> Boolean = { model ->
+        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ||
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)
     }
-    val generalCatalogModels = filteredModels.filterNot {
-        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it)
-    }
+    val generalCatalogModels = filteredModels
 
-    // Active downloads and local files are pinned to the top so progress/status
-    // does not jump around between catalog sections.
+    // Active downloads and local files are pinned to the top, while still remaining listed
+    // inside their respective type/catalog sections below.
     val downloadedModels = orderDownloadedModels(generalCatalogModels.filter { it.isPinnedDownloadCard() }, modelUsedAt)
-    val downloadedIds = downloadedModels.map { it.id }.toSet()
 
-    val textModels = generalCatalogModels.filter { it.id !in downloadedIds && it.type == ModelType.Text }
-    val visionModels = generalCatalogModels.filter { it.id !in downloadedIds && it.type == ModelType.Vision }
-
-    val matchingModels = if (!isSearching) {
-        emptyList()
-    } else {
-        filteredModels.sortedWith(
-            compareByDescending<ModelInfo> { it.searchRelevance(searchQuery) }
-                .thenBy { it.name }
-        )
-    }
-
-    val filterActive = isSearching || selectedTier != SizeTier.All || selectedSourceFilter != ModelSourceFilter.All
-    val hasMatches = if (isSearching) {
-        matchingModels.isNotEmpty()
-    } else {
-        filteredModels.isNotEmpty()
-    }
-    val showEmpty = filterActive && !hasMatches
-
-    val readyTextModels = textModels.filter {
-        it.id !in downloadedIds &&
+    val imageGenerationModels = generalCatalogModels.filter {
+        isImageGenCatalogEntry(it) &&
             it.status != ModelStatus.NeedsConversion &&
             it.status != ModelStatus.ComingSoon &&
             it.status != ModelStatus.Blocked &&
             !it.requiresHuggingFaceToken
     }
+    val textModels = generalCatalogModels.filter {
+        !isImageGenCatalogEntry(it) && it.type == ModelType.Text
+    }
+    val visionModels = generalCatalogModels.filter {
+        !isImageGenCatalogEntry(it) && it.type == ModelType.Vision
+    }
+
+    val readyTextModels = textModels.filter {
+        it.status != ModelStatus.NeedsConversion &&
+            it.status != ModelStatus.ComingSoon &&
+            it.status != ModelStatus.Blocked &&
+            !it.requiresHuggingFaceToken
+    }
     val readyVisionModels = visionModels.filter {
-        it.id !in downloadedIds &&
-            it.status != ModelStatus.NeedsConversion &&
+        it.status != ModelStatus.NeedsConversion &&
             it.status != ModelStatus.ComingSoon &&
             it.status != ModelStatus.Blocked &&
             !it.requiresHuggingFaceToken
@@ -454,37 +445,105 @@ fun ModelManagerScreen(
                 if (model.id == "gemma4_e2b_litertlm" || model.name.contains("Gemma 4 E2B", ignoreCase = true)) 0 else 1
             }
         )
-    val recommendedIds = recommendedModels.map { it.id }.toSet()
-    val standardTextModels = readyTextModels.filter { it.id !in recommendedIds }
-    val standardVisionModels = readyVisionModels.filter { it.id !in recommendedIds }
+    val standardTextModels = readyTextModels
+    val standardVisionModels = readyVisionModels
     val gatedTextModels = textModels.filter {
-        it.id !in downloadedIds &&
-            it.status != ModelStatus.NeedsConversion &&
+        it.status != ModelStatus.NeedsConversion &&
             it.status != ModelStatus.ComingSoon &&
             it.status != ModelStatus.Blocked &&
             it.requiresHuggingFaceToken
     }
-    val blockedTextModels = textModels.filter { it.id !in downloadedIds && it.status == ModelStatus.Blocked }
+    val blockedTextModels = textModels.filter { it.status == ModelStatus.Blocked }
     val futureDenseTextModels = textModels.filter {
-        it.id !in downloadedIds && (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && !it.isMixtureOfExperts()
+        (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && !it.isMixtureOfExperts()
     }
     val futureMoeTextModels = textModels.filter {
-        it.id !in downloadedIds && (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && it.isMixtureOfExperts()
+        (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && it.isMixtureOfExperts()
     }
     val gatedVisionModels = visionModels.filter {
-        it.id !in downloadedIds &&
-            it.status != ModelStatus.NeedsConversion &&
+        it.status != ModelStatus.NeedsConversion &&
             it.status != ModelStatus.ComingSoon &&
             it.status != ModelStatus.Blocked &&
             it.requiresHuggingFaceToken
     }
-    val blockedVisionModels = visionModels.filter { it.id !in downloadedIds && it.status == ModelStatus.Blocked }
+    val blockedVisionModels = visionModels.filter { it.status == ModelStatus.Blocked }
     val futureDenseVisionModels = visionModels.filter {
-        it.id !in downloadedIds && (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && !it.isMixtureOfExperts()
+        (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && !it.isMixtureOfExperts()
     }
     val futureMoeVisionModels = visionModels.filter {
-        it.id !in downloadedIds && (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && it.isMixtureOfExperts()
+        (it.status == ModelStatus.NeedsConversion || it.status == ModelStatus.ComingSoon) && it.isMixtureOfExperts()
     }
+
+    val specializedMiniT2iModels = visibleAvailableModels.filter {
+        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) &&
+            !com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(it)
+    }
+
+    val categoryMatchesModel: (ModelInfo) -> Boolean = { model ->
+        when (selectedCategoryFilter) {
+            ModelCategoryFilter.All -> true
+            ModelCategoryFilter.Downloaded -> model.isPinnedDownloadCard()
+            ModelCategoryFilter.Recommended -> model.isRecommended &&
+                model.status != ModelStatus.NeedsConversion &&
+                model.status != ModelStatus.ComingSoon &&
+                model.status != ModelStatus.Blocked &&
+                !model.requiresHuggingFaceToken
+            ModelCategoryFilter.Text -> !isImageGenCatalogEntry(model) &&
+                model.type == ModelType.Text &&
+                model.status != ModelStatus.NeedsConversion &&
+                model.status != ModelStatus.ComingSoon &&
+                model.status != ModelStatus.Blocked &&
+                !model.requiresHuggingFaceToken
+            ModelCategoryFilter.ImageGeneration -> isImageGenCatalogEntry(model) &&
+                model.status != ModelStatus.NeedsConversion &&
+                model.status != ModelStatus.ComingSoon &&
+                model.status != ModelStatus.Blocked &&
+                !model.requiresHuggingFaceToken
+            ModelCategoryFilter.Multimodal -> !isImageGenCatalogEntry(model) &&
+                model.type == ModelType.Vision &&
+                model.status != ModelStatus.NeedsConversion &&
+                model.status != ModelStatus.ComingSoon &&
+                model.status != ModelStatus.Blocked &&
+                !model.requiresHuggingFaceToken
+            ModelCategoryFilter.Gated -> model.requiresHuggingFaceToken &&
+                model.status != ModelStatus.NeedsConversion &&
+                model.status != ModelStatus.ComingSoon &&
+                model.status != ModelStatus.Blocked
+        }
+    }
+
+    val matchingModels = if (!isSearching) {
+        emptyList()
+    } else {
+        filteredModels.filter(categoryMatchesModel).sortedWith(
+            compareByDescending<ModelInfo> { it.searchRelevance(searchQuery) }
+                .thenBy { it.name }
+        )
+    }
+
+    val showDownloadedSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.Downloaded
+    val showRecommendedSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.Recommended
+    val showTextSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.Text
+    val showImageGenSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.ImageGeneration
+    val showMultimodalSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.Multimodal
+    val showGatedSection = selectedCategoryFilter == ModelCategoryFilter.All || selectedCategoryFilter == ModelCategoryFilter.Gated
+    val showExtraCatalogSections = selectedCategoryFilter == ModelCategoryFilter.All
+
+    val filterActive = isSearching || selectedTier != SizeTier.All || selectedSourceFilter != ModelSourceFilter.All || selectedCategoryFilter != ModelCategoryFilter.All
+    val hasMatches = if (isSearching) {
+        matchingModels.isNotEmpty()
+    } else {
+        when (selectedCategoryFilter) {
+            ModelCategoryFilter.All -> filteredModels.isNotEmpty()
+            ModelCategoryFilter.Downloaded -> downloadedModels.isNotEmpty()
+            ModelCategoryFilter.Recommended -> recommendedModels.isNotEmpty()
+            ModelCategoryFilter.Text -> standardTextModels.isNotEmpty()
+            ModelCategoryFilter.ImageGeneration -> imageGenerationModels.isNotEmpty()
+            ModelCategoryFilter.Multimodal -> standardVisionModels.isNotEmpty()
+            ModelCategoryFilter.Gated -> gatedTextModels.isNotEmpty() || gatedVisionModels.isNotEmpty()
+        }
+    }
+    val showEmpty = filterActive && !hasMatches
 
     val listState = rememberLazyListState()
     val isKeyboardOpen = WindowInsets.isImeVisible
@@ -562,7 +621,15 @@ fun ModelManagerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val renameController = remember(mainViewModel) {
+        ModelRenameCallbacks(
+            onRename = { model, newName -> mainViewModel.renameModel(model.id, newName) },
+            onReset = { model -> mainViewModel.resetModelName(model.id) }
+        )
+    }
+
+    CompositionLocalProvider(LocalModelRenameController provides renameController) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -593,7 +660,7 @@ fun ModelManagerScreen(
                     contentPadding = PaddingValues(0.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        imageVector = AppIcons.ArrowBack,
                         contentDescription = "Back",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
@@ -630,7 +697,7 @@ fun ModelManagerScreen(
                     shape = RoundedCornerShape(21.dp),
                     contentPadding = PaddingValues(0.dp)
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
+                    Icon(AppIcons.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -650,52 +717,41 @@ fun ModelManagerScreen(
                     onTierChange = { selectedTier = it },
                     selectedSourceFilter = selectedSourceFilter,
                     onSourceFilterChange = { selectedSourceFilter = it },
+                    selectedCategoryFilter = selectedCategoryFilter,
+                    onCategoryFilterChange = { selectedCategoryFilter = it },
                     hazeState = hazeState
                 )
             }
         }
 
-        if (!isSearching) {
+        if (!isSearching && selectedCategoryFilter == ModelCategoryFilter.All) {
             item(key = "specialized_models_menu") {
                 com.shounak.localmeshai.ui.components.SpecializedModelsMenuCard(
                     hazeState = hazeState,
-                    imageGenerationModels = specializedImageModels,
-                    renderImageModelItem = { model ->
-                        val isSelected = if (model.isMultimodal) {
-                            selectedVisionModel != null && (selectedVisionModel == model.localPath || selectedVisionModel == model.id)
-                        } else {
-                            selectedTextModel != null && (selectedTextModel == model.localPath || selectedTextModel == model.id)
-                        }
+                    imageGenerationModels = specializedMiniT2iModels,
+                    renderImageModelItem = { imageModel ->
+                        val isImageSelected = (imageModel.localPath != null || imageModel.isStorageImport) &&
+                            selectedTextModel != null && (selectedTextModel == imageModel.localPath || selectedTextModel == imageModel.id)
                         ModelItem(
-                            model = model,
-                            isSelected = isSelected,
-                            isRemoving = mainViewModel.removingModelIds.contains(model.id),
-                            isCancelling = mainViewModel.cancellingModelIds.contains(model.id),
-                            isUnloading = unloadingModelIds.contains(model.id),
-                            onUnload = { mainViewModel.unloadModel(model.id) },
-                            onOpenPage = model.modelPageUrl?.let { url -> { openUrl(context, url) } },
+                            model = imageModel,
+                            isSelected = isImageSelected,
+                            isRemoving = mainViewModel.removingModelIds.contains(imageModel.id),
+                            isCancelling = mainViewModel.cancellingModelIds.contains(imageModel.id),
+                            isUnloading = unloadingModelIds.contains(imageModel.id),
+                            onUnload = { mainViewModel.unloadModel(imageModel.id) },
+                            onOpenPage = imageModel.modelPageUrl?.let { url -> { openUrl(context, url) } },
                             onAction = {
-                                if (model.status == ModelStatus.Available && (model.localPath != null || model.isStorageImport)) {
-                                    val targetPath = model.localPath ?: model.id
-                                    if (model.isMultimodal) {
-                                        mainViewModel.selectVisionModel(targetPath)
-                                    } else {
-                                        mainViewModel.selectTextModel(targetPath)
-                                    }
-                                } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
-                                    mainViewModel.resumeDownload(model.id)
-                                } else if (model.status != ModelStatus.Downloading) {
-                                    mainViewModel.startDownload(model.id)
+                                if (imageModel.status == ModelStatus.Available && imageModel.localPath != null) {
+                                    mainViewModel.selectTextModel(imageModel.localPath)
+                                } else if (imageModel.status == ModelStatus.Paused || imageModel.status == ModelStatus.Failed) {
+                                    mainViewModel.resumeDownload(imageModel.id)
+                                } else {
+                                    mainViewModel.startDownload(imageModel.id)
                                 }
                             },
-                            onPause = { mainViewModel.pauseDownload(model.id) },
-                            onCancel = { mainViewModel.cancelDownload(model.id) },
-                            onDelete = { mainViewModel.deleteModel(model.id) },
-                            onUnsafeTry = {
-                                mainViewModel.tryModelAnyway(model.id)
-                                onGoToChat?.invoke()
-                            },
-                            onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                            onPause = { mainViewModel.pauseDownload(imageModel.id) },
+                            onCancel = { mainViewModel.cancelDownload(imageModel.id) },
+                            onDelete = { mainViewModel.deleteModel(imageModel.id) },
                             isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                             onOpenSettings = { mainViewModel.openSettings(false) },
                             onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -718,10 +774,12 @@ fun ModelManagerScreen(
                         searchQuery = searchQuery,
                         selectedTier = selectedTier,
                         selectedSourceFilter = selectedSourceFilter,
+                        selectedCategoryFilter = selectedCategoryFilter,
                         onClear = {
                             searchQuery = ""
                             selectedTier = SizeTier.All
                             selectedSourceFilter = ModelSourceFilter.All
+                            selectedCategoryFilter = ModelCategoryFilter.All
                         },
                         hazeState = hazeState
                     )
@@ -729,7 +787,7 @@ fun ModelManagerScreen(
             } else {
                 itemsIndexed(
                     matchingModels,
-                    key = { _, model -> model.id },
+                    key = { _, model -> "search_${model.id}" },
                     contentType = { _, _ -> "model_card" }
                 ) { _, model ->
                     val isSelected = when (model.type) {
@@ -795,23 +853,25 @@ fun ModelManagerScreen(
                         searchQuery = searchQuery,
                         selectedTier = selectedTier,
                         selectedSourceFilter = selectedSourceFilter,
+                        selectedCategoryFilter = selectedCategoryFilter,
                         onClear = {
                             searchQuery = ""
                             selectedTier = SizeTier.All
                             selectedSourceFilter = ModelSourceFilter.All
+                            selectedCategoryFilter = ModelCategoryFilter.All
                         },
                         hazeState = hazeState
                     )
                 }
             }
 
-        if (downloadedModels.isNotEmpty()) {
+        if (showDownloadedSection && downloadedModels.isNotEmpty()) {
             item(key = "section_downloaded") {
                 ModelSectionTitle("Downloaded models", delayMillis = 40)
             }
             itemsIndexed(
                 downloadedModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "downloaded_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = if (model.isMultimodal) {
@@ -862,14 +922,14 @@ fun ModelManagerScreen(
             }
         }
 
-        if (recommendedModels.isNotEmpty()) {
+        if (showRecommendedSection && recommendedModels.isNotEmpty()) {
             item(key = "section_recommended") {
                 ModelSectionTitle("Recommended downloads", delayMillis = 65, enterFromEnd = true)
             }
 
             itemsIndexed(
                 recommendedModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "recommended_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = (model.localPath != null) && if (model.isMultimodal) {
@@ -918,14 +978,14 @@ fun ModelManagerScreen(
             }
         }
 
-        if (standardTextModels.isNotEmpty()) {
+        if (showTextSection && standardTextModels.isNotEmpty()) {
             item(key = "section_standard_text") {
                 ModelSectionTitle("Text models", delayMillis = 80)
             }
 
             itemsIndexed(
                 standardTextModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "text_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = (model.localPath != null) &&
@@ -969,13 +1029,59 @@ fun ModelManagerScreen(
             }
         }
 
-        if (standardVisionModels.isNotEmpty()) {
+        if (showImageGenSection && imageGenerationModels.isNotEmpty()) {
+            item(key = "section_image_generation") {
+                ModelSectionTitle("Image generation models", delayMillis = 88)
+            }
+            itemsIndexed(
+                imageGenerationModels,
+                key = { _, model -> "imagegen_${model.id}" },
+                contentType = { _, _ -> "model_card" }
+            ) { _, model ->
+                val isSelected = (model.localPath != null) &&
+                    selectedTextModel != null && (selectedTextModel == model.localPath || selectedTextModel == model.id)
+
+                ModelItem(
+                    model = model,
+                    isSelected = isSelected,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = itemFadeInSpec,
+                        fadeOutSpec = itemFadeOutSpec,
+                        placementSpec = itemPlacementSpec
+                    ),
+                    isRemoving = mainViewModel.removingModelIds.contains(model.id),
+                    isCancelling = mainViewModel.cancellingModelIds.contains(model.id),
+                    isUnloading = unloadingModelIds.contains(model.id),
+                    onUnload = { mainViewModel.unloadModel(model.id) },
+                    onOpenPage = model.modelPageUrl?.let { url -> { openUrl(context, url) } },
+                    onAction = {
+                        if (model.status == ModelStatus.Available && model.localPath != null) {
+                            mainViewModel.selectTextModel(model.localPath)
+                        } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
+                            mainViewModel.resumeDownload(model.id)
+                        } else {
+                            mainViewModel.startDownload(model.id)
+                        }
+                    },
+                    onPause = { mainViewModel.pauseDownload(model.id) },
+                    onCancel = { mainViewModel.cancelDownload(model.id) },
+                    onDelete = { mainViewModel.deleteModel(model.id) },
+                    isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
+                    onOpenSettings = { mainViewModel.openSettings(false) },
+                    onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
+                    enableDynamicThemes = enableDynamicThemes,
+                    hazeState = hazeState
+                )
+            }
+        }
+
+        if (showMultimodalSection && standardVisionModels.isNotEmpty()) {
             item(key = "section_standard_vision") {
                 ModelSectionTitle("Image and audio models", delayMillis = 95, enterFromEnd = true)
             }
             itemsIndexed(
                 standardVisionModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "vision_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = model.localPath != null &&
@@ -1015,13 +1121,13 @@ fun ModelManagerScreen(
             }
         }
 
-        if (gatedTextModels.isNotEmpty() || gatedVisionModels.isNotEmpty()) {
+        if (showGatedSection && (gatedTextModels.isNotEmpty() || gatedVisionModels.isNotEmpty())) {
             item(key = "section_gated") {
                 ModelSectionTitle("Requires license or Hugging Face token", delayMillis = 110)
             }
             itemsIndexed(
                 gatedTextModels + gatedVisionModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "gated_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = model.localPath != null && when (model.type) {
@@ -1066,13 +1172,13 @@ fun ModelManagerScreen(
             }
         }
 
-        if (blockedTextModels.isNotEmpty() || blockedVisionModels.isNotEmpty()) {
+        if (showExtraCatalogSections && (blockedTextModels.isNotEmpty() || blockedVisionModels.isNotEmpty())) {
             item(key = "section_blocked") {
                 ModelSectionTitle("Blocked by device safety profile", delayMillis = 125, enterFromEnd = true)
             }
             itemsIndexed(
                 blockedTextModels + blockedVisionModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "blocked_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 val isSelected = model.localPath != null && when (model.type) {
@@ -1119,13 +1225,13 @@ fun ModelManagerScreen(
             }
         }
 
-        if (futureDenseTextModels.isNotEmpty() || futureDenseVisionModels.isNotEmpty()) {
+        if (showExtraCatalogSections && (futureDenseTextModels.isNotEmpty() || futureDenseVisionModels.isNotEmpty())) {
             item(key = "section_future_dense") {
                 ModelSectionTitle("Future Android builds", delayMillis = 140)
             }
             itemsIndexed(
                 futureDenseTextModels + futureDenseVisionModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "future_dense_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 ModelItem(
@@ -1149,13 +1255,13 @@ fun ModelManagerScreen(
             }
         }
 
-        if (futureMoeTextModels.isNotEmpty() || futureMoeVisionModels.isNotEmpty()) {
+        if (showExtraCatalogSections && (futureMoeTextModels.isNotEmpty() || futureMoeVisionModels.isNotEmpty())) {
             item(key = "section_future_moe") {
                 ModelSectionTitle("MoE future builds", delayMillis = 155, enterFromEnd = true)
             }
             itemsIndexed(
                 futureMoeTextModels + futureMoeVisionModels,
-                key = { _, model -> model.id },
+                key = { _, model -> "future_moe_${model.id}" },
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 ModelItem(
@@ -1259,7 +1365,7 @@ fun ModelManagerScreen(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = Icons.Default.Add,
+                imageVector = AppIcons.Add,
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
                 tint = MaterialTheme.colorScheme.primary
@@ -1310,6 +1416,7 @@ fun ModelManagerScreen(
             hazeState = hazeState
         )
     }
+    }
 }
 }
 
@@ -1321,6 +1428,8 @@ private fun SearchAndFilterRow(
     onTierChange: (SizeTier) -> Unit,
     selectedSourceFilter: ModelSourceFilter,
     onSourceFilterChange: (ModelSourceFilter) -> Unit,
+    selectedCategoryFilter: ModelCategoryFilter,
+    onCategoryFilterChange: (ModelCategoryFilter) -> Unit,
     hazeState: HazeState
 ) {
     val searchShape = RoundedCornerShape(14.dp)
@@ -1342,12 +1451,12 @@ private fun SearchAndFilterRow(
             placeholder = { Text("Search models") },
             singleLine = true,
             leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null)
+                Icon(AppIcons.Search, contentDescription = null)
             },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                        Icon(AppIcons.Close, contentDescription = "Clear search")
                     }
                 }
             },
@@ -1369,57 +1478,147 @@ private fun SearchAndFilterRow(
             verticalPadding = 8.dp
         )
 
+        val hasActiveFilters = selectedCategoryFilter != ModelCategoryFilter.All || selectedTier != SizeTier.All
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            CompactFilterDropdownPill(
+                icon = AppIcons.Filter,
+                label = if (selectedCategoryFilter == ModelCategoryFilter.All) "Type: All" else selectedCategoryFilter.display,
+                isActive = selectedCategoryFilter != ModelCategoryFilter.All,
+                options = ModelCategoryFilter.entries,
+                selectedOption = selectedCategoryFilter,
+                optionLabel = { it.display },
+                onSelect = onCategoryFilterChange,
+                hazeState = hazeState,
+                modifier = Modifier.weight(1f)
             )
-            SizeTier.entries.forEach { tier ->
-                val selected = selectedTier == tier
-                val chipScale by animateFloatAsState(
-                    targetValue = if (selected) 1.06f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = 470f,
-                        visibilityThreshold = 0.001f
-                    ),
-                    label = "model_filter_chip_scale"
-                )
+            CompactFilterDropdownPill(
+                icon = AppIcons.Tune,
+                label = if (selectedTier == SizeTier.All) "Size: All" else "Size: ${selectedTier.display}",
+                isActive = selectedTier != SizeTier.All,
+                options = SizeTier.entries,
+                selectedOption = selectedTier,
+                optionLabel = { if (it == SizeTier.All) "All sizes" else it.display },
+                onSelect = onTierChange,
+                hazeState = hazeState,
+                modifier = Modifier.weight(1f)
+            )
+            AnimatedVisibility(visible = hasActiveFilters) {
                 LiquidGlassButton(
-                    onClick = { onTierChange(tier) },
-                    hazeState = hazeState,
-                    modifier = Modifier
-                        .height(36.dp)
-                        .graphicsLayer {
-                            scaleX = chipScale
-                            scaleY = chipScale
-                        },
-                    shape = RoundedCornerShape(10.dp),
-                    tintColor = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
+                    onClick = {
+                        onCategoryFilterChange(ModelCategoryFilter.All)
+                        onTierChange(SizeTier.All)
                     },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                    hazeState = hazeState,
+                    modifier = Modifier.size(36.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                    contentPadding = PaddingValues(0.dp)
                 ) {
-                    Text(
-                        tier.display,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        style = MaterialTheme.typography.labelLarge
+                    Icon(
+                        imageVector = AppIcons.Close,
+                        contentDescription = "Clear filters",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.error
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> CompactFilterDropdownPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    isActive: Boolean,
+    options: List<T>,
+    selectedOption: T,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var lastDismissedAtMs by remember { mutableLongStateOf(0L) }
+    val colors = MaterialTheme.colorScheme
+    Box(modifier = modifier) {
+        LiquidGlassButton(
+            onClick = {
+                val recentlyDismissedByTap = (android.os.SystemClock.uptimeMillis() - lastDismissedAtMs) < 250L
+                expanded = if (expanded || recentlyDismissedByTap) false else true
+            },
+            hazeState = hazeState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp),
+            shape = RoundedCornerShape(11.dp),
+            tintColor = if (isActive) colors.primary.copy(alpha = 0.24f) else colors.surfaceContainer,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = if (isActive) colors.primary else colors.onSurfaceVariant
+                )
+                Text(
+                    text = label,
+                    color = if (isActive) colors.primary else colors.onSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = if (isActive) colors.primary else colors.onSurfaceVariant
+                )
+            }
+        }
+        com.shounak.localmeshai.utils.GlassDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = {
+                lastDismissedAtMs = android.os.SystemClock.uptimeMillis()
+                expanded = false
+            },
+            hazeState = hazeState
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selectedOption
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = optionLabel(option),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colors.primary else colors.onSurface
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = AppIcons.Check,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
+                )
             }
         }
     }
@@ -1430,6 +1629,7 @@ private fun NoModelsMatchCard(
     searchQuery: String,
     selectedTier: SizeTier,
     selectedSourceFilter: ModelSourceFilter = ModelSourceFilter.All,
+    selectedCategoryFilter: ModelCategoryFilter = ModelCategoryFilter.All,
     onClear: () -> Unit,
     hazeState: HazeState
 ) {
@@ -1457,6 +1657,10 @@ private fun NoModelsMatchCard(
             )
             val summary = buildString {
                 if (selectedSourceFilter != ModelSourceFilter.All) append("source ${selectedSourceFilter.display}")
+                if (selectedCategoryFilter != ModelCategoryFilter.All) {
+                    if (isNotEmpty()) append(" + ")
+                    append("category ${selectedCategoryFilter.display}")
+                }
                 if (searchQuery.isNotBlank()) {
                     if (isNotEmpty()) append(" + ")
                     append("search \"$searchQuery\"")
@@ -1472,7 +1676,7 @@ private fun NoModelsMatchCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             TextButton(onClick = onClear) {
-                Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Clear filter")
             }
@@ -1500,7 +1704,7 @@ private fun PrivacyCard(hazeState: HazeState) {
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Lock, contentDescription = null)
+            Icon(AppIcons.Lock, contentDescription = null)
             Spacer(modifier = Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("Private offline inference", style = MaterialTheme.typography.titleSmall)
@@ -1576,7 +1780,7 @@ private fun AccessCard(
                     },
                 singleLine = true,
                 label = { Text("Hugging Face read token") },
-                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                leadingIcon = { Icon(AppIcons.Lock, contentDescription = null) },
                 visualTransformation = PasswordVisualTransformation(),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1592,7 +1796,7 @@ private fun AccessCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onOpenTokenTutorial) {
-                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("How to create token")
                 }
@@ -1606,7 +1810,7 @@ private fun AccessCard(
                     tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(AppIcons.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Save")
                 }
@@ -1842,9 +2046,9 @@ fun ModelItem(
                 ) { visibleStatus ->
                     Icon(
                         imageVector = when (visibleStatus) {
-                            ModelStatus.Available -> Icons.Default.CheckCircle
-                            ModelStatus.Blocked -> Icons.Default.Info
-                            else -> Icons.Default.Download
+                            ModelStatus.Available -> AppIcons.CheckCircle
+                            ModelStatus.Blocked -> AppIcons.Info
+                            else -> AppIcons.Download
                         },
                         contentDescription = null,
                         modifier = Modifier
@@ -1860,14 +2064,109 @@ fun ModelItem(
                 val cleanModelName = remember(model.name) {
                     model.cleanDisplayName
                 }
+                val renameController = LocalModelRenameController.current
+                val workspacePrefs = remember(context) {
+                    com.shounak.localmeshai.features.WorkspacePreferences.get(context)
+                }
+                val prefsRevision by workspacePrefs.revision.collectAsState()
+                val hasCustomName = remember(model.id, prefsRevision) {
+                    workspacePrefs.hasCustomModelName(model.id)
+                }
+                var showRenameDialog by remember { mutableStateOf(false) }
+                if (showRenameDialog && renameController != null) {
+                    var draftName by remember(model.id, model.name) { mutableStateOf(cleanModelName) }
+                    GlassContentDialog(
+                        onDismissRequest = { showRenameDialog = false },
+                        hazeState = hazeState,
+                        title = {
+                            Text(
+                                text = "Rename Model",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Choose any display name (1–120 characters). Applies across Model Manager, Chat, Telemetry, and Settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = draftName,
+                                    onValueChange = { if (it.length <= 120) draftName = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("Model name") }
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            val valid = draftName.trim().isNotEmpty()
+                            LiquidGlassButton(
+                                enabled = valid,
+                                onClick = {
+                                    renameController.onRename(model, draftName)
+                                    showRenameDialog = false
+                                },
+                                hazeState = hazeState,
+                                tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (valid) 0.35f else 0.14f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Save", fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (hasCustomName) {
+                                    TextButton(
+                                        onClick = {
+                                            renameController.onReset(model)
+                                            showRenameDialog = false
+                                        }
+                                    ) {
+                                        Text("Reset")
+                                    }
+                                }
+                                TextButton(onClick = { showRenameDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                    )
+                }
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        cleanModelName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (renameController != null) Modifier.clickable { showRenameDialog = true } else Modifier)
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            cleanModelName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (renameController != null) {
+                            IconButton(
+                                onClick = { showRenameDialog = true },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Edit,
+                                    contentDescription = "Rename ${cleanModelName}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         "${model.taskLabel}  •  ${model.displaySize}  •  ${model.displayBackend}",
                         style = MaterialTheme.typography.bodySmall,
@@ -2051,7 +2350,7 @@ fun ModelItem(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = classified?.category?.icon ?: Icons.Default.Info,
+                                    imageVector = classified?.category?.icon ?: AppIcons.Info,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(20.dp)
@@ -2111,7 +2410,7 @@ fun ModelItem(
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                                 ) {
-                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(AppIcons.Settings, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Open Settings to add token", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -2136,9 +2435,97 @@ fun ModelItem(
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                                 ) {
-                                    Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Report Crash to Repo", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) &&
+                model.status == ModelStatus.Available &&
+                !model.localPath.isNullOrBlank()
+            ) {
+                val bonsaiContext = LocalContext.current
+                val bonsaiGen = remember(bonsaiContext) {
+                    com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator.getInstance(bonsaiContext)
+                }
+                val hdState by bonsaiGen.hdDownloadState.collectAsState()
+                val hdRev by bonsaiGen.hdRevision.collectAsState()
+                val bonsaiDir = remember(model.localPath) {
+                    java.io.File(model.localPath).let { f -> if (f.isDirectory) f else f.parentFile }
+                }
+                val is512Ready = remember(bonsaiDir, hdRev) {
+                    bonsaiDir != null && com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.missing512Files(bonsaiDir).isEmpty()
+                }
+                if (bonsaiDir != null) {
+                    val ramGiB = remember(bonsaiContext) { DeviceUtils.getTotalRamGB(bonsaiContext) }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Optional 512×512 HD Add-on (+2.30 GiB)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (is512Ready) "Installed" else "256×256 default active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (is512Ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (ramGiB <= 8.5) {
+                                Text(
+                                    text = "On 8 GB devices (~5.0 GiB peak RAM), 512×512 runs slowly; 256×256 is recommended.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFB300)
+                                )
+                            }
+                            if (hdState.isDownloading) {
+                                LiquidProgressBar(progress = hdState.progress)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(hdState.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { bonsaiGen.cancelHd512Download() }) {
+                                        Text("Cancel", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            } else {
+                                hdState.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    if (is512Ready) {
+                                        OutlinedButton(onClick = { bonsaiGen.deleteHd512Graphs(bonsaiDir) }) {
+                                            Text("Remove 512×512 HD", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    } else {
+                                        val token = com.shounak.localmeshai.utils.AppSettings.getInstance(bonsaiContext).settings.collectAsState().value.huggingFaceToken
+                                        OutlinedButton(onClick = { bonsaiGen.startHd512AddonDownload(bonsaiDir, token) }) {
+                                            Text("Download 512×512 HD", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2208,7 +2595,7 @@ fun ModelItem(
                         tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.25f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+                        Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (isCustomWithoutFile) "Remove" else "Delete", color = MaterialTheme.colorScheme.error.copy(alpha = 0.90f), style = MaterialTheme.typography.labelMedium)
                     }
@@ -2223,7 +2610,7 @@ fun ModelItem(
                         tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Relink files")
                     }
@@ -2245,7 +2632,7 @@ fun ModelItem(
                     val isGguf = (model.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(model.fileName)) && !model.supportsVision && !model.supportsAudio
                     val titleText = if (isGguf) "CPU / GPU Performance Check" else "Performance Benchmark"
 
-                    Dialog(
+                    com.shounak.localmeshai.ui.components.SolusDialog(
                         onDismissRequest = {
                             if (!isRunningBench && !isStoppingBench) {
                                 showBenchDialog = false
@@ -2292,7 +2679,7 @@ fun ModelItem(
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    Icons.Default.Tune,
+                                                    AppIcons.Tune,
                                                     contentDescription = null,
                                                     tint = colors.primary,
                                                     modifier = Modifier.size(24.dp)
@@ -2407,7 +2794,7 @@ fun ModelItem(
                                                     val activeBadge = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.selectAcceleratedBackend(
                                                         preferredBackend = "AUTO",
                                                         npuCapable = benchNpu.capabilityForFormat(benchFmt).supported,
-                                                        npuBlocked = com.shounak.localmeshai.utils.InitCrashGuard.isNpuBlocked(context, model.id),
+                                                        npuBlocked = false,
                                                         gpuQualified = isGguf && r.qualifiesVulkan,
                                                         gpuBlocked = false,
                                                         vendor = benchNpu.vendor
@@ -2606,7 +2993,7 @@ fun ModelItem(
                                                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp)
                                                 ) {
                                                     Icon(
-                                                        Icons.Default.PlayArrow,
+                                                        AppIcons.Play,
                                                         contentDescription = null,
                                                         tint = Color.White,
                                                         modifier = Modifier.size(18.dp)
@@ -2654,7 +3041,7 @@ fun ModelItem(
                         tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(AppIcons.Tune, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Bench", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -2669,13 +3056,32 @@ fun ModelItem(
                 val diagScope = rememberCoroutineScope()
 
                 if (showGgufDiagDialog) {
-                    AlertDialog(
+                    GlassContentDialog(
                         onDismissRequest = { if (!isRunningGgufDiag && !isStoppingGgufDiag) showGgufDiagDialog = false },
-                        title = { Text("🔬 GGUF Native Diagnostics") },
+                        hazeState = hazeState,
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    AppIcons.Bug,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    "GGUF Native Diagnostics",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        },
                         text = {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(max = 360.dp)
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2687,7 +3093,8 @@ fun ModelItem(
                                         CircularProgressIndicator(modifier = Modifier.size(24.dp))
                                         Text(
                                             if (isStoppingGgufDiag) "Stopping native diagnostics..." else "Running native GGUF diagnostics (inspect → load → prompt decode → token generation → free)...",
-                                            style = MaterialTheme.typography.bodySmall
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 } else if (ggufDiagError != null) {
@@ -2700,15 +3107,23 @@ fun ModelItem(
                                     val rep = ggufDiagReport!!
                                     Text(
                                         rep.toMarkdown(),
-                                        style = MaterialTheme.typography.bodySmall
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                } else {
+                                    Text(
+                                        "No diagnostic output was recorded.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         },
                         confirmButton = {
                             if (isRunningGgufDiag || isStoppingGgufDiag) {
-                                TextButton(
+                                GlassActionButton(
                                     enabled = !isStoppingGgufDiag,
+                                    hazeState = hazeState,
                                     onClick = {
                                         isStoppingGgufDiag = true
                                         ggufDiagJob?.cancel()
@@ -2717,7 +3132,10 @@ fun ModelItem(
                                     Text(if (isStoppingGgufDiag) "Stopping..." else "Cancel")
                                 }
                             } else {
-                                TextButton(onClick = { showGgufDiagDialog = false }) {
+                                GlassActionButton(
+                                    hazeState = hazeState,
+                                    onClick = { showGgufDiagDialog = false }
+                                ) {
                                     Text("Close")
                                 }
                             }
@@ -2726,9 +3144,12 @@ fun ModelItem(
                             if (!isRunningGgufDiag && !isStoppingGgufDiag && ggufDiagReport != null) {
                                 @Suppress("DEPRECATION")
                                 val clipboard = LocalClipboardManager.current
-                                TextButton(onClick = {
-                                    clipboard.setText(AnnotatedString(ggufDiagReport!!.toMarkdown()))
-                                }) {
+                                GlassActionButton(
+                                    hazeState = hazeState,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(ggufDiagReport!!.toMarkdown()))
+                                    }
+                                ) {
                                     Text("Copy Report")
                                 }
                             }
@@ -2754,7 +3175,9 @@ fun ModelItem(
                                     }
                                     ggufDiagReport = rep
                                 } catch (t: Throwable) {
-                                    if (t !is CancellationException) {
+                                    if (t is CancellationException) {
+                                        ggufDiagError = "Diagnostics cancelled."
+                                    } else {
                                         Log.e("ModelManagerScreen", "Diagnostics failed", t)
                                         ggufDiagError = t.message ?: "Diagnostic failed: ${t.javaClass.simpleName}"
                                     }
@@ -2770,7 +3193,7 @@ fun ModelItem(
                         tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Diag")
                     }
@@ -2785,7 +3208,7 @@ fun ModelItem(
                         tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Page", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -2818,7 +3241,7 @@ fun ModelItem(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Cancelling…")
                         } else {
-                            Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Cancel download")
                         }
@@ -2889,12 +3312,12 @@ fun ModelItem(
                 ) {
                     Icon(
                         imageVector = when {
-                            isUnloading -> Icons.Default.HourglassTop
-                            isSelected -> Icons.Default.Eject
-                            model.status == ModelStatus.Available -> Icons.Default.Check
-                            model.status == ModelStatus.Downloading -> Icons.Default.Pause
-                            model.status == ModelStatus.Blocked -> if (canTryAnyway) Icons.Default.Info else Icons.Default.Download
-                            else -> Icons.Default.Download
+                            isUnloading -> AppIcons.HourglassTop
+                            isSelected -> AppIcons.Eject
+                            model.status == ModelStatus.Available -> AppIcons.Check
+                            model.status == ModelStatus.Downloading -> AppIcons.Pause
+                            model.status == ModelStatus.Blocked -> if (canTryAnyway) AppIcons.Info else AppIcons.Download
+                            else -> AppIcons.Download
                         },
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
@@ -2985,7 +3408,7 @@ private fun DeleteModelGlassDialog(
     onDismissRequest: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismissRequest) {
+    com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = onDismissRequest) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3054,7 +3477,7 @@ private fun DeleteModelGlassDialog(
                             tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.30f),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 when {
@@ -3081,7 +3504,7 @@ private fun RiskyModelActionDialog(
     onDismissRequest: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismissRequest) {
+    com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = onDismissRequest) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3144,7 +3567,7 @@ private fun RiskyModelActionDialog(
                             tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.30f),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
                         ) {
-                            Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(AppIcons.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(confirmLabel)
                         }
@@ -3162,7 +3585,7 @@ private fun HfTokenRequiredDialog(
     onDismissRequest: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -3213,7 +3636,7 @@ private fun HfTokenRequiredDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Lock,
+                                imageVector = AppIcons.Lock,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
@@ -3291,7 +3714,7 @@ private fun HfTokenRequiredDialog(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Settings,
+                                imageVector = AppIcons.Settings,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)

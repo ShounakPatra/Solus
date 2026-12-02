@@ -125,4 +125,10 @@ class ModelOutputSanitizerTest {
         val stripped = ModelOutputSanitizer.removeRepeatedOpeningPrefix(curr, prev)
         assertEquals("What other things do you like to eat?", stripped)
     }
+
+    @Test
+    fun cleanStripsGemma4TurnControlTokens() {
+        val raw = "<|turn>model\nHello! How can I help?<turn|>"
+        assertEquals("Hello! How can I help?", ModelOutputSanitizer.cleanAssistantText(raw, "hi"))
+    }
 }

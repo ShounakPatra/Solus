@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,18 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -139,6 +129,8 @@ fun AddModelSheet(
         }
     }
 
+    val hasHostBlur = com.shounak.localmeshai.ui.components.LocalParentBlurController.current != null &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     ModalBottomSheet(
         onDismissRequest = {
             performDismiss()
@@ -148,6 +140,7 @@ fun AddModelSheet(
         // safe inset, outside our glass content, so paint that area as well.
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        scrimColor = if (hasHostBlur) Color.Transparent else Color.Black.copy(alpha = 0.36f),
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -160,6 +153,7 @@ fun AddModelSheet(
             )
         }
     ) {
+        com.shounak.localmeshai.ui.components.ApplyDialogBackdropBlur()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,7 +196,7 @@ fun AddModelSheet(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
@@ -214,8 +208,8 @@ fun AddModelSheet(
 
                 SlidingGlassTabs(
                     tabs = listOf(
-                        SlidingGlassTab("Phone files", Icons.Default.FolderOpen),
-                        SlidingGlassTab("Hugging Face", Icons.Default.CloudDownload)
+                        SlidingGlassTab("Phone files", AppIcons.FolderOpen),
+                        SlidingGlassTab("Hugging Face", AppIcons.CloudDownload)
                     ),
                     selectedIndex = selectedTabIndex,
                     onSelect = { selectedTabIndex = it },
@@ -315,7 +309,7 @@ private fun PhoneImportSection(
             shape = RoundedCornerShape(14.dp),
             tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         ) {
-            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(if (inspectedResult != null) "Choose different files" else "Select model files from phone")
         }
@@ -487,7 +481,7 @@ private fun PhoneImportSection(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Registering...")
                         } else {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(AppIcons.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Register Model")
                         }
@@ -571,7 +565,7 @@ private fun HuggingFaceImportSection(
                     .defaultMinSize(minHeight = 56.dp)
                     .padding(horizontal = 2.dp),
                 label = { Text("Repository or model URL") },
-                leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                leadingIcon = { Icon(AppIcons.Link, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp)
             )
@@ -733,7 +727,7 @@ private fun HuggingFaceImportSection(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp),
                             tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)) {
                             if (isSubmittingVariant) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            else Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(if (isSubmittingVariant) "Checking and queuing files…"
                                 else "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}")
@@ -817,7 +811,7 @@ private fun TickFileSelector(selected: Boolean) {
     ) {
         if (selected) {
             Icon(
-                imageVector = Icons.Default.Check,
+                imageVector = AppIcons.Check,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(16.dp)
@@ -953,7 +947,7 @@ private fun DirectDownloadFallbackCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Adding and Enqueueing...")
                 } else {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Add and Download Model")
                 }

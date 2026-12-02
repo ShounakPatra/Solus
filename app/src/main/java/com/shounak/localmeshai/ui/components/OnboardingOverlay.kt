@@ -18,16 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -71,7 +61,7 @@ fun OnboardingOverlay(
     val haptic = LocalHapticFeedback.current
     val effectiveHazeState = hazeState ?: remember { HazeState() }
 
-    Dialog(
+    SolusDialog(
         onDismissRequest = onGoToModels,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -134,7 +124,7 @@ fun OnboardingOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = AppIcons.AutoAwesome,
                                 contentDescription = null,
                                 tint = Color(0xFF38BDF8),
                                 modifier = Modifier.size(32.dp)
@@ -160,7 +150,7 @@ fun OnboardingOverlay(
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Shield,
+                                    imageVector = AppIcons.Shield,
                                     contentDescription = null,
                                     tint = Color(0xFF38BDF8),
                                     modifier = Modifier.size(14.dp)
@@ -195,7 +185,7 @@ fun OnboardingOverlay(
                                 stepNumber = "1",
                                 title = "Download On-Demand",
                                 description = "Models download via resumable HTTPS with SHA-256 verification and stay inside your private app storage.",
-                                icon = Icons.Default.Download,
+                                icon = AppIcons.Download,
                                 accentColor = Color(0xFF38BDF8)
                             )
 
@@ -203,7 +193,7 @@ fun OnboardingOverlay(
                                 stepNumber = "2",
                                 title = "Chat Completely Offline",
                                 description = "Once downloaded, turn off Wi-Fi and chat anytime. Zero telemetry, zero cloud accounts.",
-                                icon = Icons.Default.Lock,
+                                icon = AppIcons.Lock,
                                 accentColor = Color(0xFFA855F7)
                             )
 
@@ -211,7 +201,7 @@ fun OnboardingOverlay(
                                 stepNumber = "3",
                                 title = "Thinking Mode & Docs",
                                 description = "Enable Thinking Mode for step-by-step reasoning or attach documents & photos for local analysis.",
-                                icon = Icons.Default.Psychology,
+                                icon = AppIcons.Psychology,
                                 accentColor = Color(0xFF34D399)
                             )
                         }
@@ -225,16 +215,17 @@ fun OnboardingOverlay(
                             label = "btnScale"
                         )
 
-                        val canOneTapDownload = starterModelState != null &&
+                        val starter = starterModelState
+                        val canOneTapDownload = starter != null &&
                             onStartStarterDownload != null &&
-                            starterModelState.status == ModelStatus.NotDownloaded
-                        val isStarterReady = starterModelState != null &&
+                            starter.status == ModelStatus.NotDownloaded
+                        val isStarterReady = starter != null &&
                             onUseStarterModel != null &&
-                            starterModelState.status == ModelStatus.Available
+                            starter.status == ModelStatus.Available
 
                         val primaryLabel = when {
                             isStarterReady -> "Start Chatting Now"
-                            canOneTapDownload -> "Download Starter (${starterModelState!!.size})"
+                            canOneTapDownload -> "Download Starter (${starter.size})"
                             else -> "Browse All Models"
                         }
 
@@ -258,8 +249,8 @@ fun OnboardingOverlay(
                                 ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     when {
-                                        isStarterReady -> onUseStarterModel?.invoke(starterModelState!!)
-                                        canOneTapDownload -> onStartStarterDownload?.invoke(starterModelState!!.id)
+                                        starter != null && isStarterReady && onUseStarterModel != null -> onUseStarterModel.invoke(starter)
+                                        starter != null && canOneTapDownload && onStartStarterDownload != null -> onStartStarterDownload.invoke(starter.id)
                                         else -> onGoToModels()
                                     }
                                 },
@@ -276,7 +267,7 @@ fun OnboardingOverlay(
                                     color = Color.White
                                 )
                                 Icon(
-                                    imageVector = if (isStarterReady) Icons.Default.PlayArrow else Icons.Default.Download,
+                                    imageVector = if (isStarterReady) AppIcons.Play else AppIcons.Download,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)
@@ -328,7 +319,7 @@ private fun StarterModelCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Memory,
+                    imageVector = AppIcons.Memory,
                     contentDescription = null,
                     tint = Color(0xFF38BDF8),
                     modifier = Modifier.size(16.dp)
@@ -382,7 +373,7 @@ private fun StarterModelCard(
                         color = Color(0xFF7DD3FC)
                     )
                     TextButton(onClick = onPauseDownload, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(Icons.Default.Pause, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(14.dp))
+                        Icon(AppIcons.Pause, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Pause", fontSize = 12.sp, color = Color(0xFF94A3B8))
                     }
@@ -414,7 +405,7 @@ private fun StarterModelCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.clickable(onClick = onUseModel)
                 ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
                     Text(
                         text = "Ready offline — tap Start Chatting Now",
                         fontSize = 12.sp,

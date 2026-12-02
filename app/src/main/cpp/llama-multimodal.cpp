@@ -172,7 +172,13 @@ bool LlamaMultimodalContext::eval_multimodal_prompt(llama_context * lctx,
     size_t n_tokens = mtmd_helper_get_n_tokens(chunks);
     prompt_token_cells = n_tokens;
     uint32_t n_ctx = llama_n_ctx(lctx);
-    const size_t reserve_tokens = output_token_reserve(n_ctx, max_tokens);
+    uint32_t reserve_tokens = output_token_reserve(n_ctx, max_tokens);
+    if (static_cast<size_t>(n_past) + n_tokens + reserve_tokens > n_ctx) {
+        const uint32_t shrunk = shrink_output_token_reserve(static_cast<size_t>(n_past) + n_tokens, n_ctx, reserve_tokens);
+        if (shrunk > 0u) {
+            reserve_tokens = shrunk;
+        }
+    }
     if (static_cast<size_t>(n_past) + n_tokens + reserve_tokens > n_ctx) {
         error_out = "Context capacity exceeded for multimodal evaluation: tokens=" +
                     std::to_string(n_tokens) + " n_past=" + std::to_string(n_past) +

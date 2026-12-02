@@ -17,7 +17,7 @@ internal object PortableSettings {
         put("toolCalling", value.enableToolCalling)
         put("enabledSkills", JSONArray(value.enabledToolSkills.sorted()))
         put("customSkills", JSONArray(value.customToolSkills))
-        put("rag", value.enableRag); put("ragTopK", value.ragTopK); put("ragMinSimilarity", value.ragMinSimilarity)
+        put("rag", value.enableRag); put("vlmEnhancedRag", value.enableVlmEnhancedRag); put("ragTopK", value.ragTopK); put("ragMinSimilarity", value.ragMinSimilarity)
     }
     fun decode(input: JSONObject, current: AppSettingsData): AppSettingsData {
         val supported = encode(AppSettingsData()).keys().asSequence().toSet()
@@ -53,7 +53,7 @@ internal object PortableSettings {
             enableToolCalling = json.getBoolean("toolCalling"),
             enabledToolSkills = json.getJSONArray("enabledSkills").let { array -> (0 until array.length()).map { array.getString(it) }.toSet() },
             customToolSkills = json.getJSONArray("customSkills").toString(),
-            enableRag = json.getBoolean("rag"), ragTopK = topK, ragMinSimilarity = similarity
+            enableRag = json.getBoolean("rag"), enableVlmEnhancedRag = json.getBoolean("vlmEnhancedRag"), ragTopK = topK, ragMinSimilarity = similarity
         )
     }
 }

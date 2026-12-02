@@ -77,5 +77,6 @@ class PortablePromptTest {
     @Test fun baseCompletionIsNotTurnedIntoAnInstructionModel() {
         assertEquals("The quick brown",PortablePrompt.render("completion",listOf("user" to "The quick brown")))
         assertEquals("<|user|>\nHello<|end|>\n<|assistant|>\n",PortablePrompt.render("phi3",listOf("user" to "Hello")))
+        assertEquals(listOf("<turn|>"), PortablePrompt.stopSequences("{{- '<|turn>user\\n' + content + '<turn|>' -}}"))
     }
 }

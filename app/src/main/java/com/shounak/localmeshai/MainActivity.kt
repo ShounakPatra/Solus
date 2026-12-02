@@ -1,4 +1,6 @@
 package com.shounak.localmeshai
+
+import com.shounak.localmeshai.ui.components.AppIcons
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
@@ -11,7 +13,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,9 +26,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material3.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.*
@@ -127,7 +125,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        installSplashScreen().setOnExitAnimationListener { splashScreenView ->
+            splashScreenView.remove()
+        }
         super.onCreate(savedInstanceState)
         handleIntent(intent)
         com.shounak.localmeshai.utils.CrashReportManager.install(this)
@@ -139,13 +139,13 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         preferHighestRefreshRate()
-        requestNotificationPermissionIfNeeded()
         val decor = window.decorView
         decor.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 decor.viewTreeObserver.removeOnPreDrawListener(this)
                 decor.post {
                     com.shounak.localmeshai.data.StartupCoordinator.getInstance(applicationContext).onFirstFrameRendered()
+                    requestNotificationPermissionIfNeeded()
                 }
                 return true
             }
@@ -220,6 +220,60 @@ class MainActivity : ComponentActivity() {
             mainViewModel.openSettings(scrollToAbout = true)
             intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT)
         }
+        val action = intent.action
+        if (action == Intent.ACTION_VIEW || action == Intent.ACTION_SEND) {
+            val uri = extractIncomingUri(intent, action) ?: return
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val viewModel = mainViewModel
+            when (scheme) {
+                "https", "solus" -> {
+                    val decoded = com.shounak.localmeshai.data.ChatShareCodec.decodeFromUri(uri)
+                    if (decoded != null) {
+                        viewModel.openIncomingSharedChat(decoded)
+                    } else {
+                        viewModel.reportShareLinkError("This shared Solus link is invalid or unsupported.")
+                    }
+                    clearIncomingShareIntent(intent)
+                }
+                "content", "file" -> {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val decoded = runCatching {
+                            contentResolver.openInputStream(uri)?.use { stream ->
+                                com.shounak.localmeshai.data.ChatShareCodec.decodeFromSolusChatStream(stream)
+                            }
+                        }.getOrNull()
+                        if (decoded != null) {
+                            viewModel.openIncomingSharedChat(decoded)
+                        } else {
+                            viewModel.reportShareLinkError("Could not read this .soluschat file.")
+                        }
+                    }
+                    clearIncomingShareIntent(intent)
+                }
+            }
+        }
+    }
+
+    private fun extractIncomingUri(intent: Intent, action: String): android.net.Uri? {
+        val clipUri = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        return when (action) {
+            Intent.ACTION_SEND -> androidx.core.content.IntentCompat.getParcelableExtra(
+                intent,
+                Intent.EXTRA_STREAM,
+                android.net.Uri::class.java
+            ) ?: intent.data ?: clipUri
+            Intent.ACTION_VIEW -> intent.data ?: clipUri
+            else -> null
+        }
+    }
+
+    private fun clearIncomingShareIntent(intent: Intent) {
+        intent.data = null
+        intent.clipData = null
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        if (intent.action == Intent.ACTION_SEND) {
+            intent.action = null
+        }
     }
 }
 
@@ -229,8 +283,8 @@ sealed class Screen(
     val title: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
-    object Chat : Screen("chat", "Chat", "Private Local AI", Icons.Default.AutoAwesome)
-    object Models : Screen("models", "Models", "Model Manager", Icons.Default.Memory)
+    object Chat : Screen("chat", "Chat", "Private Local AI", AppIcons.AutoAwesome)
+    object Models : Screen("models", "Models", "Model Manager", AppIcons.Memory)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -258,64 +312,24 @@ fun MainNavigation(mainViewModel: MainViewModel) {
     val haptic = LocalHapticFeedback.current
     val tabSwipeThresholdPx = with(density) { 64.dp.toPx() }
     val isKeyboardOpen = WindowInsets.isImeVisible
-    val prefs = remember { context.getSharedPreferences("solus_prefs", android.content.Context.MODE_PRIVATE) }
-    var showOnboarding by remember {
-        mutableStateOf(!prefs.getBoolean("onboarding_completed", false))
-    }
-
-    if (showOnboarding) {
-        val starterRec = remember(context) {
-            com.shounak.localmeshai.models.StarterModelRecommender.recommendForDevice(
-                context = context,
-                catalog = mainViewModel.availableModels.toList()
-            )
-        }
-        val liveStarterModel = starterRec?.let { rec ->
-            mainViewModel.availableModels.firstOrNull { it.id == rec.model.id } ?: rec.model
-        }
-        com.shounak.localmeshai.ui.components.OnboardingOverlay(
-            isVisible = showOnboarding,
-            hazeState = hazeState,
-            starterRecommendation = starterRec,
-            starterModelState = liveStarterModel,
-            onStartStarterDownload = { id ->
-                mainViewModel.startDownload(id)
-            },
-            onPauseStarterDownload = { id ->
-                mainViewModel.pauseDownload(id)
-            },
-            onResumeStarterDownload = { id ->
-                mainViewModel.resumeDownload(id)
-            },
-            onUseStarterModel = { model ->
-                mainViewModel.selectTextModel(model.localPath ?: model.id)
-                prefs.edit().putBoolean("onboarding_completed", true).apply()
-                showOnboarding = false
-                selectedIndex = 0
-            },
-            onGoToModels = {
-                prefs.edit().putBoolean("onboarding_completed", true).apply()
-                showOnboarding = false
-                selectedIndex = 1
-            }
-        )
-    }
 
     val pendingCrashReport by mainViewModel.pendingCrashPrompt.collectAsState()
-    pendingCrashReport?.let { report ->
-        com.shounak.localmeshai.ui.components.CrashPromptDialog(
-            report = report,
-            hazeState = hazeState,
-            onSend = {
-                mainViewModel.sendPendingCrashReport(context)
-            },
-            onCancel = {
-                mainViewModel.dismissPendingCrashPrompt()
-            }
-        )
-    }
-
     val settingsDialogVisible by mainViewModel.settingsDialogVisible.collectAsState()
+    val pendingSharedChat by mainViewModel.pendingSharedChat.collectAsState()
+    val shareLinkError by mainViewModel.shareLinkError.collectAsState()
+
+    LaunchedEffect(pendingSharedChat) {
+        if (pendingSharedChat != null) {
+            selectedIndex = 0
+            if (settingsDialogVisible) mainViewModel.dismissSettings()
+        }
+    }
+    LaunchedEffect(shareLinkError) {
+        shareLinkError?.let { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+            mainViewModel.dismissShareLinkError()
+        }
+    }
     val scrollToAboutRequested by mainViewModel.scrollToAboutRequested.collectAsState()
     val initialSettingsSubMenu by mainViewModel.initialSettingsSubMenu.collectAsState()
     val appSettingsData by mainViewModel.appSettingsData.collectAsState()
@@ -333,28 +347,42 @@ fun MainNavigation(mainViewModel: MainViewModel) {
         }
     }
 
-    if (settingsDialogVisible) {
-        com.shounak.localmeshai.ui.screens.SettingsDialog(
-            mainViewModel = mainViewModel,
-            // Settings must not sample the underlying Chat/Models capture.
-            hazeState = remember { HazeState() },
-            scrollToAbout = scrollToAboutRequested,
-            initialSubMenu = initialSettingsSubMenu,
-            onDismissRequest = {
-                val shouldGoToChat = (autoHideTurnedOnInSettings || !autoHideWasEnabledWhenSettingsOpened) &&
-                    appSettingsData.enableAutoHideBottomBar
-                if (shouldGoToChat) {
-                    selectedIndex = 0
+    com.shounak.localmeshai.ui.components.BlurredDialogHost(modifier = Modifier.fillMaxSize()) {
+        pendingCrashReport?.let { report ->
+            com.shounak.localmeshai.ui.components.CrashPromptDialog(
+                report = report,
+                hazeState = hazeState,
+                onSend = {
+                    mainViewModel.sendPendingCrashReport(context)
+                },
+                onCancel = {
+                    mainViewModel.dismissPendingCrashPrompt()
                 }
-                mainViewModel.dismissSettings()
-            },
-            onAutoHideToggleChanged = { enabled ->
-                autoHideTurnedOnInSettings = enabled
-            }
-        )
-    }
+            )
+        }
 
-    LiquidGlassBackdrop(hazeState = hazeState) {
+        if (settingsDialogVisible) {
+            com.shounak.localmeshai.ui.screens.SettingsDialog(
+                mainViewModel = mainViewModel,
+                // Settings must not sample the underlying Chat/Models capture.
+                hazeState = remember { HazeState() },
+                scrollToAbout = scrollToAboutRequested,
+                initialSubMenu = initialSettingsSubMenu,
+                onDismissRequest = {
+                    val shouldGoToChat = (autoHideTurnedOnInSettings || !autoHideWasEnabledWhenSettingsOpened) &&
+                        appSettingsData.enableAutoHideBottomBar
+                    if (shouldGoToChat) {
+                        selectedIndex = 0
+                    }
+                    mainViewModel.dismissSettings()
+                },
+                onAutoHideToggleChanged = { enabled ->
+                    autoHideTurnedOnInSettings = enabled
+                }
+            )
+        }
+
+        LiquidGlassBackdrop(hazeState = hazeState) {
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -435,6 +463,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                 }
             }
         }
+    }
     }
 }
 

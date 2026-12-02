@@ -99,6 +99,26 @@ class WorkspaceFeaturesTest {
         rejects { prefs.import(JSONObject().put("reduce_motion", true).put("title:bad", "malformed")) { _, id -> id } }
         assertFalse(prefs.reduceMotion)
     }
+    @Test fun modelRenamePersistsAcrossRestartsExportsAndResetsCleanly() {
+        val data = FeatureTestPreferences()
+        val prefs = WorkspacePreferences(data)
+        assertFalse(prefs.hasCustomModelName("gemma3_270m_q8"))
+        prefs.renameModel("gemma3_270m_q8", "  Fast Tiny Gemma  ")
+        assertTrue(prefs.hasCustomModelName("gemma3_270m_q8"))
+
+        val restarted = WorkspacePreferences(data)
+        assertEquals("Fast Tiny Gemma", restarted.modelName("gemma3_270m_q8", "Gemma 3 270M"))
+        rejects { restarted.renameModel("gemma3_270m_q8", "   ") }
+
+        val exported = restarted.export()
+        val target = WorkspacePreferences(FeatureTestPreferences())
+        target.import(exported) { _, id -> id }
+        assertEquals("Fast Tiny Gemma", target.modelName("gemma3_270m_q8", "Gemma 3 270M"))
+
+        restarted.clearModelName("gemma3_270m_q8")
+        assertFalse(restarted.hasCustomModelName("gemma3_270m_q8"))
+        assertEquals("Gemma 3 270M", restarted.modelName("gemma3_270m_q8", "Gemma 3 270M"))
+    }
     @Test fun contextEstimateCountsUnicodeCodepointsAndAllVisibleMessages() {
         assertEquals(ContextBudgets.estimate("abc"), ContextBudgets.estimate("😀😀😀"))
         val messages = List(20) { "A long message with many words" }

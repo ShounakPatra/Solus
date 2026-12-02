@@ -6,6 +6,7 @@ import androidx.annotation.VisibleForTesting
 import com.shounak.localmeshai.models.ModelBundle
 import com.shounak.localmeshai.utils.AppTrace
 import com.shounak.localmeshai.utils.ModelSourceResolver
+import com.shounak.localmeshai.utils.NativeBreadcrumbStore
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1086,18 +1087,27 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 throw IllegalStateException("Native library libsolus_llama.so is not available on this device/ABI")
             }
             handle = AppTrace.section("cpu_gpu_loading") {
-                nativeBridge.initModelBundle(
-                    modelPaths = modelPaths.toTypedArray(),
-                    projectorPath = projectorPath,
-                    nThreads = threads,
-                    nThreadsBatch = prefillThreads,
-                    nCtx = contextWindow,
-                    nBatch = nBatch,
-                    nUbatch = nUbatch,
-                    backend = backend.id,
-                    nGpuLayers = if (backend == LlamaBackend.VULKAN) nGpuLayers else 0,
-                    operationControlId = operationControlId
-                )
+                NativeBreadcrumbStore.withBreadcrumb(
+                    context = context,
+                    lastAction = if (backend == LlamaBackend.VULKAN) "gguf_vulkan_load" else "gguf_cpu_load",
+                    activeModelName = File(modelPaths.first()).nameWithoutExtension,
+                    modelFormat = "GGUF",
+                    activeBackend = backend.displayName,
+                    contextWindow = contextWindow
+                ) {
+                    nativeBridge.initModelBundle(
+                        modelPaths = modelPaths.toTypedArray(),
+                        projectorPath = projectorPath,
+                        nThreads = threads,
+                        nThreadsBatch = prefillThreads,
+                        nCtx = contextWindow,
+                        nBatch = nBatch,
+                        nUbatch = nUbatch,
+                        backend = backend.id,
+                        nGpuLayers = if (backend == LlamaBackend.VULKAN) nGpuLayers else 0,
+                        operationControlId = operationControlId
+                    )
+                }
             }
             if (handle == 0L) {
                 val cat = nativeBridge.getLastFailureCategory()
@@ -1321,28 +1331,40 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 check(nativeBridge === DefaultLlamaNativeBridge && nativeSupportsTools(leaseHandle)) { "Template does not support tools" }
                 nativeSetToolRequest(leaseHandle, toolRequestJson)
             }
-            val res = nativeBridge.generateMultimodalStream(
-                handle = leaseHandle,
-                generationId = genId,
-                prompt = prompt,
-                roles = rolesArray,
-                contents = contentsArray,
-                mediaTypes = mediaTypes,
-                mediaMessageIndices = mediaMessageIndices,
-                imageWidths = imageWidths,
-                imageHeights = imageHeights,
-                imageBytes = imageBytes,
-                audioFloats = audioFloats,
-                temperature = samplingParams.temperature,
-                topP = samplingParams.topP,
-                topK = samplingParams.topK,
-                minP = samplingParams.minP,
-                repeatPenalty = samplingParams.repeatPenalty,
-                maxTokens = samplingParams.maxTokens,
-                seed = samplingParams.seed,
-                enableThinking = enableThinking,
-                callback = callback
-            )
+            val res = NativeBreadcrumbStore.withBreadcrumb(
+                context = context,
+                lastAction = when {
+                    !mediaInputs.isNullOrEmpty() -> "gguf_multimodal"
+                    _activeBackend == LlamaBackend.VULKAN -> "gguf_vulkan_prefill"
+                    else -> "gguf_cpu_prefill"
+                },
+                modelFormat = "GGUF",
+                activeBackend = _activeBackend.displayName,
+                contextWindow = _actualConfiguration?.contextWindow ?: 0
+            ) {
+                nativeBridge.generateMultimodalStream(
+                    handle = leaseHandle,
+                    generationId = genId,
+                    prompt = prompt,
+                    roles = rolesArray,
+                    contents = contentsArray,
+                    mediaTypes = mediaTypes,
+                    mediaMessageIndices = mediaMessageIndices,
+                    imageWidths = imageWidths,
+                    imageHeights = imageHeights,
+                    imageBytes = imageBytes,
+                    audioFloats = audioFloats,
+                    temperature = samplingParams.temperature,
+                    topP = samplingParams.topP,
+                    topK = samplingParams.topK,
+                    minP = samplingParams.minP,
+                    repeatPenalty = samplingParams.repeatPenalty,
+                    maxTokens = samplingParams.maxTokens,
+                    seed = samplingParams.seed,
+                    enableThinking = enableThinking,
+                    callback = callback
+                )
+            }
             if (res < 0 || generationError != null) {
                 val failureCatName = nativeBridge.getLastFailureCategory()
                 val category = LlamaFailureCategory.fromName(failureCatName)

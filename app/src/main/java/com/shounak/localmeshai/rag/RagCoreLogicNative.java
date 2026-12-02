@@ -101,4 +101,91 @@ public final class RagCoreLogicNative {
     public static String planLibraryDocumentId(List<String> entryIds, List<Boolean> isUserList, List<String> paths, List<String> ragDocIds, String turnMessageId) {
         return (String) rustanything.RagRsNative.invoke("planLibraryDocumentId", new rustanything.RustAnythingJson.TypeRef<String>() {}.type(), entryIds, isUserList, paths, ragDocIds, turnMessageId);
     }
+
+    public static String workspaceReadMeta(String path, String expectedEmbedderId, int expectedDimension) {
+        return (String) rustanything.RagRsNative.invoke(
+            "workspaceReadMeta",
+            String.class,
+            path,
+            expectedEmbedderId,
+            expectedDimension
+        );
+    }
+
+    public static long workspaceUpsertChunks(
+        String path,
+        String workspaceId,
+        String name,
+        String embedderId,
+        int dimension,
+        String distanceMetric,
+        String chunksJson,
+        String replaceDocumentId,
+        boolean allowReembedHeader
+    ) {
+        Number count = (Number) rustanything.RagRsNative.invoke(
+            "workspaceUpsertChunks",
+            Long.class,
+            path,
+            workspaceId,
+            name,
+            embedderId,
+            dimension,
+            distanceMetric,
+            chunksJson,
+            replaceDocumentId != null ? replaceDocumentId : "",
+            allowReembedHeader
+        );
+        return count != null ? count.longValue() : 0L;
+    }
+
+    public static boolean workspaceRemoveDocument(String path, String documentId) {
+        Boolean removed = (Boolean) rustanything.RagRsNative.invoke(
+            "workspaceRemoveDocument",
+            Boolean.class,
+            path,
+            documentId
+        );
+        return removed != null && removed;
+    }
+
+    public static String workspaceListDocuments(String path) {
+        return (String) rustanything.RagRsNative.invoke(
+            "workspaceListDocuments",
+            String.class,
+            path
+        );
+    }
+
+    public static String workspaceHybridSearch(
+        String path,
+        String query,
+        String queryEmbeddingJson,
+        String expectedEmbedderId,
+        int expectedDimension,
+        int topK,
+        double minScore,
+        double vectorWeight
+    ) {
+        return (String) rustanything.RagRsNative.invoke(
+            "workspaceHybridSearch",
+            String.class,
+            path,
+            query,
+            queryEmbeddingJson,
+            expectedEmbedderId,
+            expectedDimension,
+            topK,
+            minScore,
+            vectorWeight
+        );
+    }
+
+    public static String workspaceExportSnapshot(String path) {
+        return (String) rustanything.RagRsNative.invoke(
+            "workspaceExportSnapshot",
+            String.class,
+            path
+        );
+    }
 }

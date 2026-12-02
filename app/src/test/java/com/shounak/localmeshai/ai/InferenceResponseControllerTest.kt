@@ -249,4 +249,67 @@ class InferenceResponseControllerTest {
         assertEquals("The result is 42.", finalized.answerText)
         assertEquals("Analyzing step by step...", finalized.reasoningText)
     }
+
+    @Test
+    fun testStructuredModeFallsBackToRawBufferWhenStructuredAnswerIsEmpty() {
+        val controller = InferenceResponseController(
+            thinkingMode = false,
+            rawUserText = "hi",
+            requestId = "req-fallback-raw",
+            initialAttemptId = 1
+        )
+        controller.isStructuredMode = true
+        controller.appendDelta("Hello! How can I help?", reqId = "req-fallback-raw", attemptId = 1)
+        controller.appendStructured(
+            answer = "",
+            reasoning = "",
+            isThinkingActive = false,
+            reqId = "req-fallback-raw",
+            attemptId = 1
+        )
+
+        val finalized = controller.finalizeResponse(requestId = "req-fallback-raw")
+        assertTrue(finalized is FinalizedResponse.Completed)
+        assertEquals("Hello! How can I help?", finalized.answerText)
+    }
+
+    @Test
+    fun testStructuredModePromotesUnclosedThinkingOnlyOnNormalCompletion() {
+        val completedCtrl = InferenceResponseController(
+            thinkingMode = true,
+            rawUserText = "hi",
+            requestId = "req-struct-unclosed",
+            initialAttemptId = 1
+        )
+        completedCtrl.isStructuredMode = true
+        completedCtrl.appendStructured(
+            answer = "",
+            reasoning = "Hello there!",
+            isThinkingActive = true,
+            reqId = "req-struct-unclosed",
+            attemptId = 1
+        )
+        val ok = completedCtrl.finalizeResponse(requestId = "req-struct-unclosed", isStopped = false)
+        assertTrue(ok is FinalizedResponse.Completed)
+        assertEquals("Hello there!", ok.answerText)
+
+        val stoppedCtrl = InferenceResponseController(
+            thinkingMode = true,
+            rawUserText = "hi",
+            requestId = "req-struct-stopped",
+            initialAttemptId = 1
+        )
+        stoppedCtrl.isStructuredMode = true
+        stoppedCtrl.appendStructured(
+            answer = "",
+            reasoning = "Still thinking...",
+            isThinkingActive = true,
+            reqId = "req-struct-stopped",
+            attemptId = 1
+        )
+        val stopped = stoppedCtrl.finalizeResponse(requestId = "req-struct-stopped", isStopped = true)
+        assertTrue(stopped is FinalizedResponse.Stopped)
+        assertEquals("", stopped.answerText)
+        assertEquals("Still thinking...", stopped.reasoningText)
+    }
 }

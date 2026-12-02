@@ -80,13 +80,12 @@ internal object RuntimeSpeedTuner {
         val receipt = key(id, file, liteRtContextTokens(tokens, null), RuntimeExecutionPolicy.resolve(context, id).cpuThreads)
         val prefs = context.getSharedPreferences("runtime_speed", Context.MODE_PRIVATE)
         val npuSupported = npuSupportedOverride ?: NpuCapabilityDetector.detect(context, id).litertLm.supported
-        val npuBlocked = InitCrashGuard.isNpuBlocked(context, id)
         return selectLiteRtBackend(
             receiptBackend = prefs.getString("litert_$receipt", null),
             gpuVetoed = prefs.getBoolean(gpuVetoKey(id, file), false),
             gpuProbeBlocked = InitCrashGuard.isModelBlocked(context, "$id:speed:gpu:$receipt"),
             npuSupported = npuSupported,
-            npuBlocked = npuBlocked
+            npuBlocked = false
         )
     }
 
@@ -124,7 +123,7 @@ internal object RuntimeSpeedTuner {
             var gpuNote = ""
             if (format == ModelFormat.LiteRtLm) {
                 val npuSnapshot = NpuCapabilityDetector.detect(context, model.id)
-                if (npuSnapshot.litertLm.supported && !InitCrashGuard.isNpuBlocked(context, model.id)) {
+                if (npuSnapshot.litertLm.supported) {
                     ensureActive()
                     progress("Validating and timing ${npuSnapshot.primaryBadgeLabel}…")
                     try {
@@ -193,15 +192,20 @@ internal object RuntimeSpeedTuner {
         } else {
             InitCrashGuard.markInitStarted(context, guardId, if (gpu) InitCrashGuard.BACKEND_GPU else InitCrashGuard.BACKEND_CPU)
         }
+        var succeeded = false
         try {
             Engine(EngineConfig(modelPath = file.absolutePath, backend = backend, maxNumTokens = tokens, cacheDir = cache.absolutePath)).use { engine ->
                 engine.initialize()
                 RuntimeWarmup.liteRt(engine) { }
                 for ((index, prompt) in prompts.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    engine.createConversation(ConversationConfig(maxOutputToken = 4,
+                    val probeConfig = ConversationConfig(
+                        maxOutputToken = 4,
                         samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
-                        thinkingConfig = ThinkingConfig(enableThinking = false), extraContext = mapOf("enable_thinking" to false))).use { conversation ->
+                        thinkingConfig = ThinkingConfig(enableThinking = false),
+                        extraContext = mapOf("enable_thinking" to false)
+                    )
+                    createLiteRtConversationSafely(engine, probeConfig, tag = "RuntimeSpeedTuner").use { conversation ->
                         val start = SystemClock.elapsedRealtime()
                         val first = AtomicLong(0)
                         val adapter = LiteRtStreamAdapter("speed-$index", onFirstToken = { first.compareAndSet(0, SystemClock.elapsedRealtime()) })
@@ -222,12 +226,15 @@ internal object RuntimeSpeedTuner {
             } else {
                 InitCrashGuard.markInitSucceeded(context, guardId)
             }
+            succeeded = true
             return Sample(threads, times.sorted()[times.size / 2], answers)
         } finally {
-            if (kind == InferenceBackend.LITERT_NPU) {
-                InitCrashGuard.markNpuInitFailed(context, guardId)
-            } else {
-                InitCrashGuard.markInitFailed(context, guardId)
+            if (!succeeded) {
+                if (kind == InferenceBackend.LITERT_NPU) {
+                    InitCrashGuard.markNpuInitFailed(context, guardId)
+                } else {
+                    InitCrashGuard.markInitFailed(context, guardId)
+                }
             }
             LiteRtRuntimeCache.release(context, cache)
         }

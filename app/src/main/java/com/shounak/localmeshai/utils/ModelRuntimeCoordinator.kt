@@ -3,6 +3,7 @@ package com.shounak.localmeshai.utils
 import com.shounak.localmeshai.ai.ShutdownResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -307,5 +308,18 @@ object ModelRuntimeCoordinator {
 
             aggregateResult
         }
+    }
+
+    /**
+     * Awaits a pending runtime [releaseJob] up to [timeoutMs].
+     * Re-throws outer coroutine cancellation ([kotlinx.coroutines.CancellationException]) instead
+     * of misclassifying caller cancellation as a shutdown timeout.
+     */
+    suspend fun awaitReleaseJob(releaseJob: Job?, timeoutMs: Long = 30_000L): Boolean {
+        if (releaseJob == null || releaseJob.isCompleted) return true
+        return withTimeoutOrNull(timeoutMs) {
+            releaseJob.join()
+            true
+        } ?: false
     }
 }

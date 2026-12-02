@@ -104,7 +104,8 @@ data class ChatMessage(
     val imagePath: String? = null,
     val imageSeed: Long? = null,
     val imageGenerationTimeMs: Long? = null,
-    val imageModelName: String? = null
+    val imageModelName: String? = null,
+    val imageStageTimings: String? = null
 )
 
 @Immutable
@@ -113,7 +114,10 @@ data class ChatSession(
     val title: String,
     val messages: List<ChatMessage>,
     val updatedAt: Long,
-    val documentId: String? = null
+    val documentId: String? = null,
+    val backendPreference: String? = null,
+    val attachedWorkspaceIds: List<String> = emptyList(),
+    val sourceSessionId: String? = null
 )
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -204,6 +208,43 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val thinkingMode = _thinkingMode.asStateFlow()
 
     val ragManager: RagManager = RagManager.getInstance(application)
+    val workspaceManager: com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager =
+        com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager.getInstance(application)
+    private val _attachedWorkspaceIds = MutableStateFlow<List<String>>(emptyList())
+    val attachedWorkspaceIds = _attachedWorkspaceIds.asStateFlow()
+    private val _workspaceWarning = MutableStateFlow<String?>(null)
+    val workspaceWarning = _workspaceWarning.asStateFlow()
+
+    fun dismissWorkspaceWarning() { _workspaceWarning.value = null }
+
+    fun toggleWorkspaceAttachment(workspaceId: String) {
+        val cleanId = workspaceId.trim()
+        if (cleanId.isEmpty()) return
+        val current = _attachedWorkspaceIds.value
+        val next = if (cleanId in current) current - cleanId else (current + cleanId).distinct()
+        _attachedWorkspaceIds.value = next
+        syncAttachedWorkspacesIntoActiveSession(next)
+    }
+
+    fun detachWorkspace(workspaceId: String) {
+        val next = _attachedWorkspaceIds.value - workspaceId
+        _attachedWorkspaceIds.value = next
+        syncAttachedWorkspacesIntoActiveSession(next)
+    }
+
+    private fun syncAttachedWorkspacesIntoActiveSession(ids: List<String>) {
+        if (_temporaryChat.value) return
+        val sessionId = _currentSessionId.value ?: return
+        val idx = chatSessions.indexOfFirst { it.id == sessionId }
+        if (idx >= 0) {
+            val prev = chatSessions[idx]
+            if (prev.attachedWorkspaceIds != ids) {
+                chatSessions[idx] = prev.copy(attachedWorkspaceIds = ids)
+                persistSessions()
+            }
+        }
+    }
+
     private val appSettings = AppSettings.getInstance(application)
 
     private val _isRagActive = MutableStateFlow(appSettings.settings.value.enableRag)
@@ -269,7 +310,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var initJob: Job? = null
     private var generationJob: Job? = null
     private var imageGenJob: Job? = null
-    @Volatile private var activeImageRequestId: String? = null
+    private val _activeImageRequestIdState = MutableStateFlow<String?>(null)
+    val activeImageRequestIdState = _activeImageRequestIdState.asStateFlow()
+    @Volatile private var activeImageRequestIdInternal: String? = null
+    private var activeImageRequestId: String?
+        get() = activeImageRequestIdInternal
+        set(value) {
+            activeImageRequestIdInternal = value
+            _activeImageRequestIdState.value = value
+        }
     @Volatile private var activeImageSessionId: String? = null
     @Volatile private var activeImageAssistantIdx: Int = -1
     private val cancelledImageRequestIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -416,7 +465,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
     val composerAttachments = com.shounak.localmeshai.ui.models.ComposerAttachments()
     val automaticModelSelection = com.shounak.localmeshai.ui.models.AutomaticModelSelection()
-    private val ioMutex = Mutex()
+    private val ioMutex = com.shounak.localmeshai.ai.SharedRequestCoordinator.inferenceMutex
     private var releaseJob: Job? = null
     private var pendingClearSelection = false
     private val documentPreparation = DocumentPreparation(application, viewModelScope)
@@ -565,10 +614,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         ) {
             withContext(Dispatchers.Main.immediate) { releaseModel(clearCoordinator = false) }
-            val joinOk = withTimeoutOrNull(10_000L) {
-                releaseJob?.join()
-                true
-            } ?: false
+            val joinOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob, timeoutMs = 20_000L)
             if (!joinOk) {
                 com.shounak.localmeshai.ai.ShutdownResult.TimedOut
             } else {
@@ -579,10 +625,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        com.shounak.localmeshai.ai.SharedRequestCoordinator.attachChatRuntime(
+            context = application,
+            manager = inferenceManager,
+            activeModelIdProvider = { currentModelId },
+            markUiConversationDirty = { resetRuntimeConversationBeforeNextSend = true }
+        )
         viewModelScope.launch(Dispatchers.IO) {
             loadSessionsAsync()
             memoryManager.loadAsync()
             ragManager.loadAsync()
+            workspaceManager.refreshWorkspaces()
             _memories.value = memoryManager.getAllMemories()
             _indexedRagDocuments.value = ragManager.indexedDocuments
             val crashMsg = InitCrashGuard.consumeLastCrashMessage(application)
@@ -629,6 +682,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { newPref ->
+                    val sid = _currentSessionId.value
+                    if (sid != null && !_temporaryChat.value) {
+                        val sIdx = chatSessions.indexOfFirst { it.id == sid }
+                        if (sIdx >= 0 && chatSessions[sIdx].backendPreference != newPref) {
+                            chatSessions[sIdx] = chatSessions[sIdx].copy(backendPreference = newPref)
+                            persistSessions()
+                        }
+                    }
                     val path = currentModelPath
                     if (path != null && _isModelReady.value) {
                         Log.i("ChatViewModel", "Backend preference changed to $newPref, reloading active model: $path")
@@ -1003,13 +1064,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         AppCacheCleaner.clearAppCache(getApplication())
                     }
                 ) { effectiveIdentity, operationId, operationControlId, updateProgress ->
-                    val shutdownOk = runCatching {
-                        kotlinx.coroutines.withTimeout(10_000L) {
-                            releaseJob?.join()
-                        }
-                    }.isSuccess
+                    val shutdownOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob)
                     if (!shutdownOk) {
-                        throw IllegalStateException("Previous model runtime shutdown timed out or failed")
+                        throw IllegalStateException("Previous model runtime shutdown timed out")
                     }
                     updateProgress(ModelLoadStage.WaitingForRuntime, null, null)
                     ModelRuntimeCoordinator.withRuntime(ModelRuntimeOwner.Chat) {
@@ -1280,13 +1337,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     scope = viewModelScope,
                     cancellationAction = { generator.cancelActive() }
                 ) { effectiveIdentity, _, _, updateProgress ->
-                    val shutdownOk = runCatching {
-                        kotlinx.coroutines.withTimeout(10_000L) {
-                            releaseJob?.join()
-                        }
-                    }.isSuccess
+                    val shutdownOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob)
                     if (!shutdownOk) {
-                        throw IllegalStateException("Previous model runtime shutdown timed out or failed")
+                        throw IllegalStateException("Previous model runtime shutdown timed out")
                     }
                     updateProgress(ModelLoadStage.WaitingForRuntime, null, null)
                     // Close any previously loaded LLM directly under ioMutex rather than calling releaseModel(),
@@ -1350,6 +1403,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             cancelledImageRequestIds.add(reqId)
         }
         com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(getApplication()).cancelActive()
+        com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator.getInstance(getApplication()).cancelActive()
         imageGenJob?.cancel()
         imageGenJob = null
         activeImageRequestId = null
@@ -1368,6 +1422,290 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _isGenerating.value = false
         _isStopping.value = false
     }
+
+    /**
+     * Generates an offline image using LiteRT CompiledModel Bonsai Image Ternary 4B.
+     * Unloads all active LLM / vision / ONNX engines before opening graph files to stay
+     * safely within 8 GB+ device memory budgets.
+     */
+    fun generateBonsaiImage(
+        prompt: String,
+        bonsaiModel: com.shounak.localmeshai.ai.image.bonsai.InstalledBonsaiModel,
+        size: Int = 256,
+        steps: Int = 4,
+        threads: Int = com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.DEFAULT_THREADS,
+        seed: Long? = null,
+        userDisplayPrompt: String = prompt
+    ): Boolean {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) {
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed("Enter a prompt first.")
+            return false
+        }
+        if (_isDeletingHistory.value || _isGenerating.value || generationJob?.isActive == true || imageGenJob?.isActive == true) {
+            return false
+        }
+
+        val app = getApplication<Application>()
+        val eligibility = com.shounak.localmeshai.models.state.T2iRamGate.evaluate(
+            totalRamGiB = DeviceUtils.getTotalRamGB(app),
+            availableRamMb = DeviceUtils.getAvailableRamMb(app)
+        )
+        if (!eligibility.isSupported) {
+            val warning = eligibility.warningMessage ?: "Bonsai Image 4B requires at least 8 GB device RAM."
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed(warning)
+            _error.value = warning
+            return false
+        }
+
+        val missing = if (size >= 512) {
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.missing512Files(bonsaiModel.modelsDir)
+        } else {
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.missing256Files(bonsaiModel.modelsDir)
+        }
+        if (missing.isNotEmpty()) {
+            val err = "Missing Bonsai ${size}×${size} files: ${missing.joinToString()}"
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed(err)
+            _error.value = err
+            return false
+        }
+
+        val cachedTok = com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator.getInstance(app).tryGetCachedTokenizer()
+        if (cachedTok != null) {
+            val problem = com.shounak.localmeshai.ai.image.bonsai.PromptRules.refusal(cleanPrompt, cachedTok)
+            if (problem != null) {
+                _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed(problem)
+                _error.value = problem
+                return false
+            }
+        }
+
+        autoUnloadJob?.cancel()
+        ensureCurrentSession(userDisplayPrompt.trim().ifBlank { cleanPrompt }, null)
+
+        val userMsgId = UUID.randomUUID().toString()
+        val requestId = UUID.randomUUID().toString()
+        messages.add(
+            ChatMessage(
+                text = userDisplayPrompt.trim().ifBlank { cleanPrompt },
+                isUser = true,
+                id = userMsgId
+            )
+        )
+
+        val effectiveSeed = seed ?: com.shounak.localmeshai.ai.image.OnnxImageGenerator.nextRandomSeed()
+        val assistantIndex = messages.size
+        val assistantMsgId = UUID.randomUUID().toString()
+        messages.add(
+            ChatMessage(
+                text = "Unloading active engines for Bonsai…",
+                isUser = false,
+                id = assistantMsgId,
+                userMessageId = userMsgId,
+                progress = RequestProgress.LoadingModel,
+                requestId = requestId,
+                attemptId = 1,
+                imageModelName = "${bonsaiModel.name} (${size}×${size})"
+            )
+        )
+        saveCurrentSession()
+
+        val targetSessionId = _currentSessionId.value
+        activeImageRequestId = requestId
+        activeImageSessionId = targetSessionId
+        activeImageAssistantIdx = assistantIndex
+        _isGenerating.value = true
+        _isInitializing.value = true
+        _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(size, size)
+
+        imageGenJob = viewModelScope.launch {
+            var tickerJob: Job? = null
+            var tempGenFile: java.io.File? = null
+            try {
+                releaseJob?.join()
+                ioMutex.withLock {
+                    inferenceManager.close()
+                    com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(app).unload()
+                    AppCacheCleaner.clearAppCache(app)
+                }
+                ModelRuntimeCoordinator.releaseAll()
+                ModelRuntimeCoordinator.clear(ModelRuntimeOwner.Chat)
+                if (requestId in cancelledImageRequestIds) throw CancellationException("Cancelled")
+
+                val generator = com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator.getInstance(app)
+                val tokenizer = generator.getOrLoadTokenizer()
+                val tokenCount = com.shounak.localmeshai.ai.image.bonsai.PromptRules.count(cleanPrompt, tokenizer).tokens
+                val validationProblem = com.shounak.localmeshai.ai.image.bonsai.PromptRules.refusal(cleanPrompt, tokenizer)
+                if (validationProblem != null) {
+                    throw IllegalArgumentException(validationProblem)
+                }
+
+                val genStartedAt = System.currentTimeMillis()
+                _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Generating(
+                    prompt = cleanPrompt,
+                    seed = effectiveSeed,
+                    width = size,
+                    height = size,
+                    elapsedMs = 0L,
+                    modelName = "${bonsaiModel.name} (${size}×${size})",
+                    stageLabel = "Loading Text Encoder…",
+                    totalSteps = steps,
+                    progressFraction = 0.05f
+                )
+                tickerJob = viewModelScope.launch {
+                    while (true) {
+                        kotlinx.coroutines.delay(250L)
+                        val cur = _imageGenerationState.value
+                        if (cur is com.shounak.localmeshai.models.state.ImageGenerationState.Generating && requestId !in cancelledImageRequestIds) {
+                            _imageGenerationState.value = cur.copy(
+                                elapsedMs = System.currentTimeMillis() - genStartedAt
+                            )
+                        } else break
+                    }
+                }
+
+                val outputDir = app.cacheDir.resolve("bonsai_out").apply { mkdirs() }
+                val genResult = generator.generate(
+                    model = bonsaiModel,
+                    prompt = cleanPrompt,
+                    seed = effectiveSeed,
+                    size = size,
+                    steps = steps,
+                    threads = threads,
+                    outputDir = outputDir,
+                    onStageProgress = { stage ->
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (requestId in cancelledImageRequestIds) return@launch
+                            val cur = _imageGenerationState.value
+                            val prevElapsed = System.currentTimeMillis() - genStartedAt
+                            val (label, detail, stepIdx, frac) = when (stage) {
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.TextEncoder ->
+                                    Quad("Encoding prompt ($tokenCount tokens)…", "textenc_int4", 0, 0.12f)
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.TextEncoderDone ->
+                                    Quad("Loading DiT diffusion graph…", String.format(java.util.Locale.US, "TE %.1fs", (stage.loadMs + stage.runMs) / 1000.0), 0, 0.25f)
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.DitLoaded ->
+                                    Quad("Denoising Step 1/$steps…", String.format(java.util.Locale.US, "DiT load %.1fs", stage.loadMs / 1000.0), 1, 0.30f)
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.Step ->
+                                    Quad("Denoising Step ${stage.k}/${stage.steps}…", null, stage.k, 0.30f + 0.50f * (stage.k - 1).toFloat() / stage.steps.coerceAtLeast(1))
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.StepDone ->
+                                    Quad("Denoising Step ${stage.k}/${stage.steps} done", String.format(java.util.Locale.US, "%.1fs", stage.ms / 1000.0), stage.k, 0.30f + 0.50f * stage.k.toFloat() / stage.steps.coerceAtLeast(1))
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.Decode ->
+                                    Quad("Decoding image with VAE…", "vae_dec", steps, 0.88f)
+                                is com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.Progress.DecodeDone ->
+                                    Quad("Finalizing PNG…", String.format(java.util.Locale.US, "VAE %.1fs", (stage.loadMs + stage.runMs) / 1000.0), steps, 0.98f)
+                            }
+                            if (cur is com.shounak.localmeshai.models.state.ImageGenerationState.Generating) {
+                                _isInitializing.value = false
+                                _imageGenerationState.value = cur.copy(
+                                    elapsedMs = prevElapsed,
+                                    stageLabel = label,
+                                    detailLabel = detail,
+                                    stepIndex = stepIdx,
+                                    totalSteps = steps,
+                                    progressFraction = frac
+                                )
+                            }
+                            if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                                messages[assistantIndex] = messages[assistantIndex].copy(
+                                    text = label,
+                                    progress = RequestProgress.Generating
+                                )
+                            }
+                        }
+                    }
+                )
+                tempGenFile = genResult.imageFile
+                tickerJob.cancel()
+                if (requestId in cancelledImageRequestIds) throw CancellationException("Cancelled")
+
+                val savedPath = withContext(Dispatchers.IO) {
+                    val sessId = targetSessionId
+                    if (!_temporaryChat.value && !sessId.isNullOrBlank()) {
+                        genResult.imageFile.inputStream().use { stream ->
+                            attachmentStoreForChat.storeAttachmentFromStream(
+                                context = app,
+                                chatKind = com.shounak.localmeshai.data.ChatKind.Text,
+                                sessionId = sessId,
+                                attachmentId = UUID.randomUUID().toString(),
+                                sourceUri = null,
+                                fallbackStream = stream,
+                                targetFileName = genResult.imageFile.name
+                            ).absolutePath
+                        }.also { runCatching { genResult.imageFile.delete() } }
+                    } else {
+                        genResult.imageFile.absolutePath
+                    }
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                        messages[assistantIndex] = messages[assistantIndex].copy(
+                            text = cleanPrompt,
+                            progress = null,
+                            terminalStatus = RequestTerminalStatus.Completed,
+                            imagePath = savedPath,
+                            imageSeed = genResult.seed,
+                            imageGenerationTimeMs = genResult.elapsedMs,
+                            imageModelName = genResult.modelName,
+                            imageStageTimings = genResult.stageTimingsSummary
+                        )
+                        saveCurrentSession()
+                    }
+                    _activeBackend.value = "LiteRT CPU"
+                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
+                        imagePath = savedPath,
+                        seed = genResult.seed,
+                        elapsedMs = genResult.elapsedMs,
+                        modelName = genResult.modelName,
+                        stageTimingsSummary = genResult.stageTimingsSummary
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                tickerJob?.cancel()
+                tempGenFile?.let { runCatching { it.delete() } }
+                withContext(Dispatchers.Main.immediate) {
+                    if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                        messages[assistantIndex] = messages[assistantIndex].copy(
+                            text = "",
+                            progress = null,
+                            terminalStatus = RequestTerminalStatus.Stopped
+                        )
+                        saveCurrentSession()
+                    }
+                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Cancelled
+                }
+            } catch (t: Throwable) {
+                tickerJob?.cancel()
+                tempGenFile?.let { runCatching { it.delete() } }
+                if (requestId in cancelledImageRequestIds) return@launch
+                val msg = t.message ?: "Bonsai offline image generation failed."
+                withContext(Dispatchers.Main.immediate) {
+                    if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                        messages[assistantIndex] = messages[assistantIndex].copy(
+                            text = "",
+                            progress = null,
+                            terminalStatus = RequestTerminalStatus.Failed,
+                            errorMessage = msg
+                        )
+                        saveCurrentSession()
+                    }
+                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed(msg)
+                }
+            } finally {
+                tickerJob?.cancel()
+                if (activeImageRequestId == requestId) {
+                    activeImageRequestId = null
+                    imageGenJob = null
+                }
+                _isInitializing.value = false
+                _isGenerating.value = false
+                _isStopping.value = false
+            }
+        }
+        return true
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun generateImage(
         prompt: String,
@@ -1438,16 +1776,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _isGenerating.value = true
         _isInitializing.value = needsChatUnload || !generator.isSessionLoaded.value
         _imageGenerationState.value = if (needsChatUnload) {
-            com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel
+            com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(targetW, targetH)
         } else {
-            com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine(t2iModel.name)
+            com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine(t2iModel.name, targetW, targetH)
         }
 
         imageGenJob = viewModelScope.launch {
             var tickerJob: Job? = null
             try {
                 if (needsChatUnload) {
-                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel
+                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(targetW, targetH)
                     releaseJob?.join()
                     ioMutex.withLock {
                         inferenceManager.close()
@@ -1457,7 +1795,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (requestId in cancelledImageRequestIds) throw CancellationException("Cancelled")
 
-                _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine(t2iModel.name)
+                _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine(t2iModel.name, targetW, targetH)
                 if (!generator.isSessionLoaded.value) {
                     _isInitializing.value = true
                 }
@@ -1845,6 +2183,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val chatDocumentIds = if (libraryDocumentId != null) documentPlan.ragScope
                     else com.shounak.localmeshai.rag.ChatDocumentScope.ids(messages.map { it.isUser to it.ragDocumentId })
                 val targetDocId = (libraryDocumentId ?: currentSessionDocumentId)?.takeIf { it in chatDocumentIds }
+                var retrievedRagMatches: List<com.shounak.localmeshai.rag.store.RagSearchResult> = emptyList()
+                var retrievedWsCitations: List<com.shounak.localmeshai.models.state.WorkspaceCitation> = emptyList()
                 val shouldQueryRag = _isRagActive.value && attachedContext.isBlank() && chatDocumentIds.isNotEmpty()
                 if (shouldQueryRag) {
                     val ragSettings = appSettings.settings.value
@@ -1858,8 +2198,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     effectivePromptText = ragManager.buildAugmentedPrompt(userText, retrieval)
                     if (retrieval.hasContext) {
-                        effectivePromptText = ragManager.buildAugmentedPrompt(userText, retrieval)
-                        ragPassages = retrieval.matches.map { com.shounak.localmeshai.features.RagPassage(it.chunk.documentId, it.chunk.documentName, it.chunk.chunkIndex, it.chunk.text) }
+                        retrievedRagMatches = retrieval.matches
+                        ragPassages = retrieval.matches.map {
+                            com.shounak.localmeshai.features.RagPassage(
+                                documentId = it.chunk.documentId,
+                                documentName = it.chunk.documentName,
+                                chunkIndex = it.chunk.chunkIndex,
+                                text = it.chunk.text,
+                                sectionHeading = it.chunk.sectionHeading,
+                                blockType = it.chunk.blockType,
+                                pageIdx = it.chunk.pageIdx,
+                                mediaPath = it.chunk.mediaPath
+                            )
+                        }
                         ragSources = retrieval.sourceNames
                         ragChunkCount = retrieval.matches.size
                         ragTopMatchPct = (retrieval.topMatchScore * 100f).toInt()
@@ -1869,6 +2220,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             currentSessionDocumentId = matchedDocId
                         }
                     }
+                }
+                val attachedWsIds = _attachedWorkspaceIds.value
+                if (attachedContext.isBlank() && attachedWsIds.isNotEmpty()) {
+                    val ragSettings = appSettings.settings.value
+                    val wsResult = workspaceManager.queryWorkspaces(
+                        workspaceIds = attachedWsIds,
+                        query = userText,
+                        topK = ragSettings.ragTopK.coerceAtLeast(3),
+                        minScore = ragSettings.ragMinSimilarity
+                    )
+                    if (wsResult.warnings.isNotEmpty()) {
+                        _workspaceWarning.value = wsResult.warnings.joinToString("\n")
+                    }
+                    if (wsResult.citations.isNotEmpty()) {
+                        retrievedWsCitations = wsResult.citations
+                        effectivePromptText = if (wsResult.contextBlock.isNotBlank()) {
+                            "${wsResult.contextBlock}\n\nUser Question: $effectivePromptText"
+                        } else effectivePromptText
+                        ragPassages = (ragPassages + wsResult.passages).distinctBy { "${it.documentId}:${it.chunkIndex}" }
+                        ragSources = (ragSources + wsResult.citations.map { "${it.workspaceName}: ${it.documentName}" }).distinct()
+                        ragChunkCount += wsResult.citations.size
+                        ragTopMatchPct = maxOf(ragTopMatchPct, wsResult.citations.maxOf { it.scorePercent })
+                    }
+                }
+                if (retrievedRagMatches.isNotEmpty() || retrievedWsCitations.isNotEmpty()) {
+                    // Text-only chat runtime never decodes images; VlmRagQueryRouter keeps caption + surrounding text cleanly.
+                    val textOnlyRouted = com.shounak.localmeshai.rag.VlmRagQueryRouter.route(
+                        prompt = effectivePromptText,
+                        ragMatches = retrievedRagMatches,
+                        workspaceCitations = retrievedWsCitations,
+                        modelSupportsVision = inferenceManager.runtimeCapabilities?.capabilities?.supportsVision == true,
+                        enableVlmEnhancedRag = appSettings.settings.value.enableVlmEnhancedRag
+                    )
+                    effectivePromptText = textOnlyRouted.effectivePrompt
                 }
 
                 val memoryContext = (if (!_temporaryChat.value && _isPersistentMemoryActive.value) {
@@ -2158,15 +2543,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val mId = currentModelId.ifBlank { "unknown_model" }
                     val mName = currentModelName.ifBlank { "Unknown Model" }
                     val backendPref = appSettings.settings.value.llamaBackendPreference
-                    runCatching {
-                        CrashReportManager.recordModelCrash(
-                            context = getApplication(),
-                            modelId = mId,
-                            modelName = mName,
-                            errorMessage = t.message ?: "Model inference failure",
-                            throwable = t,
-                            runtimeInfo = "Chat Session: $targetSessionId | Backend: $backendPref"
-                        )
+                    val isRecoverable = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(t, t.message)
+                    if (!isRecoverable) {
+                        runCatching {
+                            CrashReportManager.recordModelCrash(
+                                context = getApplication(),
+                                modelId = mId,
+                                modelName = mName,
+                                errorMessage = t.message ?: "Model inference failure",
+                                throwable = t,
+                                runtimeInfo = "Chat Session: $targetSessionId | Backend: $backendPref"
+                            )
+                        }
                     }
                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
                         launch(Dispatchers.Main.immediate) {
@@ -2324,11 +2712,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _pendingSessionId.value = null
         pendingRagDocumentId = null
         currentSessionDocumentId = null
+        _attachedWorkspaceIds.value = emptyList()
+        _workspaceWarning.value = null
         resetRuntimeConversationBeforeNextSend = true
         lastRuntimeThinkingMode = null
         _lastInferenceTime.value = 0L
         _tokensPerSecond.value = 0f
         _error.value = null
+        if (appSettings.settings.value.llamaBackendPreference != "AUTO") {
+            appSettings.updateSettings { it.copy(llamaBackendPreference = "AUTO") }
+        }
     }
 
     fun selectChatSession(sessionId: String) {
@@ -2344,6 +2737,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             stopGenerating()
         }
         saveCurrentSession()
+        val restoredBackendPref = session.backendPreference
+            ?.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+            ?: "AUTO"
+        if (appSettings.settings.value.llamaBackendPreference != restoredBackendPref) {
+            appSettings.updateSettings { it.copy(llamaBackendPreference = restoredBackendPref) }
+        }
         // A library pick belongs to the chat it was made in.
         pendingRagDocumentId = null
         messages.clear()
@@ -2363,6 +2762,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             ?: session.messages.firstNotNullOfOrNull { it.documentName }?.let { docName ->
                 ragManager.indexedDocuments.firstOrNull { it.documentName.equals(docName, ignoreCase = true) }?.documentId
             }
+        _attachedWorkspaceIds.value = session.attachedWorkspaceIds
+        _workspaceWarning.value = null
         resetRuntimeConversationBeforeNextSend = true
         lastRuntimeThinkingMode = null
         _lastInferenceTime.value = 0L
@@ -2392,6 +2793,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _pendingSessionId.value = null
             return
         }
+        val restoredBackendPref = pendingSession.backendPreference
+            ?.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+            ?: "AUTO"
+        if (appSettings.settings.value.llamaBackendPreference != restoredBackendPref) {
+            appSettings.updateSettings { it.copy(llamaBackendPreference = restoredBackendPref) }
+        }
         messages.clear()
         messages.addAll(pendingSession.messages.map { msg ->
             val resolvedDocPath = if (!msg.documentPath.isNullOrBlank() && File(msg.documentPath).exists()) {
@@ -2409,12 +2816,77 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             ?: pendingSession.messages.firstNotNullOfOrNull { it.documentName }?.let { docName ->
                 ragManager.indexedDocuments.firstOrNull { it.documentName.equals(docName, ignoreCase = true) }?.documentId
             }
+        _attachedWorkspaceIds.value = pendingSession.attachedWorkspaceIds
+        _workspaceWarning.value = null
         _currentSessionId.value = pending
         _pendingSessionId.value = null
     }
 
     fun deleteChatSession(sessionId: String) {
         deleteSessions(listOf(sessionId))
+    }
+
+    /**
+     * Imports a decoded shared chat as a saved local session (tagging [ChatSession.sourceSessionId]
+     * with `payload.sid` to avoid duplicate imports if the same link is tapped again) and opens it.
+     */
+    fun importSharedChat(payload: com.shounak.localmeshai.data.SharedChatPayload): String {
+        chatSessions.firstOrNull { it.id == payload.sid || it.sourceSessionId == payload.sid }?.let { existing ->
+            selectChatSession(existing.id)
+            return existing.id
+        }
+        val newSessionId = UUID.randomUUID().toString()
+        val importedMessages = mutableListOf<ChatMessage>()
+        var lastUserId: String? = null
+        for (item in payload.messages) {
+            val msgId = UUID.randomUUID().toString()
+            if (item.isUser) {
+                lastUserId = msgId
+                importedMessages.add(
+                    ChatMessage(
+                        text = item.text,
+                        isUser = true,
+                        id = msgId
+                    )
+                )
+            } else {
+                importedMessages.add(
+                    ChatMessage(
+                        text = item.text,
+                        isUser = false,
+                        id = msgId,
+                        userMessageId = lastUserId,
+                        terminalStatus = RequestTerminalStatus.Completed,
+                        responseFormatVersion = 1
+                    )
+                )
+            }
+        }
+        val now = System.currentTimeMillis()
+        val importedSession = ChatSession(
+            id = newSessionId,
+            title = payload.title.ifBlank { "Shared Solus Chat" },
+            messages = importedMessages,
+            updatedAt = now,
+            sourceSessionId = payload.sid
+        )
+        chatSessions.add(0, importedSession)
+        persistSessions()
+        if (_temporaryChat.value) {
+            setTemporaryChat(false)
+        }
+        messages.clear()
+        messages.addAll(importedMessages)
+        _currentSessionId.value = newSessionId
+        _pendingSessionId.value = null
+        pendingRagDocumentId = null
+        currentSessionDocumentId = null
+        _attachedWorkspaceIds.value = emptyList()
+        _workspaceWarning.value = null
+        resetRuntimeConversationBeforeNextSend = true
+        lastRuntimeThinkingMode = null
+        _error.value = null
+        return newSessionId
     }
 
     fun clearHistory() {
@@ -2494,9 +2966,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ?: previous.messages.firstNotNullOfOrNull { it.documentName }?.let { docName ->
                         ragManager.indexedDocuments.firstOrNull { it.documentName.equals(docName, ignoreCase = true) }?.documentId
                     }
+                val resolvedEnginePref = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
+                    activeBackendLabel = _activeBackend.value,
+                    configuredPreference = appSettings.settings.value.llamaBackendPreference,
+                    previousPreference = previous.backendPreference
+                )
                 val updated = previous.copy(
                     updatedAt = now,
-                    documentId = sessionDocId
+                    documentId = sessionDocId,
+                    backendPreference = resolvedEnginePref,
+                    attachedWorkspaceIds = _attachedWorkspaceIds.value
                 )
                 if (currentSessionDocumentId == null && sessionDocId != null) {
                     currentSessionDocumentId = sessionDocId
@@ -2516,7 +2995,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             title = title,
             messages = emptyList(),
             updatedAt = now,
-            documentId = currentSessionDocumentId
+            documentId = currentSessionDocumentId,
+            backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
+                activeBackendLabel = _activeBackend.value,
+                configuredPreference = appSettings.settings.value.llamaBackendPreference
+            ),
+            attachedWorkspaceIds = _attachedWorkspaceIds.value
         )
         _currentSessionId.value = session.id
         chatSessions.add(0, session)
@@ -2538,14 +3022,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         val previous = chatSessions[index]
         val messagesChanged = previous.messages != currentMessages
-        if (!messagesChanged && previous.updatedAt > 0L) {
+        val resolvedEnginePref = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
+            activeBackendLabel = _activeBackend.value,
+            configuredPreference = appSettings.settings.value.llamaBackendPreference,
+            previousPreference = previous.backendPreference
+        )
+        val backendPrefChanged = resolvedEnginePref != previous.backendPreference
+        val currentWorkspaces = _attachedWorkspaceIds.value
+        val workspacesChanged = currentWorkspaces != previous.attachedWorkspaceIds
+        if (!messagesChanged && !backendPrefChanged && !workspacesChanged && previous.updatedAt > 0L) {
             return
         }
 
         val firstUserMsg = currentMessages.firstOrNull { it.isUser }
-        val titleText = firstUserMsg?.text?.takeIf { it.isNotBlank() }?.toChatTitle()
-            ?: firstUserMsg?.documentName?.let { "Document: $it" }
-            ?: previous.title
+        val titleText = if (!previous.sourceSessionId.isNullOrBlank() && previous.title.isNotBlank()) {
+            previous.title
+        } else {
+            firstUserMsg?.text?.takeIf { it.isNotBlank() }?.toChatTitle()
+                ?: firstUserMsg?.documentName?.let { "Document: $it" }
+                ?: previous.title
+        }
         val now = System.currentTimeMillis()
         val sessionDocId = previous.documentId
             ?: currentSessionDocumentId
@@ -2556,7 +3052,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             title = titleText,
             messages = currentMessages,
             updatedAt = if (messagesChanged || previous.updatedAt <= 0L) now else previous.updatedAt,
-            documentId = sessionDocId
+            documentId = sessionDocId,
+            backendPreference = resolvedEnginePref,
+            attachedWorkspaceIds = currentWorkspaces
         )
         if (currentSessionDocumentId == null && sessionDocId != null) {
             currentSessionDocumentId = sessionDocId
@@ -2651,14 +3149,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.takeLast(12)
 
+        val mergedTurns = mutableListOf<Pair<String, String>>()
+        fun appendTurn(role: String, text: String) {
+            if (text.isBlank()) return
+            if (mergedTurns.isNotEmpty() && mergedTurns.last().first == role && role != "system") {
+                val prev = mergedTurns.removeAt(mergedTurns.lastIndex)
+                mergedTurns.add(role to "${prev.second}\n\n$text")
+            } else {
+                mergedTurns.add(role to text)
+            }
+        }
         validTurns.forEach { message ->
             val cleanText = message.text.toPromptText(message.isUser, thinkingMode)
             if (cleanText.isNotBlank()) {
                 val role = if (message.isUser) "user" else "assistant"
-                turns.add(role to cleanText)
+                appendTurn(role, cleanText)
             }
         }
-        turns.add("user" to latestUserText.trim())
+        appendTurn("user", latestUserText.trim().ifBlank { latestUserText })
+        turns.addAll(mergedTurns)
         return turns
     }
 
@@ -2784,10 +3293,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         releaseJob = ModelRuntimeCoordinator.shutdownScope.launch {
             priorReleaseJob?.join()
             if (jobToCancel != null && jobToCancel.isActive) {
-                runCatching {
-                    kotlinx.coroutines.withTimeout(5_000L) {
-                        jobToCancel.join()
-                    }
+                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    jobToCancel.join()
                 }
             }
             currentModelEpoch++

@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,13 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.shounak.localmeshai.rag.RagManager
 import com.shounak.localmeshai.rag.store.RagDocumentSummary
+import com.shounak.localmeshai.ui.components.GlassContentDialog
 import com.shounak.localmeshai.utils.AppSettings
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.LiquidGlassButton
@@ -48,7 +44,9 @@ import java.util.Locale
 fun RagKnowledgeBaseDialog(
     ragManager: RagManager,
     onDismissRequest: () -> Unit,
-    onDocumentSelected: ((String) -> Unit)? = null
+    onDocumentSelected: ((String) -> Unit)? = null,
+    attachedWorkspaceIds: List<String> = emptyList(),
+    onToggleWorkspaceAttachment: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -66,6 +64,7 @@ fun RagKnowledgeBaseDialog(
     var showClearConfirmation by remember { mutableStateOf(false) }
     var docToDelete by remember { mutableStateOf<RagDocumentSummary?>(null) }
     var showSettingsSection by remember { mutableStateOf(false) }
+    var selectedKbTab by remember { mutableIntStateOf(if (onToggleWorkspaceAttachment != null) 0 else 1) }
     val indexNeedsRecovery by ragManager.indexNeedsRecovery.collectAsState()
 
     fun refresh() {
@@ -102,7 +101,7 @@ fun RagKnowledgeBaseDialog(
         }
     }
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -157,13 +156,49 @@ fun RagKnowledgeBaseDialog(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close RAG menu",
                             tint = colors.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
+
+                // Switch between Cross-Chat Workspaces & Single Library Docs
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { selectedKbTab = 0 },
+                        modifier = Modifier.weight(1f),
+                        colors = if (selectedKbTab == 0) ButtonDefaults.outlinedButtonColors(
+                            containerColor = colors.primaryContainer.copy(alpha = 0.45f),
+                            contentColor = colors.primary
+                        ) else ButtonDefaults.outlinedButtonColors()
+                    ) {
+                        Text("Workspaces", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { selectedKbTab = 1 },
+                        modifier = Modifier.weight(1f),
+                        colors = if (selectedKbTab == 1) ButtonDefaults.outlinedButtonColors(
+                            containerColor = colors.primaryContainer.copy(alpha = 0.45f),
+                            contentColor = colors.primary
+                        ) else ButtonDefaults.outlinedButtonColors()
+                    ) {
+                        Text("Library Docs", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (selectedKbTab == 0) {
+                    com.shounak.localmeshai.features.WorkspaceKnowledgeTab(
+                        attachedWorkspaceIds = attachedWorkspaceIds,
+                        onToggleWorkspaceAttachment = onToggleWorkspaceAttachment,
+                        hazeState = hazeState,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
 
                 // Stats Chips and Tune Toggle
                 Row(
@@ -210,7 +245,7 @@ fun RagKnowledgeBaseDialog(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Tune,
+                            imageVector = AppIcons.Tune,
                             contentDescription = "RAG Tuning Settings",
                             tint = if (showSettingsSection) colors.primary else colors.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -329,7 +364,7 @@ fun RagKnowledgeBaseDialog(
                         tintColor = if (!isIngesting) colors.primary.copy(alpha = 0.25f) else colors.surfaceContainerHighest.copy(alpha = 0.20f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                        Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Index File", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
                     }
@@ -349,7 +384,7 @@ fun RagKnowledgeBaseDialog(
                         tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                        Icon(AppIcons.Description, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Add Text / Note", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     }
@@ -370,7 +405,7 @@ fun RagKnowledgeBaseDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
+                                imageVector = AppIcons.File,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                                 tint = colors.onSurfaceVariant.copy(alpha = 0.40f)
@@ -423,7 +458,7 @@ fun RagKnowledgeBaseDialog(
                         tintColor = colors.error.copy(alpha = 0.22f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                        Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             "Clear All Documents",
@@ -433,6 +468,7 @@ fun RagKnowledgeBaseDialog(
                         )
                     }
                 }
+                }
             }
         }
     }
@@ -441,8 +477,9 @@ fun RagKnowledgeBaseDialog(
     if (showAddTextDialog) {
         var textTitle by remember { mutableStateOf("") }
         var textContent by remember { mutableStateOf("") }
-        AlertDialog(
+        GlassContentDialog(
             onDismissRequest = { showAddTextDialog = false },
+            hazeState = hazeState,
             title = { Text("Add Document / Note to RAG") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -529,8 +566,9 @@ fun RagKnowledgeBaseDialog(
 
     // Delete Single Document Confirmation
     docToDelete?.let { doc ->
-        AlertDialog(
+        GlassContentDialog(
             onDismissRequest = { docToDelete = null },
+            hazeState = hazeState,
             title = { Text("Delete Document?") },
             text = { Text("Remove \"${doc.documentName}\" and its ${doc.chunkCount} indexed vector chunks from the knowledge base?") },
             confirmButton = {
@@ -591,8 +629,9 @@ fun RagKnowledgeBaseDialog(
 
     // Clear All Confirmation
     if (showClearConfirmation) {
-        AlertDialog(
+        GlassContentDialog(
             onDismissRequest = { showClearConfirmation = false },
+            hazeState = hazeState,
             title = { Text("Clear RAG Knowledge Base?") },
             text = { Text("This will permanently remove all ${documents.size} documents and $totalChunks vector chunks from the on-device knowledge base.") },
             confirmButton = {
@@ -691,7 +730,7 @@ private fun RagDocumentRow(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
+                            imageVector = AppIcons.File,
                             contentDescription = null,
                             tint = colors.primary,
                             modifier = Modifier.size(20.dp)
@@ -725,7 +764,7 @@ private fun RagDocumentRow(
                 modifier = Modifier.size(34.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Delete,
+                    imageVector = AppIcons.Delete,
                     contentDescription = "Delete document",
                     tint = colors.error.copy(alpha = 0.75f),
                     modifier = Modifier.size(18.dp)

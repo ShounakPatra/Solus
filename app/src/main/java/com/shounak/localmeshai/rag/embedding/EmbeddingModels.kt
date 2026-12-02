@@ -99,16 +99,17 @@ object EmbeddingModels {
     internal fun isInstalled(dir: File, spec: Spec): Boolean =
         spec.files.all { File(dir, it.localName).let { f -> f.isFile && f.length() == it.sizeBytes } }
 
-    fun createEngine(context: Context, spec: Spec): SemanticEmbeddingEngine = createEngine(directory(context, spec), spec)
+    fun createEngine(context: Context, spec: Spec): SemanticEmbeddingEngine = createEngine(directory(context, spec), spec, context.applicationContext)
 
-    internal fun createEngine(dir: File, spec: Spec): SemanticEmbeddingEngine = OnnxBertEmbeddingEngine(
+    internal fun createEngine(dir: File, spec: Spec, appContext: Context? = null): SemanticEmbeddingEngine = OnnxBertEmbeddingEngine(
         modelFile = File(dir, spec.model.localName),
         vocabFile = File(dir, spec.vocab.localName),
         algorithmId = spec.id,
         dimension = spec.dimension,
         queryPrefix = spec.queryPrefix,
         calibrationFloor = spec.calibrationFloor,
-        calibrationSpan = spec.calibrationSpan
+        calibrationSpan = spec.calibrationSpan,
+        appContext = appContext
     )
 
     fun delete(context: Context, spec: Spec) {

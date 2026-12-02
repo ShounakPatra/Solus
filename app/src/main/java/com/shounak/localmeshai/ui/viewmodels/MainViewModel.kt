@@ -294,6 +294,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         model: ModelInfo,
         targetFile: File? = null
     ): InspectedBundleOutcome = withContext(Dispatchers.IO) {
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ||
+            (targetFile != null && com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiPath(targetFile.absolutePath, model.bundle))
+        ) {
+            val dir = (targetFile ?: model.localPath?.let(::File))
+                ?.let { if (it.isDirectory) it else it.parentFile }
+                ?: modelDownloader.artifactStorage.getModelDir(model.id, create = false)
+            val missing = com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.missing256Files(dir)
+            val bundle = com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.buildVerifiedBundle(model, dir)
+            val restriction = if (missing.isNotEmpty()) {
+                com.shounak.localmeshai.models.LoadRestriction(
+                    "Missing required Bonsai 256×256 graphs: ${missing.joinToString()}",
+                    com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility
+                )
+            } else null
+            return@withContext InspectedBundleOutcome(
+                bundle = bundle,
+                capabilities = bundle.capabilities,
+                contextLength = com.shounak.localmeshai.ai.image.bonsai.QwenTokenizer.SEQ_LEN,
+                loadRestriction = restriction,
+                isMultimodal = false,
+                isValid = missing.isEmpty(),
+                error = if (missing.isNotEmpty()) "Missing Bonsai files: ${missing.joinToString()}" else null
+            )
+        }
         val existingBundle = model.bundle
         val bundleToInspect = if (existingBundle != null) {
             existingBundle
@@ -881,6 +905,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val cancellingModelIds = mutableStateListOf<String>()
     private val _unloadingModelIds = MutableStateFlow<Set<String>>(emptySet())
     val unloadingModelIds = _unloadingModelIds.asStateFlow()
+    private val _isLocalCatalogReady = MutableStateFlow(false)
+    val isLocalCatalogReady = _isLocalCatalogReady.asStateFlow()
 
     private val inFlightValidations = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val validatedArtifactGenerations = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -935,6 +961,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         DownloadStateStore.initialize(application)
+        com.shounak.localmeshai.ai.SharedRequestCoordinator.initApplicationContext(application)
+        viewModelScope.launch {
+            androidx.compose.runtime.snapshotFlow { availableModels.toList() }.collect { models ->
+                com.shounak.localmeshai.ai.SharedRequestCoordinator.updateAvailableModels(models)
+                com.shounak.localmeshai.ui.screens.SettingsSearchIndex.syncAvailableModels(models)
+            }
+        }
+        applySavedModelNamesToList()
         ModelRuntimeCoordinator.setReleasedCallback(ModelRuntimeOwner.Chat) {
             clearSelectedTextModel()
         }
@@ -968,10 +1002,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val restoredCustom = restoreCustomModels()
                 hydrateCatalogModels(restoredCustom)
+                _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
                 checkLocalModels()
                 reconcilePersistedDownloads()
             } finally {
+                _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
             }
             checkPendingCrashReport()
@@ -1123,6 +1159,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _initialSettingsSubMenu.value = null
     }
 
+    private val _pendingSharedChat = MutableStateFlow<com.shounak.localmeshai.data.SharedChatPayload?>(null)
+    val pendingSharedChat = _pendingSharedChat.asStateFlow()
+
+    private val _shareLinkError = MutableStateFlow<String?>(null)
+    val shareLinkError = _shareLinkError.asStateFlow()
+
+    fun openIncomingSharedChat(payload: com.shounak.localmeshai.data.SharedChatPayload) {
+        _shareLinkError.value = null
+        _pendingSharedChat.value = payload
+    }
+
+    fun consumePendingSharedChat() {
+        _pendingSharedChat.value = null
+    }
+
+    fun reportShareLinkError(message: String) {
+        _shareLinkError.value = message
+    }
+
+    fun dismissShareLinkError() {
+        _shareLinkError.value = null
+    }
+
     fun setUpdateAvailable(updateInfo: com.shounak.localmeshai.utils.AppUpdateManager.UpdateInfo) {
         _updateState.value = com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable(updateInfo)
     }
@@ -1165,9 +1224,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             for (model in custom + restored) {
                 if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isModelDeletionPendingOrCompleted(model.id) ||
                     com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(model.id)) continue
-                if (availableModels.none { it.id == model.id }) availableModels.add(model)
-                else updateModel(model.id) { model }
-                _modelValidationStates.update { it + (model.id to ModelValidationState.Pending) }
+                val namedModel = withSavedModelName(model)
+                if (availableModels.none { it.id == namedModel.id }) availableModels.add(namedModel)
+                else updateModel(namedModel.id) { namedModel }
+                _modelValidationStates.update { it + (namedModel.id to ModelValidationState.Pending) }
             }
         }
     }
@@ -2592,11 +2652,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun withSavedModelName(model: ModelInfo): ModelInfo {
+        val savedName = com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication())
+            .modelName(model.id, model.name)
+        return if (savedName == model.name) model else model.copy(name = savedName)
+    }
+
+    private fun applySavedModelNamesToList() {
+        val prefs = com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication())
+        for (index in availableModels.indices) {
+            val current = availableModels[index]
+            val savedName = prefs.modelName(current.id, current.name)
+            if (savedName != current.name) {
+                availableModels[index] = current.copy(name = savedName)
+            }
+        }
+    }
+
+    fun renameModel(modelId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val clamped = trimmed.take(120)
+        com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication())
+            .renameModel(modelId, clamped)
+        updateModel(modelId) { it.copy(name = clamped) }
+    }
+
+    fun resetModelName(modelId: String) {
+        com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication())
+            .clearModelName(modelId)
+        val defaultName = ModelCatalog.defaultModels.firstOrNull { it.id == modelId }?.name
+            ?: customModelStore.getAll().firstOrNull { it.id == modelId }?.let { ModelInfo.stripRecommendedTag(it.name) }
+            ?: return
+        updateModel(modelId) { it.copy(name = defaultName) }
+    }
+
     private fun updateModel(modelId: String, transform: (ModelInfo) -> ModelInfo) {
         val index = availableModels.indexOfFirst { it.id == modelId }
         if (index != -1) {
             val old = availableModels[index]
-            val newModel = transform(old)
+            val newModel = withSavedModelName(transform(old))
             if (old !== newModel && old != newModel) {
                 availableModels[index] = newModel
             }
@@ -2605,6 +2700,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun localModelValidationError(model: ModelInfo, target: File, inspectFormat: Boolean = true): String? {
         if (!target.exists()) return "Model file does not exist."
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)) {
+            val dir = if (target.isDirectory) target else target.parentFile ?: return "Invalid Bonsai model directory."
+            val missing = com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.missing256Files(dir)
+            return if (missing.isNotEmpty()) {
+                "Missing Bonsai 256×256 model files: ${missing.joinToString()}"
+            } else {
+                null
+            }
+        }
         val runnableFile: File = if (target.isDirectory) {
             val isText = model.type == ModelType.Text
             try {

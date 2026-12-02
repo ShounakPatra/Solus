@@ -332,7 +332,7 @@ object DuckDuckGoSearchEngine {
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val body = response.body?.string() ?: return null
+                val body = response.body.string()
                 val json = JSONObject(body)
                 val web = json.optJSONObject("web") ?: return null
                 val results = web.optJSONArray("results") ?: return null
@@ -369,7 +369,7 @@ object DuckDuckGoSearchEngine {
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val body = response.body?.string() ?: return null
+                val body = response.body.string()
                 val json = JSONObject(body)
                 val results = json.optJSONArray("results") ?: return null
                 val items = mutableListOf<SearchItem>()

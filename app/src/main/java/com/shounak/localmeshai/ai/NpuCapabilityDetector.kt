@@ -18,9 +18,7 @@ enum class NpuVendor(val displayName: String) {
 enum class NpuBackendSupport {
     SUPPORTED,
     UNSUPPORTED_SOC,
-    PROPRIETARY_SDK_DISABLED_IN_FOSS,
-    NATIVE_LIBRARY_MISSING,
-    CRASH_GUARD_BLACKLISTED
+    NATIVE_LIBRARY_MISSING
 }
 
 data class FormatNpuCapability(
@@ -35,23 +33,25 @@ data class NpuCapabilitySnapshot(
     val manufacturer: String,
     val chipsetName: String,
     val socModelRaw: String,
-    val isNpuFlavorBuild: Boolean,
     val qnnLibrariesDetected: Boolean,
     val neuroPilotLibrariesDetected: Boolean,
     val litertLm: FormatNpuCapability,
     val gguf: FormatNpuCapability,
     val onnx: FormatNpuCapability,
-    val summaryReason: String
+    val summaryReason: String,
+    val npuWarningMessage: String? = null
 ) {
     val anyNpuSupported: Boolean
         get() = litertLm.supported || gguf.supported || onnx.supported
 
+    val hasNpuWarning: Boolean
+        get() = !npuWarningMessage.isNullOrBlank()
+
+    val exactNpuName: String
+        get() = NpuCapabilityDetector.resolveExactNpuName(vendor, socModelRaw, chipsetName, manufacturer)
+
     val primaryBadgeLabel: String
-        get() = when (vendor) {
-            NpuVendor.QUALCOMM -> "Qualcomm NPU"
-            NpuVendor.MEDIATEK -> "MediaTek NPU"
-            NpuVendor.NONE -> "NPU"
-        }
+        get() = exactNpuName
 
     fun capabilityForFormat(format: ModelFormat?): FormatNpuCapability = when (format) {
         ModelFormat.LiteRtLm, ModelFormat.MediaPipeTask -> litertLm
@@ -96,21 +96,21 @@ object NpuCapabilityDetector {
         val hasQnnLibs = hasAnyVendorLibrary(nativeLibDir, QNN_SEARCH_LIBS)
         val hasNeuroPilotLibs = hasAnyVendorLibrary(nativeLibDir, NEUROPILOT_SEARCH_LIBS)
         val hasOrtQnnEp = probeOnnxQnnProvider()
-        val npuCrashBlacklisted = modelIdForCrashCheck?.takeIf { it.isNotBlank() }?.let {
-            InitCrashGuard.isNpuBlocked(context, it)
-        } == true
+        val guardId = modelIdForCrashCheck?.takeIf { it.isNotBlank() }
+        val npuNeedsWarning = guardId?.let { InitCrashGuard.shouldShowNpuWarning(context, it) } ?: true
+        val npuHadEarlierFailure = guardId?.let { InitCrashGuard.hadNpuFailure(context, it) } ?: false
 
         return evaluate(
             manufacturer = manufacturer,
             socModel = socModel,
             cpuInfoHardware = cpuInfoHw,
             roHardware = roHardware,
-            isNpuFlavor = BuildConfig.NPU_FLAVOR_ENABLED,
             hasQnnLibs = hasQnnLibs,
-            hasHexagonGgufBackend = BuildConfig.NPU_FLAVOR_ENABLED && BuildConfig.QNN_SDK_CONFIGURED,
+            hasHexagonGgufBackend = BuildConfig.QNN_SDK_CONFIGURED,
             hasNeuroPilotLibs = hasNeuroPilotLibs,
             hasOrtQnnEp = hasOrtQnnEp,
-            npuCrashBlacklisted = npuCrashBlacklisted
+            npuNeedsWarning = npuNeedsWarning,
+            npuHadEarlierFailure = npuHadEarlierFailure
         )
     }
 
@@ -122,12 +122,12 @@ object NpuCapabilityDetector {
         socModel: String,
         cpuInfoHardware: String = "",
         roHardware: String = "",
-        isNpuFlavor: Boolean,
         hasQnnLibs: Boolean,
         hasHexagonGgufBackend: Boolean,
         hasNeuroPilotLibs: Boolean,
         hasOrtQnnEp: Boolean,
-        npuCrashBlacklisted: Boolean = false
+        npuNeedsWarning: Boolean = false,
+        npuHadEarlierFailure: Boolean = false
     ): NpuCapabilitySnapshot {
         val combined = listOf(manufacturer, socModel, cpuInfoHardware, roHardware)
             .filter { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
@@ -146,6 +146,8 @@ object NpuCapabilityDetector {
         }
 
         val resolvedRawModel = socModel.ifBlank { qualcommMatch ?: mediatekMatch ?: roHardware }.trim()
+        val resolvedManufacturer = manufacturer.ifBlank { runCatching { Build.MANUFACTURER.orEmpty() }.getOrDefault("") }.trim()
+        val exactNpuName = resolveExactNpuName(vendor, resolvedRawModel, "", resolvedManufacturer)
         val chipsetName = when (vendor) {
             NpuVendor.QUALCOMM -> {
                 val label = resolvedRawModel.ifBlank { "Snapdragon" }
@@ -170,16 +172,16 @@ object NpuCapabilityDetector {
             mediatekMatch.startsWith("MT69") ||
             mediatekMatch.startsWith("MT8")
 
-        val litertCap = evaluateLiteRt(vendor, qcomNpuChip, mtkNpuChip, isNpuFlavor, hasQnnLibs, hasNeuroPilotLibs, npuCrashBlacklisted)
-        val ggufCap = evaluateGguf(vendor, qcomNpuChip, isNpuFlavor, hasHexagonGgufBackend, npuCrashBlacklisted)
-        val onnxCap = evaluateOnnx(vendor, qcomNpuChip, isNpuFlavor, hasQnnLibs, hasOrtQnnEp, npuCrashBlacklisted)
+        val litertCap = evaluateLiteRt(vendor, exactNpuName, qcomNpuChip, mtkNpuChip, hasQnnLibs, hasNeuroPilotLibs)
+        val ggufCap = evaluateGguf(vendor, exactNpuName, qcomNpuChip, hasHexagonGgufBackend)
+        val onnxCap = evaluateOnnx(vendor, exactNpuName, qcomNpuChip, hasQnnLibs, hasOrtQnnEp)
+
+        val anySupported = litertCap.supported || ggufCap.supported || onnxCap.supported
+        val npuWarning: String? = null
 
         val summary = when {
-            npuCrashBlacklisted -> "NPU disabled by crash guard after an earlier native driver failure; falling back to Vulkan GPU / ARM CPU."
             vendor == NpuVendor.NONE -> "SoC ($chipsetName) uses Vulkan GPU & tuned ARM CPU (no QNN/NeuroPilot NPU)."
-            !isNpuFlavor -> "FOSS build excludes proprietary vendor NPU drivers; using open-source Vulkan GPU & ARM CPU."
-            litertCap.supported || ggufCap.supported || onnxCap.supported ->
-                "${when (vendor) { NpuVendor.QUALCOMM -> "Qualcomm QNN / Hexagon HTP"; NpuVendor.MEDIATEK -> "MediaTek NeuroPilot APU"; else -> "NPU" }} ready on $chipsetName."
+            anySupported -> "$exactNpuName ready on $chipsetName."
             else -> litertCap.reason
         }
 
@@ -188,44 +190,74 @@ object NpuCapabilityDetector {
             manufacturer = manufacturer,
             chipsetName = chipsetName,
             socModelRaw = resolvedRawModel,
-            isNpuFlavorBuild = isNpuFlavor,
             qnnLibrariesDetected = hasQnnLibs,
             neuroPilotLibrariesDetected = hasNeuroPilotLibs,
             litertLm = litertCap,
             gguf = ggufCap,
             onnx = onnxCap,
-            summaryReason = summary
+            summaryReason = summary,
+            npuWarningMessage = npuWarning
         )
+    }
+
+    fun resolveExactNpuName(
+        vendor: NpuVendor,
+        socModelRaw: String,
+        chipsetName: String = "",
+        manufacturer: String = ""
+    ): String {
+        val qcomCode = QUALCOMM_CHIPSET_REGEX.find(socModelRaw)?.value?.uppercase(Locale.US)
+            ?: QUALCOMM_CHIPSET_REGEX.find(chipsetName)?.value?.uppercase(Locale.US)
+        val mtkCode = MEDIATEK_DIMENSITY_REGEX.find(socModelRaw)?.value?.uppercase(Locale.US)
+            ?: MEDIATEK_DIMENSITY_REGEX.find(chipsetName)?.value?.uppercase(Locale.US)
+        val manufacturerFallback = manufacturer.trim()
+            .takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+            ?: runCatching { Build.MANUFACTURER?.trim() }.getOrNull()
+                ?.takeIf { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) }
+            ?: "NPU"
+        return when (vendor) {
+            NpuVendor.QUALCOMM -> {
+                if (!qcomCode.isNullOrBlank()) "Hexagon NPU ($qcomCode)" else "Hexagon NPU"
+            }
+            NpuVendor.MEDIATEK -> when {
+                mtkCode == null -> if (socModelRaw.isNotBlank()) "MediaTek APU (${socModelRaw.uppercase(Locale.US)})" else "MediaTek NeuroPilot APU"
+                mtkCode.startsWith("MT6991") -> "MediaTek NPU 890"
+                mtkCode.startsWith("MT6989") -> "MediaTek APU 790"
+                mtkCode.startsWith("MT6985") -> "MediaTek APU 690"
+                mtkCode.startsWith("MT6983") -> "MediaTek APU 590"
+                mtkCode.startsWith("MT6899") -> "MediaTek NPU 880"
+                mtkCode.startsWith("MT6897") -> "MediaTek APU 780"
+                mtkCode.startsWith("MT6896") || mtkCode.startsWith("MT6895") -> "MediaTek APU 580"
+                mtkCode.startsWith("MT6893") || mtkCode.startsWith("MT6891") || mtkCode.startsWith("MT6885") -> "MediaTek APU 3.0"
+                mtkCode.startsWith("MT6886") -> "MediaTek APU 650"
+                mtkCode.startsWith("MT6878") -> "MediaTek NPU 655"
+                else -> "MediaTek APU ($mtkCode)"
+            }
+            NpuVendor.NONE -> manufacturerFallback
+        }
     }
 
     private fun evaluateLiteRt(
         vendor: NpuVendor,
+        exactNpuName: String,
         qcomNpuChip: Boolean,
         mtkNpuChip: Boolean,
-        isNpuFlavor: Boolean,
         hasQnnLibs: Boolean,
-        hasNeuroPilotLibs: Boolean,
-        npuCrashBlacklisted: Boolean
+        hasNeuroPilotLibs: Boolean
     ): FormatNpuCapability {
-        if (npuCrashBlacklisted) {
-            return FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.CRASH_GUARD_BLACKLISTED, "NPU crashed previously on this model/device; blacklisted to prevent crashes.")
-        }
         if (vendor == NpuVendor.NONE) {
             return FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "Device SoC does not expose Qualcomm QNN or MediaTek NeuroPilot NPU.")
-        }
-        if (!isNpuFlavor) {
-            return FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.PROPRIETARY_SDK_DISABLED_IN_FOSS, "FOSS flavor keeps builds 100% open-source; build the 'npu' flavor to enable Backend.NPU.")
         }
         return when (vendor) {
             NpuVendor.QUALCOMM -> when {
                 !qcomNpuChip -> FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "This Snapdragon tier lacks Hexagon HTP LLM acceleration.")
                 !hasQnnLibs -> FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.NATIVE_LIBRARY_MISSING, "Qualcomm QNN runtime libraries (libQnnHtp.so / libcdsprpc.so) were not found on device or in NPU SDK jniLibs.")
-                else -> FormatNpuCapability(true, "Qualcomm NPU", NpuBackendSupport.SUPPORTED, "LiteRT-LM Backend.NPU via Qualcomm QNN HTP.")
+                else -> FormatNpuCapability(true, exactNpuName, NpuBackendSupport.SUPPORTED, "LiteRT-LM Backend.NPU via $exactNpuName (QNN HTP).")
             }
             NpuVendor.MEDIATEK -> when {
                 !mtkNpuChip -> FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "MediaTek SoC is not a Dimensity MT68xx/MT69xx APU generation.")
                 !hasNeuroPilotLibs -> FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.NATIVE_LIBRARY_MISSING, "MediaTek NeuroPilot libraries (libneuron_adapter.so) were not found on device or in NPU SDK jniLibs.")
-                else -> FormatNpuCapability(true, "MediaTek NPU", NpuBackendSupport.SUPPORTED, "LiteRT-LM Backend.NPU via MediaTek NeuroPilot APU.")
+                else -> FormatNpuCapability(true, exactNpuName, NpuBackendSupport.SUPPORTED, "LiteRT-LM Backend.NPU via $exactNpuName (NeuroPilot).")
             }
             NpuVendor.NONE -> FormatNpuCapability(false, "GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "Unsupported SoC.")
         }
@@ -233,22 +265,15 @@ object NpuCapabilityDetector {
 
     private fun evaluateGguf(
         vendor: NpuVendor,
+        exactNpuName: String,
         qcomNpuChip: Boolean,
-        isNpuFlavor: Boolean,
-        hasHexagonGgufBackend: Boolean,
-        npuCrashBlacklisted: Boolean
+        hasHexagonGgufBackend: Boolean
     ): FormatNpuCapability {
-        if (npuCrashBlacklisted) {
-            return FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.CRASH_GUARD_BLACKLISTED, "GGUF NPU crashed previously; falling back to Vulkan GPU / ARM CPU.")
-        }
-        if (!isNpuFlavor) {
-            return FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.PROPRIETARY_SDK_DISABLED_IN_FOSS, "GGUF uses GGML_VULKAN and ARM dotprod CPU in FOSS builds.")
-        }
         return when (vendor) {
             NpuVendor.QUALCOMM -> when {
                 !qcomNpuChip -> FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "Qualcomm Hexagon HTP backend requires SM6xxx/7xxx/8xxx class.")
                 !hasHexagonGgufBackend -> FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.NATIVE_LIBRARY_MISSING, "Hexagon SDK not configured during build (set hexagon.sdk.dir & hexagon.tools.dir in local.properties).")
-                else -> FormatNpuCapability(true, "Qualcomm NPU", NpuBackendSupport.SUPPORTED, "llama.cpp GGML Hexagon HTP NPU backend.")
+                else -> FormatNpuCapability(true, exactNpuName, NpuBackendSupport.SUPPORTED, "llama.cpp GGML $exactNpuName backend.")
             }
             NpuVendor.MEDIATEK -> FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "llama.cpp has no universal MediaTek NeuroPilot GGUF backend; Solus routes GGUF to Vulkan GPU / tuned ARM CPU.")
             NpuVendor.NONE -> FormatNpuCapability(false, "Vulkan GPU / CPU", NpuBackendSupport.UNSUPPORTED_SOC, "GGUF routes to Vulkan GPU or tuned ARM CPU.")
@@ -257,22 +282,15 @@ object NpuCapabilityDetector {
 
     private fun evaluateOnnx(
         vendor: NpuVendor,
+        exactNpuName: String,
         qcomNpuChip: Boolean,
-        isNpuFlavor: Boolean,
         hasQnnLibs: Boolean,
-        hasOrtQnnEp: Boolean,
-        npuCrashBlacklisted: Boolean
+        hasOrtQnnEp: Boolean
     ): FormatNpuCapability {
-        if (npuCrashBlacklisted) {
-            return FormatNpuCapability(false, "XNNPACK CPU", NpuBackendSupport.CRASH_GUARD_BLACKLISTED, "ONNX NPU crashed previously; using XNNPACK CPU.")
-        }
-        if (!isNpuFlavor) {
-            return FormatNpuCapability(false, "XNNPACK CPU", NpuBackendSupport.PROPRIETARY_SDK_DISABLED_IN_FOSS, "ONNX Runtime uses XNNPACK (4 threads) in FOSS builds.")
-        }
         return when (vendor) {
             NpuVendor.QUALCOMM -> when {
                 !qcomNpuChip -> FormatNpuCapability(false, "XNNPACK CPU", NpuBackendSupport.UNSUPPORTED_SOC, "Qualcomm QNN EP requires SM6xxx/7xxx/8xxx Hexagon HTP.")
-                hasQnnLibs && hasOrtQnnEp -> FormatNpuCapability(true, "Qualcomm NPU", NpuBackendSupport.SUPPORTED, "ONNX Runtime QNN Execution Provider.")
+                hasQnnLibs && hasOrtQnnEp -> FormatNpuCapability(true, exactNpuName, NpuBackendSupport.SUPPORTED, "ONNX Runtime QNN Execution Provider ($exactNpuName).")
                 else -> FormatNpuCapability(false, "XNNPACK CPU", NpuBackendSupport.NATIVE_LIBRARY_MISSING, "ORT QNN EP unavailable in current runtime; using XNNPACK (4 threads).")
             }
             NpuVendor.MEDIATEK -> FormatNpuCapability(false, "XNNPACK CPU", NpuBackendSupport.UNSUPPORTED_SOC, "MediaTek ONNX models default to XNNPACK (4 performance threads) for mixed int8/fp16 stability.")

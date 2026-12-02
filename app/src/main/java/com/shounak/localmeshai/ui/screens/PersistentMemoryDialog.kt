@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -11,10 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,6 +30,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.shounak.localmeshai.memory.MemoryCategory
 import com.shounak.localmeshai.memory.MemoryEntry
 import com.shounak.localmeshai.memory.PersistentMemoryManager
+import com.shounak.localmeshai.ui.components.GlassContentDialog
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import dev.chrisbanes.haze.HazeState
@@ -90,7 +89,7 @@ fun PersistentMemoryDialog(
         }
     }
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -141,7 +140,7 @@ fun PersistentMemoryDialog(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -276,7 +275,7 @@ fun PersistentMemoryDialog(
                                     )
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Add,
+                                    imageVector = AppIcons.Add,
                                     contentDescription = "Add memory",
                                     tint = if (newMemoryText.isNotBlank()) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.40f)
                                 )
@@ -399,7 +398,7 @@ fun PersistentMemoryDialog(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                         ) {
                             Icon(
-                                Icons.Default.Delete,
+                                AppIcons.Delete,
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp),
                                 tint = colors.error
@@ -419,11 +418,9 @@ fun PersistentMemoryDialog(
     }
 
     if (showClearConfirmation) {
-        AlertDialog(
+        GlassContentDialog(
             onDismissRequest = { showClearConfirmation = false },
-            containerColor = colors.surfaceContainerLow,
-            titleContentColor = colors.onSurface,
-            textContentColor = colors.onSurfaceVariant,
+            hazeState = hazeState,
             title = { Text("Clear all memories?") },
             text = { Text("This will permanently delete all saved user memories, preferences, and custom instructions.") },
             confirmButton = {
@@ -555,7 +552,7 @@ private fun MemoryItemCard(
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Delete,
+                    imageVector = AppIcons.Delete,
                     contentDescription = "Delete memory",
                     tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
                     modifier = Modifier.size(18.dp)

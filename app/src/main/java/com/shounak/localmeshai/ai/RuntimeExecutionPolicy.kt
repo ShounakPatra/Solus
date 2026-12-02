@@ -197,19 +197,52 @@ data class RuntimeExecutionPolicy(
 
         /**
          * Resolves runtime accelerator priority cleanly across NPU -> Vulkan GPU -> ARM CPU.
-         * Never selects NPU when unsupported or crash-blacklisted.
+         * Normalizes backend preference strings without blacklisting NPU.
          */
+        fun normalizeEnginePreference(
+            activeBackendLabel: String?,
+            configuredPreference: String?
+        ): String? {
+            val activeLower = activeBackendLabel?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+            if (activeLower.isNotBlank() && activeLower != "auto" && activeLower != "not loaded" && activeLower != "no model") {
+                return when {
+                    activeLower.contains("npu") || activeLower.contains("apu") ||
+                        activeLower.contains("hexagon") || activeLower.contains("qnn") ||
+                        activeLower.contains("neuropilot") -> "NPU"
+                    activeLower.contains("vulkan") || activeLower.contains("gpu") -> "VULKAN"
+                    activeLower.contains("cpu") || activeLower.contains("xnnpack") -> "CPU"
+                    else -> null
+                }
+            }
+            val prefUpper = configuredPreference?.trim()?.uppercase(java.util.Locale.US).orEmpty()
+            return prefUpper.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+        }
+
+        fun resolveSessionEnginePreference(
+            activeBackendLabel: String?,
+            configuredPreference: String?,
+            previousPreference: String? = null
+        ): String? {
+            val activeResolved = normalizeEnginePreference(activeBackendLabel, null)
+            if (activeResolved != null) return activeResolved
+            val configuredUpper = configuredPreference?.trim()?.uppercase(java.util.Locale.US)
+            if (configuredUpper in setOf("NPU", "VULKAN", "CPU")) return configuredUpper
+            return previousPreference?.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+                ?: configuredUpper?.takeIf { it == "AUTO" }
+        }
+
         fun selectAcceleratedBackend(
             preferredBackend: String,
             npuCapable: Boolean,
             npuBlocked: Boolean,
             gpuQualified: Boolean,
             gpuBlocked: Boolean,
-            vendor: NpuVendor = NpuVendor.NONE
+            vendor: NpuVendor = NpuVendor.NONE,
+            npuBadgeLabel: String? = null
         ): AcceleratedBackendSelection {
-            val npuLabel = when (vendor) {
-                NpuVendor.QUALCOMM -> "Qualcomm NPU"
-                NpuVendor.MEDIATEK -> "MediaTek NPU"
+            val npuLabel = npuBadgeLabel?.takeIf { it.isNotBlank() } ?: when (vendor) {
+                NpuVendor.QUALCOMM -> "Hexagon NPU"
+                NpuVendor.MEDIATEK -> "MediaTek NeuroPilot APU"
                 NpuVendor.NONE -> "NPU"
             }
             val normalized = preferredBackend.trim().uppercase(java.util.Locale.US)
@@ -228,12 +261,12 @@ data class RuntimeExecutionPolicy(
                     gpuQualified && !gpuBlocked -> AcceleratedBackendSelection(
                         backend = AcceleratedBackendPreference.VULKAN_GPU,
                         displayLabel = "Vulkan GPU",
-                        reason = if (npuBlocked) "NPU blacklisted after native crash; falling back to Vulkan GPU." else "NPU unavailable; falling back to Vulkan GPU."
+                        reason = if (npuBlocked) "NPU temporarily unavailable; falling back to Vulkan GPU." else "NPU unavailable; falling back to Vulkan GPU."
                     )
                     else -> AcceleratedBackendSelection(
                         backend = AcceleratedBackendPreference.CPU,
                         displayLabel = "CPU",
-                        reason = if (npuBlocked) "NPU blacklisted after native crash; falling back to ARM CPU." else "NPU unavailable; falling back to ARM CPU."
+                        reason = if (npuBlocked) "NPU temporarily unavailable; falling back to ARM CPU." else "NPU unavailable; falling back to ARM CPU."
                     )
                 }
                 "VULKAN", "GPU" -> if (!gpuBlocked) {

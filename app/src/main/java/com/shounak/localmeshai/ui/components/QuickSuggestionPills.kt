@@ -15,12 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -60,11 +54,11 @@ fun QuickSuggestionPills(
         val haptic = LocalHapticFeedback.current
         val suggestions = remember {
             listOf(
-                SuggestionItem("Explain Simply", "Explain simply in easy terms: ", Icons.Default.Lightbulb, Color(0xFF38BDF8)),
-                SuggestionItem("Summarize Text", "Summarize key points of: ", Icons.AutoMirrored.Filled.MenuBook, Color(0xFFA855F7)),
-                SuggestionItem("Fix & Format Code", "Review and format this code snippet: ", Icons.Default.Code, Color(0xFF34D399)),
-                SuggestionItem("Brainstorm Ideas", "Brainstorm 5 creative ideas for: ", Icons.Default.AutoAwesome, Color(0xFFF59E0B)),
-                SuggestionItem("Step-by-Step", "Analyze step-by-step: ", Icons.Default.Psychology, Color(0xFFEC4899))
+                SuggestionItem("Explain Simply", "Explain simply in easy terms: ", AppIcons.Lightbulb, Color(0xFF38BDF8)),
+                SuggestionItem("Summarize Text", "Summarize key points of: ", AppIcons.MenuBook, Color(0xFFA855F7)),
+                SuggestionItem("Fix & Format Code", "Review and format this code snippet: ", AppIcons.Code, Color(0xFF34D399)),
+                SuggestionItem("Brainstorm Ideas", "Brainstorm 5 creative ideas for: ", AppIcons.AutoAwesome, Color(0xFFF59E0B)),
+                SuggestionItem("Step-by-Step", "Analyze step-by-step: ", AppIcons.Psychology, Color(0xFFEC4899))
             )
         }
 

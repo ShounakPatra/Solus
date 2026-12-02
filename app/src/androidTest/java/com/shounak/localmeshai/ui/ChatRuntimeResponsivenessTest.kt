@@ -6,9 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import com.shounak.localmeshai.ui.components.AppIcons
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -138,7 +137,7 @@ class ChatRuntimeResponsivenessTest {
                         modifier = Modifier.testTag("stop_button")
                     ) {
                         Icon(
-                            Icons.Default.Stop,
+                            AppIcons.Stop,
                             contentDescription = "Stop responding"
                         )
                     }

@@ -634,7 +634,8 @@ object ModelCatalog {
             supportsAudioInput = true,
             contextWindowTokens = 32768
         ),
-        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.createCatalogModelInfo()
+        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.createCatalogModelInfo(),
+        com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.createCatalogModelInfo()
     )
 
     private fun hf(repo: String, file: String, revision: String = "main"): String {

@@ -1,5 +1,8 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+import androidx.compose.foundation.layout.systemBarsPadding
+
 import com.shounak.localmeshai.ai.RequestProgress
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -24,9 +27,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.OutlinedButton
 import com.shounak.localmeshai.ai.RequestTerminalStatus
 import com.shounak.localmeshai.utils.CrashReportManager
@@ -48,7 +48,9 @@ import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +72,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.ripple
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,31 +82,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.shounak.localmeshai.utils.ChatDateFormatter
-import androidx.compose.material.icons.filled.QuestionAnswer
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Psychology
 import com.shounak.localmeshai.ui.components.AudioMessagePlayer
 import com.shounak.localmeshai.utils.AttachmentViewerUtils
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -531,7 +514,7 @@ fun ImageGenScreen(
                                         .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                 ) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        AppIcons.Close,
                                         contentDescription = "Remove image",
                                         tint = Color.White,
                                         modifier = Modifier.size(12.dp)
@@ -564,7 +547,7 @@ fun ImageGenScreen(
                                     modifier = Modifier.padding(end = 24.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
+                                        imageVector = AppIcons.File,
                                         contentDescription = "Attached file",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
@@ -588,7 +571,7 @@ fun ImageGenScreen(
                                         .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                 ) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        AppIcons.Close,
                                         contentDescription = "Remove file",
                                         tint = Color.White,
                                         modifier = Modifier.size(12.dp)
@@ -720,11 +703,15 @@ fun VisionFullscreenAnswerPanel(
         label = "vision_fullscreen_answer_alpha"
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.58f))
+    com.shounak.localmeshai.ui.components.SolusDialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+        ) {
         GlassDispersionCard(
             hazeState = hazeState,
             modifier = Modifier
@@ -758,7 +745,7 @@ fun VisionFullscreenAnswerPanel(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            Icons.Default.Close,
+                            AppIcons.Close,
                             contentDescription = "Close fullscreen",
                             modifier = Modifier.size(20.dp)
                         )
@@ -809,7 +796,7 @@ fun VisionFullscreenAnswerPanel(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                imageVector = AppIcons.OpenExternal,
                                                 contentDescription = "Open in external viewer",
                                                 tint = Color.White,
                                                 modifier = Modifier.size(12.dp)
@@ -865,7 +852,7 @@ fun VisionFullscreenAnswerPanel(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Stop,
+                                        imageVector = AppIcons.Stop,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
@@ -940,6 +927,7 @@ fun VisionFullscreenAnswerPanel(
                 }
             }
         }
+    }
     }
 }
 
@@ -1072,7 +1060,7 @@ private fun VisionControlRow(
             shape = RoundedCornerShape(26.dp),
             contentPadding = PaddingValues(0.dp)
         ) {
-            Icon(Icons.Default.Add, contentDescription = "New image chat", modifier = Modifier.size(26.dp))
+            com.shounak.localmeshai.ui.components.AppIcons.NewChat(tint = MaterialTheme.colorScheme.onSurface)
         }
         LiquidGlassButton(
             onClick = onHistory,
@@ -1082,7 +1070,7 @@ private fun VisionControlRow(
             shape = RoundedCornerShape(26.dp),
             contentPadding = PaddingValues(0.dp)
         ) {
-            Icon(Icons.Default.History, contentDescription = "Image chat history", modifier = Modifier.size(25.dp))
+            Icon(AppIcons.History, contentDescription = "Image chat history", modifier = Modifier.size(25.dp))
         }
     }
 }
@@ -1122,7 +1110,7 @@ private fun VisionModelPicker(
         ) {
             Text(selectedName, modifier = Modifier.weight(1f), maxLines = 1)
             Icon(
-                Icons.Default.ArrowDropDown,
+                AppIcons.Dropdown,
                 contentDescription = null,
                 modifier = Modifier.rotate(arrowRotation)
             )
@@ -1152,11 +1140,15 @@ fun ImageChatHistoryDialog(
     onDismiss: () -> Unit,
     hazeState: HazeState
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    com.shounak.localmeshai.ui.components.SolusDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         GlassDispersionCard(
             hazeState = hazeState,
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 460.dp)
                 .wrapContentHeight(),
             cornerRadius = 20.dp,
             blurRadius = 34.dp,
@@ -1180,7 +1172,7 @@ fun ImageChatHistoryDialog(
                         shape = RoundedCornerShape(19.dp),
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close history", modifier = Modifier.size(18.dp))
+                        Icon(AppIcons.Close, contentDescription = "Close history", modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -1250,7 +1242,7 @@ fun ImageChatHistoryDialog(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.Schedule,
+                                                imageVector = AppIcons.Schedule,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(11.dp),
                                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
@@ -1310,7 +1302,7 @@ fun ImageChatHistoryDialog(
                         tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(AppIcons.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Clear all", color = MaterialTheme.colorScheme.error)
                     }
@@ -1367,7 +1359,7 @@ private fun EmptyImageState(title: String, subtitle: String, hazeState: HazeStat
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.QuestionAnswer,
+                    imageVector = AppIcons.QuestionAnswer,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(28.dp)
@@ -1478,9 +1470,9 @@ private fun VisionComposerActions(
     onStop: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val sendAnimationScope = rememberCoroutineScope()
-    val rocketFlight = remember { Animatable(0f) }
-    var isRocketFlying by remember { mutableStateOf(false) }
+    val sendFlight = com.shounak.localmeshai.utils.rememberSendFlightState(
+        resetImmediately = isAnalyzing || !canSend
+    )
     val sendAnimationDensity = LocalDensity.current
     val addIconRotation by animateFloatAsState(
         targetValue = if (expanded) 45f else 0f,
@@ -1513,7 +1505,7 @@ private fun VisionComposerActions(
                 contentPadding = PaddingValues(0.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Add,
+                    imageVector = AppIcons.Add,
                     contentDescription = if (expanded) "Close media options" else "Add image or file",
                     modifier = Modifier
                         .size(28.dp)
@@ -1533,19 +1525,19 @@ private fun VisionComposerActions(
                 listOf(
                     VisionAttachmentMenuSpec(
                         title = "Camera",
-                        icon = Icons.Default.CameraAlt,
+                        icon = AppIcons.Camera,
                         enabled = true,
                         onClick = onCameraSelect
                     ),
                     VisionAttachmentMenuSpec(
                         title = "Photos",
-                        icon = Icons.Default.PhotoLibrary,
+                        icon = AppIcons.PhotoLibrary,
                         enabled = true,
                         onClick = onPhotosSelect
                     ),
                     VisionAttachmentMenuSpec(
                         title = "Files",
-                        icon = Icons.AutoMirrored.Filled.InsertDriveFile,
+                        icon = AppIcons.File,
                         enabled = isFileReadingSupported,
                         showUnsupported = !isFileReadingSupported,
                         onClick = onFilesSelect
@@ -1589,21 +1581,8 @@ private fun VisionComposerActions(
                 when {
                     isAnalyzing -> onStop()
                     canSend -> {
+                        sendFlight.launch()
                         onSend()
-                        sendAnimationScope.launch {
-                            rocketFlight.snapTo(0f)
-                            rocketFlight.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(durationMillis = 190)
-                            )
-                            rocketFlight.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        }
                     }
                 }
             },
@@ -1612,12 +1591,11 @@ private fun VisionComposerActions(
             modifier = Modifier
                 .size(48.dp)
                 .graphicsLayer {
-                    val flight = rocketFlight.value
-                    translationX = with(sendAnimationDensity) { (flight * 8f).dp.toPx() }
-                    translationY = with(sendAnimationDensity) { (-flight * 36f).dp.toPx() }
-                    rotationZ = flight * 12f
-                    scaleX = 1f - flight * 0.16f
-                    scaleY = 1f - flight * 0.16f
+                    val flight = sendFlight.progress.value
+                    val pulse = kotlin.math.sin(flight * Math.PI).toFloat()
+                    val s = 1f + pulse * 0.06f
+                    scaleX = s
+                    scaleY = s
                 },
             shape = RoundedCornerShape(24.dp),
             tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isAnalyzing || canSend) 0.34f else 0.10f),
@@ -1629,17 +1607,20 @@ private fun VisionComposerActions(
                 label = "vision_send_stop_icon"
             ) { analyzing ->
                 if (analyzing) {
-                    Icon(Icons.Default.Stop, contentDescription = "Stop analyzing", modifier = Modifier.size(20.dp))
+                    Icon(AppIcons.Stop, contentDescription = "Stop analyzing", modifier = Modifier.size(20.dp))
                 } else {
                     Icon(
-                        Icons.Default.RocketLaunch,
+                        AppIcons.Send,
                         contentDescription = "Send question",
                         modifier = Modifier
                             .size(21.dp)
                             .graphicsLayer {
-                                val flight = rocketFlight.value
-                                translationY = with(sendAnimationDensity) { (-flight * 8f).dp.toPx() }
-                                rotationZ = flight * 10f
+                                val flight = sendFlight.progress.value
+                                translationX = with(sendAnimationDensity) { (flight * 3.5f).dp.toPx() }
+                                translationY = with(sendAnimationDensity) { (-flight * 3.5f).dp.toPx() }
+                                val iconScale = 1f - flight * 0.12f
+                                scaleX = iconScale
+                                scaleY = iconScale
                             }
                     )
                 }
@@ -1774,52 +1755,6 @@ private fun Modifier.dropdownTriggerBounce(expanded: Boolean): Modifier {
 }
 
 @Composable
-private fun AdaptiveMessageText(
-    text: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-    highlightWordIndex: Int? = null,
-    highlightWord: String? = null
-) {
-    val highlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-    val highlightTextColor = MaterialTheme.colorScheme.primary
-
-    val annotatedText = remember(text, highlightWordIndex, highlightWord, highlightBg, highlightTextColor) {
-        val base = text.toAsteriskEmphasisText()
-        if (highlightWordIndex == null) {
-            base
-        } else {
-            buildAnnotatedString {
-                append(base)
-                val rawText = base.text
-                val wordRegex = Regex("""[\p{L}\p{N}'-]+""")
-                val matches = wordRegex.findAll(rawText).toList()
-                if (matches.isNotEmpty() && highlightWordIndex in matches.indices) {
-                    val targetMatch = matches[highlightWordIndex]
-                    addStyle(
-                        style = SpanStyle(
-                            background = highlightBg,
-                            color = highlightTextColor,
-                            fontWeight = FontWeight.ExtraBold
-                        ),
-                        start = targetMatch.range.first,
-                        end = targetMatch.range.last + 1
-                    )
-                }
-            }
-        }
-    }
-    if (annotatedText.text.isNotEmpty()) {
-        Text(
-            text = annotatedText,
-            color = color,
-            modifier = modifier.fillMaxWidth(),
-            textAlign = TextAlign.Start
-        )
-    }
-}
-
-@Composable
 private fun CodeBlock(
     code: String,
     language: String,
@@ -1876,7 +1811,7 @@ private fun CodeBlock(
                         )
                     } else {
                         Icon(
-                            Icons.Default.ContentCopy,
+                            AppIcons.Copy,
                             contentDescription = "Copy code",
                             modifier = Modifier.size(14.dp),
                             tint = MaterialTheme.colorScheme.primary
@@ -1951,7 +1886,7 @@ private fun ThinkingProcessCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Psychology,
+                    imageVector = AppIcons.Psychology,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                     modifier = Modifier.size(18.dp)
@@ -1963,7 +1898,7 @@ private fun ThinkingProcessCard(
                 )
             }
             Icon(
-                imageVector = Icons.Default.KeyboardArrowDown,
+                imageVector = AppIcons.ExpandMore,
                 contentDescription = if (isExpanded) "Collapse" else "Expand",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier
@@ -2141,7 +2076,7 @@ fun DocumentAttachmentCard(
                 modifier = Modifier.size(28.dp)
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    imageVector = AppIcons.OpenExternal,
                     contentDescription = "Open file in default viewer",
                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                     modifier = Modifier.size(16.dp)
@@ -2168,7 +2103,7 @@ fun ImagePreviewModal(
             }
         }
     }
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -2233,7 +2168,7 @@ fun ImagePreviewModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            imageVector = AppIcons.OpenExternal,
                             contentDescription = "Open in default viewer",
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
@@ -2253,7 +2188,7 @@ fun ImagePreviewModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close preview",
                             tint = Color.White,
                             modifier = Modifier.size(20.dp)
@@ -2265,6 +2200,7 @@ fun ImagePreviewModal(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VisionChatBubble(
     text: String,
@@ -2369,10 +2305,19 @@ fun VisionChatBubble(
     val entryValue = entryProgress.value
 
     val ttsManager = remember { com.shounak.localmeshai.ai.tts.TinyVocaManager.getInstance(context) }
-    val currentHighlight by ttsManager.currentHighlight.collectAsState()
-    val isThisMessageSpeaking = !isUser && currentHighlight?.utteranceId == messageId
+    val speechHighlightState by ttsManager.speechHighlightState.collectAsState()
     val appSettings = remember { com.shounak.localmeshai.utils.AppSettings.getInstance(context) }
     val appSettingsData by appSettings.settings.collectAsState()
+    val activeSpeechHighlight = if (!isUser &&
+        speechHighlightState?.messageId == messageId &&
+        appSettingsData.enableVoiceLiveHighlight
+    ) {
+        speechHighlightState
+    } else {
+        null
+    }
+    val haptics = LocalHapticFeedback.current
+    var showUserActions by remember(messageId) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -2388,32 +2333,38 @@ fun VisionChatBubble(
             },
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
-        val userShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
-        val userColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-
-        val aiShape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-        val aiColor = MaterialTheme.colorScheme.surfaceContainerHigh
-
-        Box(
-            modifier = Modifier
+        val containerModifier = if (isUser) {
+            val userShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+            val userColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+            Modifier
                 .fillMaxWidth(0.85f)
                 .glassEffect(
                     hazeState = hazeState,
-                    shape = if (isUser) userShape else aiShape,
+                    shape = userShape,
                     blurRadius = 16.dp,
-                    tintColor = if (isUser) userColor else aiColor,
-                    borderAlpha = if (isUser) 0.35f else 0.2f
+                    tintColor = userColor,
+                    borderAlpha = 0.35f
                 )
-        ) {
+                .clip(userShape)
+                .combinedClickable(
+                    onClick = { if (showUserActions) showUserActions = false },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showUserActions = !showUserActions
+                    }
+                )
+        } else {
+            Modifier.fillMaxWidth()
+        }
+        val contentPaddingModifier = if (isUser) {
+            Modifier.fillMaxWidth().padding(14.dp)
+        } else {
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)
+        }
+
+        Box(modifier = containerModifier) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 14.dp,
-                        top = 14.dp,
-                        end = 14.dp,
-                        bottom = 14.dp
-                    ),
+                modifier = contentPaddingModifier,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (hasTopImage) {
@@ -2457,7 +2408,7 @@ fun VisionChatBubble(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        imageVector = AppIcons.OpenExternal,
                                         contentDescription = "Open in external viewer",
                                         tint = Color.White,
                                         modifier = Modifier.size(12.dp)
@@ -2480,7 +2431,7 @@ fun VisionChatBubble(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Fullscreen,
+                                        imageVector = AppIcons.Fullscreen,
                                         contentDescription = null,
                                         tint = Color.White,
                                         modifier = Modifier.size(13.dp)
@@ -2533,30 +2484,7 @@ fun VisionChatBubble(
                 }
 
                 if (!isUser && progress != null && displayText.isStreamingPlaceholderText()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    ) {
-                        StreamingDotsIndicator(
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = when (progress) {
-                                is RequestProgress.PreparingInput -> "Preparing input…"
-                                is RequestProgress.LoadingModel -> "Loading model…"
-                                is RequestProgress.ValidatingBackend -> "Validating backend…"
-                                is RequestProgress.RecoveringOnCpu -> "GPU failed; retrying on CPU…"
-                                is RequestProgress.ProcessingPrompt -> "Processing prompt…"
-                                is RequestProgress.UsingTools -> "Working with tools…"
-                                is RequestProgress.RetryingWithoutTools -> "Retrying this answer without tools; tools will retry next turn…"
-                                is RequestProgress.StoppingAfterTimeout -> "Input timed out; stopping model…"
-                                is RequestProgress.Generating -> "Generating…"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(progress = progress)
                 } else if (showStreamingDots) {
                     StreamingDotsIndicator(
                         color = MaterialTheme.colorScheme.onSurface
@@ -2574,7 +2502,7 @@ fun VisionChatBubble(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Stop,
+                                    imageVector = AppIcons.Stop,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
@@ -2587,29 +2515,21 @@ fun VisionChatBubble(
                             }
                         }
                     } else {
-                        SelectionContainer {
+                        val segmentRanges = remember(displayText, segments) {
+                            com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
+                        }
+                        val renderMessageContent: @Composable () -> Unit = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                var cumulativeWordCount = 0
-                                segments.forEach { segment ->
+                                segments.forEachIndexed { segIdx, segment ->
                                     when (segment) {
                                         is ModelAnswerSegment.Text -> {
                                             if (segment.text.isNotBlank() && (!segment.text.startsWith("⚠️ Error:") || errorMessage != null)) {
-                                                val segmentText = segment.text.trim('\n')
-                                                val segmentWords = Regex("""[\p{L}\p{N}'-]+""").findAll(segmentText).count()
-                                                val localHighlightIndex = if (isThisMessageSpeaking && currentHighlight != null && appSettingsData.enableVoiceLiveHighlight) {
-                                                    val globalIdx = currentHighlight!!.wordIndex
-                                                    if (globalIdx in cumulativeWordCount until (cumulativeWordCount + segmentWords)) {
-                                                        globalIdx - cumulativeWordCount
-                                                    } else null
-                                                } else null
-
-                                                AdaptiveMessageText(
-                                                    text = segmentText,
+                                                com.shounak.localmeshai.ui.components.HighlightedMessageText(
+                                                    text = segment.text.trim('\n'),
                                                     color = MaterialTheme.colorScheme.onSurface,
-                                                    highlightWordIndex = localHighlightIndex,
-                                                    highlightWord = if (localHighlightIndex != null) currentHighlight?.word else null
+                                                    segmentRangeInDisplayText = segmentRanges.getOrElse(segIdx) { IntRange.EMPTY },
+                                                    highlightState = activeSpeechHighlight
                                                 )
-                                                cumulativeWordCount += segmentWords
                                             }
                                         }
                                         is ModelAnswerSegment.Code -> {
@@ -2632,6 +2552,11 @@ fun VisionChatBubble(
                                     }
                                 }
                             }
+                        }
+                        if (isUser) {
+                            renderMessageContent()
+                        } else {
+                            SelectionContainer { renderMessageContent() }
                         }
                     }
 
@@ -2660,11 +2585,23 @@ fun VisionChatBubble(
                     val hasError = !isUser && (errorMessage != null || displayText.startsWith("⚠️ Error:"))
                     if (hasError) {
                         val effectiveError = errorMessage ?: displayText
+                        val isRecoverableNotice = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(message = effectiveError)
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            color = if (isRecoverableNotice) {
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (isRecoverableNotice) {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                }
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -2674,51 +2611,59 @@ fun VisionChatBubble(
                                 Text(
                                     text = effectiveError,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (onRetry != null) {
-                                        FilledTonalButton(
-                                            onClick = onRetry,
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Retry",
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                    color = if (isRecoverableNotice) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
                                     }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val reports = CrashReportManager.getAllReports(context)
-                                            val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
-                                            if (matching != null) {
-                                                CrashReportManager.sendToGitHub(context, matching.details, matching.title)
-                                            } else {
-                                                CrashReportManager.openNewIssue(
-                                                    context = context,
-                                                    title = "[Vision Model Inference Error] ${effectiveError.take(60)}",
-                                                    body = "### Error Summary\n$effectiveError\n\n### Complete Device Specifications\n${DeviceUtils.formatFullDeviceDiagnostics(context)}"
-                                                )
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
+                                )
+                                if (onRetry != null || !isRecoverableNotice) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Report Crash to Repo", style = MaterialTheme.typography.labelSmall)
+                                        if (onRetry != null) {
+                                            FilledTonalButton(
+                                                onClick = onRetry,
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = AppIcons.Refresh,
+                                                    contentDescription = "Retry",
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Retry", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        if (!isRecoverableNotice) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val reports = CrashReportManager.getAllReports(context)
+                                                    val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
+                                                    if (matching != null) {
+                                                        CrashReportManager.sendToGitHub(context, matching.details, matching.title)
+                                                    } else {
+                                                        CrashReportManager.openNewIssue(
+                                                            context = context,
+                                                            title = "[Vision Model Inference Error] ${effectiveError.take(60)}",
+                                                            body = "### Error Summary\n$effectiveError\n\n### Complete Device Specifications\n${DeviceUtils.formatFullDeviceDiagnostics(context)}"
+                                                        )
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Report Crash to Repo", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2729,14 +2674,26 @@ fun VisionChatBubble(
 
 
         }
-        if (!isUser || onEditPrompt != null || onRegenerate != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(0.85f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
-            ) {
-                com.shounak.localmeshai.features.MessageRevisionActions(text, onEditPrompt, onRegenerate, hazeState)
-                if (!isUser) {
+        if (isUser) {
+            com.shounak.localmeshai.features.UserMessageActionRow(
+                text = text,
+                visible = showUserActions,
+                hazeState = hazeState,
+                onEdit = onEditPrompt,
+                onDismiss = { showUserActions = false },
+                modifier = Modifier.fillMaxWidth(0.85f)
+            )
+        } else {
+            val showAssistantActions = !isStreaming &&
+                progress == null &&
+                (terminalStatus == RequestTerminalStatus.Completed || terminalStatus == RequestTerminalStatus.Stopped)
+            if (showAssistantActions) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start)
+                ) {
+                    com.shounak.localmeshai.features.MessageRevisionActions(text, onEditPrompt, onRegenerate, hazeState)
                     val ttsManager = remember { com.shounak.localmeshai.ai.tts.TinyVocaManager.getInstance(context) }
                     val isSpeaking by ttsManager.isSpeaking.collectAsState()
                     val isInitializingTts by ttsManager.isInitializing.collectAsState()
@@ -2765,7 +2722,7 @@ fun VisionChatBubble(
                         }
                     } else {
                         MessageToolButton(
-                            icon = if (isThisSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                            icon = if (isThisSpeaking) AppIcons.Stop else AppIcons.Speak,
                             contentDescription = when {
                                 isThisSpeaking -> "Stop reading"
                                 !isModelDownloaded -> "Download TinyVoca in Voice settings to enable read aloud"
@@ -2778,9 +2735,8 @@ fun VisionChatBubble(
                                 if (isThisSpeaking) {
                                     ttsManager.stop()
                                 } else if (isModelDownloaded) {
-                                    val clean = com.shounak.localmeshai.ai.tts.TinyVocaManager.cleanTextForSpeech(text)
                                     ttsManager.speak(
-                                        text = clean,
+                                        text = displayText.ifBlank { text },
                                         id = messageId,
                                         voice = currentSettings.ttsVoice,
                                         speed = currentSettings.ttsSpeed
@@ -2790,14 +2746,14 @@ fun VisionChatBubble(
                         )
                     }
                     MessageToolButton(
-                        icon = Icons.Default.Fullscreen,
+                        icon = AppIcons.Fullscreen,
                         contentDescription = "Fullscreen message",
                         hazeState = hazeState,
                         tintColor = MaterialTheme.colorScheme.primary,
                         onClick = onFullscreenClick,
                     )
                     MessageToolButton(
-                        icon = Icons.Default.ContentCopy,
+                        icon = AppIcons.Copy,
                         contentDescription = "Copy message",
                         hazeState = hazeState,
                         tintColor = MaterialTheme.colorScheme.primary,

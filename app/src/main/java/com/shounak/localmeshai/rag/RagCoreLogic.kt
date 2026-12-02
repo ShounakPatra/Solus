@@ -362,6 +362,76 @@ fun scoreRelevance(query: String, content: String): Double {
     return matches.toDouble() / queryWords.size.toDouble()
 }
 
+private enum class ModalityCueKt { IMAGE, TABLE, EQUATION }
+
+private fun classifyWordCue(word: String): ModalityCueKt? = when (word) {
+    "figure", "fig", "figures", "chart", "charts", "diagram", "diagrams",
+    "graph", "graphs", "plot", "plots", "image", "images", "photo",
+    "photos", "screenshot", "screenshots", "illustration", "illustrations",
+    "visual", "visuals", "picture", "pictures" -> ModalityCueKt.IMAGE
+    "table", "tables", "tabular", "column", "columns", "row", "rows",
+    "spreadsheet", "spreadsheets", "csv", "grid" -> ModalityCueKt.TABLE
+    "equation", "equations", "formula", "formulas", "formulae", "latex",
+    "theorem", "proof", "derivation", "math", "mathematical" -> ModalityCueKt.EQUATION
+    else -> null
+}
+
+private fun normalizeBlockCue(blockType: String?): ModalityCueKt? = when (blockType?.trim()?.lowercase(Locale.ROOT)) {
+    "image" -> ModalityCueKt.IMAGE
+    "table" -> ModalityCueKt.TABLE
+    "equation" -> ModalityCueKt.EQUATION
+    else -> null
+}
+
+fun modalityBoostForScore(query: String, blockType: String?, baseScore: Double): Double {
+    val targetCue = normalizeBlockCue(blockType) ?: return 0.0
+    val words = extractWords(query).filter { it.length > 1 && it !in RELEVANCE_STOP_WORDS }
+    if (words.isEmpty()) return 0.0
+    var hasMatchingCue = false
+    var hasNonCueTopic = false
+    for (w in words) {
+        when (classifyWordCue(w)) {
+            targetCue -> hasMatchingCue = true
+            null -> hasNonCueTopic = true
+            else -> {}
+        }
+    }
+    if (!hasMatchingCue) return 0.0
+    return if (baseScore > 0.0 || !hasNonCueTopic) 0.12 else 0.0
+}
+
+fun scoreBatchWithModalities(query: String, contents: Array<String>, blockTypes: Array<String>?): DoubleArray {
+    val scores = DoubleArray(contents.size)
+    if (isConversationOnly(query)) return scores
+    val queryWords = extractWords(query).filter { it.length > 1 && it !in RELEVANCE_STOP_WORDS }
+    if (queryWords.isEmpty()) return scores
+    val denom = queryWords.size.toDouble()
+    for (i in contents.indices) {
+        val doc = extractWords(contents[i]).toSet()
+        var total = 0.0
+        for (q in queryWords) {
+            if (q in doc) {
+                total += 1.0
+            } else if (q.length >= 3) {
+                var bestPrefix = 0.0
+                for (w in doc) {
+                    if (w.startsWith(q)) {
+                        bestPrefix = maxOf(bestPrefix, q.length.toDouble() / w.length.toDouble())
+                    } else if (q.startsWith(w) && w.length >= 3) {
+                        bestPrefix = maxOf(bestPrefix, w.length.toDouble() / q.length.toDouble())
+                    }
+                }
+                total += bestPrefix
+            }
+        }
+        val base = total / denom
+        val bt = if (blockTypes != null && i < blockTypes.size) blockTypes[i] else "text"
+        val boost = modalityBoostForScore(query, bt, base)
+        scores[i] = minOf(1.0, base + boost)
+    }
+    return scores
+}
+
 // ==========================================
 // 5. Turn Document Planning Helpers
 // ==========================================

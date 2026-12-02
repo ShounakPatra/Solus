@@ -37,4 +37,7 @@ internal object RetrievalRelevance {
         }
         return com.shounak.localmeshai.rag.isUnqualifiedOverview(query)
     }
+
+    fun modalityBoost(query: String, blockType: String?, baseScore: Double): Double =
+        modalityBoostForScore(query, blockType, baseScore)
 }

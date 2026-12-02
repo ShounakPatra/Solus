@@ -9,14 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -88,7 +80,7 @@ fun TinyVocaModelCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        imageVector = AppIcons.Speak,
                         contentDescription = null,
                         tint = PurpleAccent,
                         modifier = Modifier.size(20.dp)
@@ -131,7 +123,7 @@ fun TinyVocaModelCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
+                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
                             Text(
                                 text = if (isResidentInRam) "In RAM" else "Downloaded",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
@@ -238,7 +230,7 @@ fun TinyVocaModelCard(
                         tintColor = PurpleAccent.copy(alpha = 0.35f),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, tint = PurpleAccent, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Download, contentDescription = null, tint = PurpleAccent, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Download Voice Model (21.4 MB)",
@@ -275,7 +267,7 @@ fun TinyVocaModelCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Loading voice…", style = MaterialTheme.typography.labelMedium)
                         } else {
-                            Icon(if (isSpeaking) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(if (isSpeaking) AppIcons.Stop else AppIcons.Play, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isSpeaking) "Stop Preview" else "Test Voice (${settingsData.ttsVoice})", style = MaterialTheme.typography.labelMedium)
                         }
@@ -291,7 +283,7 @@ fun TinyVocaModelCard(
                         tintColor = colors.error.copy(alpha = 0.15f),
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Model", tint = colors.error, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Delete, contentDescription = "Delete Model", tint = colors.error, modifier = Modifier.size(16.dp))
                     }
                 }
 
@@ -307,14 +299,14 @@ fun TinyVocaModelCard(
                     tintColor = colors.surfaceContainerHighest,
                     contentPadding = PaddingValues(0.dp)
                 ) {
-                    Icon(Icons.Default.OpenInBrowser, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.OpenExternal, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
                 }
             }
         }
     }
 
     if (showDeleteConfirmDialog) {
-        Dialog(onDismissRequest = { showDeleteConfirmDialog = false }) {
+        SolusDialog(onDismissRequest = { showDeleteConfirmDialog = false }) {
             GlassDispersionCard(
                 hazeState = hazeState,
                 cornerRadius = 24.dp,
@@ -342,7 +334,7 @@ fun TinyVocaModelCard(
                                 .background(colors.error.copy(alpha = 0.2f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = colors.error, modifier = Modifier.size(20.dp))
+                            Icon(AppIcons.Delete, contentDescription = null, tint = colors.error, modifier = Modifier.size(20.dp))
                         }
                         Text(
                             text = "Delete TinyVoca Model?",

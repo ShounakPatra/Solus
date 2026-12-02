@@ -34,7 +34,8 @@ class OnnxBertEmbeddingEngine(
     private val intraOpThreads: Int = 2,
     private val idleReleaseMillis: Long = 60_000L,
     private val calibrationFloor: Float = 0f,
-    private val calibrationSpan: Float = 1f
+    private val calibrationSpan: Float = 1f,
+    private val appContext: android.content.Context? = null
 ) : SemanticEmbeddingEngine {
 
     private val environment by lazy { OrtEnvironment.getEnvironment() }
@@ -59,6 +60,14 @@ class OnnxBertEmbeddingEngine(
         if (texts.isEmpty()) return emptyList()
         return withContext(Dispatchers.Default) {
             sessionMutex.withLock {
+                com.shounak.localmeshai.utils.NativeBreadcrumbStore.record(
+                    context = appContext,
+                    lastAction = "rag_embed",
+                    activeModelName = algorithmId,
+                    modelFormat = "ONNX",
+                    activeBackend = "CPU",
+                    contextWindow = maxTokens
+                )
                 try {
                     val (ortSession, tk) = openLocked()
                     ensureActive() // Cold session creation can outlive the interactive caller's deadline.
@@ -81,6 +90,7 @@ class OnnxBertEmbeddingEngine(
                     }
                     results.map { it ?: FloatArray(dimension) }
                 } finally {
+                    com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(appContext)
                     scheduleRelease()
                 }
             }

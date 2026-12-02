@@ -40,27 +40,51 @@ data class T2iDeviceEligibility(
 @Immutable
 sealed interface ImageGenerationState {
     data object Idle : ImageGenerationState
-    data object CheckingRam : ImageGenerationState
-    data object UnloadingChatModel : ImageGenerationState
-    data class LoadingEngine(val modelName: String) : ImageGenerationState
+    data class CheckingRam(val width: Int = 512, val height: Int = 512) : ImageGenerationState
+    data class UnloadingChatModel(val width: Int = 512, val height: Int = 512) : ImageGenerationState
+    data class LoadingEngine(val modelName: String, val width: Int = 512, val height: Int = 512) : ImageGenerationState
     data class Generating(
         val prompt: String,
         val seed: Long,
         val width: Int,
         val height: Int,
         val elapsedMs: Long,
-        val modelName: String
+        val modelName: String,
+        val stageLabel: String = "Generating ${width}×${height} image…",
+        val detailLabel: String? = null,
+        val stepIndex: Int = 0,
+        val totalSteps: Int = 0,
+        val progressFraction: Float? = null
     ) : ImageGenerationState
 
     data class Completed(
         val imagePath: String,
         val seed: Long,
         val elapsedMs: Long,
-        val modelName: String
+        val modelName: String,
+        val stageTimingsSummary: String? = null
     ) : ImageGenerationState
 
     data object Cancelled : ImageGenerationState
     data class Failed(val message: String) : ImageGenerationState
+
+    val targetWidth: Int
+        get() = when (this) {
+            is CheckingRam -> width
+            is UnloadingChatModel -> width
+            is LoadingEngine -> width
+            is Generating -> width
+            else -> 512
+        }
+
+    val targetHeight: Int
+        get() = when (this) {
+            is CheckingRam -> height
+            is UnloadingChatModel -> height
+            is LoadingEngine -> height
+            is Generating -> height
+            else -> 512
+        }
 
     val isActive: Boolean
         get() = this is CheckingRam || this is UnloadingChatModel || this is LoadingEngine || this is Generating
@@ -68,10 +92,10 @@ sealed interface ImageGenerationState {
     val statusText: String?
         get() = when (this) {
             Idle -> null
-            CheckingRam -> "Checking device memory…"
-            UnloadingChatModel -> "Unloading chat model…"
+            is CheckingRam -> "Checking device memory…"
+            is UnloadingChatModel -> "Unloading chat model…"
             is LoadingEngine -> "Loading ${modelName}…"
-            is Generating -> "Generating ${width}×${height} image…"
+            is Generating -> stageLabel
             is Completed -> "Generated in ${elapsedMs / 1000.0}s"
             Cancelled -> "Generation cancelled"
             is Failed -> message

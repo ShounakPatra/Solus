@@ -13,11 +13,10 @@ import org.junit.Test
 class NpuCapabilityDetectorTest {
 
     @Test
-    fun `detects Qualcomm SM7450 and SM8650 NPU in npu flavor when QNN libraries are present`() {
+    fun `detects Qualcomm SM7450 and SM8650 NPU when QNN libraries are present`() {
         val sm8650 = NpuCapabilityDetector.evaluate(
             manufacturer = "QUALCOMM",
             socModel = "SM8650",
-            isNpuFlavor = true,
             hasQnnLibs = true,
             hasHexagonGgufBackend = true,
             hasNeuroPilotLibs = false,
@@ -28,12 +27,11 @@ class NpuCapabilityDetectorTest {
         assertTrue(sm8650.litertLm.supported)
         assertTrue(sm8650.gguf.supported)
         assertTrue(sm8650.onnx.supported)
-        assertEquals("Qualcomm NPU", sm8650.primaryBadgeLabel)
+        assertEquals("Hexagon NPU (SM8650)", sm8650.primaryBadgeLabel)
 
         val sm7450 = NpuCapabilityDetector.evaluate(
             manufacturer = "QTI",
             socModel = "SM7450",
-            isNpuFlavor = true,
             hasQnnLibs = true,
             hasHexagonGgufBackend = false,
             hasNeuroPilotLibs = false,
@@ -51,7 +49,6 @@ class NpuCapabilityDetectorTest {
             manufacturer = "Mediatek",
             socModel = "MT6878",
             cpuInfoHardware = "MT6878",
-            isNpuFlavor = true,
             hasQnnLibs = false,
             hasHexagonGgufBackend = false,
             hasNeuroPilotLibs = true,
@@ -59,7 +56,7 @@ class NpuCapabilityDetectorTest {
         )
         assertEquals(NpuVendor.MEDIATEK, mt6878.vendor)
         assertEquals("MediaTek MT6878", mt6878.chipsetName)
-        assertEquals("MediaTek NPU", mt6878.primaryBadgeLabel)
+        assertEquals("MediaTek NPU 655", mt6878.primaryBadgeLabel)
         assertTrue(mt6878.litertLm.supported)
         assertFalse(mt6878.gguf.supported)
         assertEquals(NpuBackendSupport.UNSUPPORTED_SOC, mt6878.gguf.status)
@@ -68,15 +65,14 @@ class NpuCapabilityDetectorTest {
         val mt6989 = NpuCapabilityDetector.evaluate(
             manufacturer = "",
             socModel = "mt6989",
-            isNpuFlavor = false,
             hasQnnLibs = false,
             hasHexagonGgufBackend = false,
             hasNeuroPilotLibs = true,
             hasOrtQnnEp = false
         )
         assertEquals(NpuVendor.MEDIATEK, mt6989.vendor)
-        assertFalse(mt6989.litertLm.supported)
-        assertEquals(NpuBackendSupport.PROPRIETARY_SDK_DISABLED_IN_FOSS, mt6989.litertLm.status)
+        assertTrue(mt6989.litertLm.supported)
+        assertEquals("MediaTek APU 790", mt6989.primaryBadgeLabel)
     }
 
     @Test
@@ -84,7 +80,6 @@ class NpuCapabilityDetectorTest {
         val tensor = NpuCapabilityDetector.evaluate(
             manufacturer = "Google",
             socModel = "Tensor G3",
-            isNpuFlavor = true,
             hasQnnLibs = true,
             hasHexagonGgufBackend = true,
             hasNeuroPilotLibs = true,
@@ -93,11 +88,11 @@ class NpuCapabilityDetectorTest {
         assertEquals(NpuVendor.NONE, tensor.vendor)
         assertFalse(tensor.anyNpuSupported)
         assertEquals(NpuBackendSupport.UNSUPPORTED_SOC, tensor.litertLm.status)
+        assertEquals("Google", tensor.exactNpuName)
 
         val exynos = NpuCapabilityDetector.evaluate(
             manufacturer = "Samsung",
             socModel = "s5e9945",
-            isNpuFlavor = true,
             hasQnnLibs = false,
             hasHexagonGgufBackend = false,
             hasNeuroPilotLibs = false,
@@ -105,35 +100,74 @@ class NpuCapabilityDetectorTest {
         )
         assertEquals(NpuVendor.NONE, exynos.vendor)
         assertFalse(exynos.anyNpuSupported)
+        assertEquals("Samsung", exynos.exactNpuName)
     }
 
     @Test
-    fun `crash guard blacklists NPU after native driver abort and RuntimeExecutionPolicy falls back to Vulkan GPU then CPU`() {
+    fun `image generation states preserve target dimensions for preview sizing`() {
+        val unloading = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(256, 256)
+        assertEquals(256, unloading.targetWidth)
+        assertEquals(256, unloading.targetHeight)
+
+        val loading = com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine("MiniT2I", 512, 768)
+        assertEquals(512, loading.targetWidth)
+        assertEquals(768, loading.targetHeight)
+    }
+
+    @Test
+    fun `NPU keeps option enabled with clearable initial or post-failure warning until NPU succeeds`() {
         val prefs = InMemorySharedPreferences()
         val crashState = InitCrashState(prefs)
 
-        crashState.markNpuStarted("gemma4_e2b")
+        // Before first clean NPU run, NPU is NOT blocked and shows initial warning.
         assertFalse(crashState.isNpuBlocked("gemma4_e2b"))
+        assertTrue(crashState.shouldShowNpuWarning("gemma4_e2b"))
+        assertFalse(crashState.hadNpuFailure("gemma4_e2b"))
+
+        crashState.markNpuStarted("gemma4_e2b")
         // Simulate process abort mid-init -> next launch calls recoverNpuCrash()
         val recovered = crashState.recoverNpuCrash()
         assertEquals("gemma4_e2b", recovered)
-        assertTrue(crashState.isNpuBlocked("gemma4_e2b"))
-        // Main model block list remains unaffected so Vulkan GPU / CPU fallback still runs automatically!
+        // NPU must STILL remain enabled (never blacklisted), and general crash guard stays untouched.
+        assertFalse(crashState.isNpuBlocked("gemma4_e2b"))
         assertFalse(crashState.isBlocked("gemma4_e2b"))
+        assertTrue(crashState.hadNpuFailure("gemma4_e2b"))
+        assertTrue(crashState.shouldShowNpuWarning("gemma4_e2b"))
         assertNull(crashState.recoverNpuCrash())
 
-        val snapshotAfterCrash = NpuCapabilityDetector.evaluate(
+        val snapshotWithWarning = NpuCapabilityDetector.evaluate(
             manufacturer = "Qualcomm",
             socModel = "SM8650",
-            isNpuFlavor = true,
             hasQnnLibs = true,
             hasHexagonGgufBackend = true,
             hasNeuroPilotLibs = false,
             hasOrtQnnEp = true,
-            npuCrashBlacklisted = crashState.isNpuBlocked("gemma4_e2b")
+            npuNeedsWarning = crashState.shouldShowNpuWarning("gemma4_e2b"),
+            npuHadEarlierFailure = crashState.hadNpuFailure("gemma4_e2b")
         )
-        assertFalse(snapshotAfterCrash.litertLm.supported)
-        assertEquals(NpuBackendSupport.CRASH_GUARD_BLACKLISTED, snapshotAfterCrash.litertLm.status)
+        assertTrue(snapshotWithWarning.litertLm.supported)
+        assertFalse(snapshotWithWarning.hasNpuWarning)
+        assertNull(snapshotWithWarning.npuWarningMessage)
+
+        // Once NPU succeeds cleanly without crashing, warning disappears permanently.
+        crashState.markNpuStarted("gemma4_e2b")
+        crashState.markNpuSucceeded("gemma4_e2b")
+        assertFalse(crashState.shouldShowNpuWarning("gemma4_e2b"))
+        assertFalse(crashState.hadNpuFailure("gemma4_e2b"))
+
+        val snapshotCleared = NpuCapabilityDetector.evaluate(
+            manufacturer = "Qualcomm",
+            socModel = "SM8650",
+            hasQnnLibs = true,
+            hasHexagonGgufBackend = true,
+            hasNeuroPilotLibs = false,
+            hasOrtQnnEp = true,
+            npuNeedsWarning = crashState.shouldShowNpuWarning("gemma4_e2b"),
+            npuHadEarlierFailure = crashState.hadNpuFailure("gemma4_e2b")
+        )
+        assertTrue(snapshotCleared.litertLm.supported)
+        assertFalse(snapshotCleared.hasNpuWarning)
+        assertNull(snapshotCleared.npuWarningMessage)
 
         // Policy priority: NPU -> Vulkan GPU -> ARM CPU
         val autoNpu = RuntimeExecutionPolicy.selectAcceleratedBackend(
@@ -142,15 +176,16 @@ class NpuCapabilityDetectorTest {
             npuBlocked = false,
             gpuQualified = true,
             gpuBlocked = false,
-            vendor = NpuVendor.MEDIATEK
+            vendor = NpuVendor.MEDIATEK,
+            npuBadgeLabel = "MediaTek NPU 655"
         )
         assertEquals(AcceleratedBackendPreference.NPU, autoNpu.backend)
-        assertEquals("MediaTek NPU", autoNpu.displayLabel)
+        assertEquals("MediaTek NPU 655", autoNpu.displayLabel)
 
         val fallbackToGpu = RuntimeExecutionPolicy.selectAcceleratedBackend(
             preferredBackend = "AUTO",
-            npuCapable = true,
-            npuBlocked = crashState.isNpuBlocked("gemma4_e2b"),
+            npuCapable = false,
+            npuBlocked = false,
             gpuQualified = true,
             gpuBlocked = false,
             vendor = NpuVendor.QUALCOMM
@@ -168,7 +203,7 @@ class NpuCapabilityDetectorTest {
         )
         assertEquals(AcceleratedBackendPreference.CPU, fallbackToCpu.backend)
 
-        // SpeedTuner selection respects NPU capability & blacklist
+        // SpeedTuner selection respects NPU capability
         assertEquals(
             InferenceBackend.LITERT_NPU,
             RuntimeSpeedTuner.selectLiteRtBackend(
@@ -182,21 +217,12 @@ class NpuCapabilityDetectorTest {
         assertEquals(
             InferenceBackend.LITERT_GPU,
             RuntimeSpeedTuner.selectLiteRtBackend(
-                receiptBackend = null,
+                receiptBackend = "GPU",
                 gpuVetoed = false,
                 gpuProbeBlocked = false,
                 npuSupported = true,
                 npuBlocked = true
-            ).let {
-                // With receipt=null and npuBlocked=true, falls back to CPU unless receipt="GPU"
-                RuntimeSpeedTuner.selectLiteRtBackend(
-                    receiptBackend = "GPU",
-                    gpuVetoed = false,
-                    gpuProbeBlocked = false,
-                    npuSupported = true,
-                    npuBlocked = true
-                )
-            }
+            )
         )
     }
 
@@ -222,6 +248,71 @@ class NpuCapabilityDetectorTest {
         val cpuStep = RuntimeExecutionPolicy.nextRecoveryIdentity(gpuStep!!, IllegalStateException("Vulkan init failed"))
         assertEquals("CPU", cpuStep?.backendPreference)
         assertEquals(0, cpuStep?.gpuLayers)
+    }
+
+    @Test
+    fun `resolves exact MediaTek and Qualcomm NPU hardware names and normalizes session engine preferences`() {
+        val mt6991 = NpuCapabilityDetector.evaluate(
+            manufacturer = "MediaTek",
+            socModel = "MT6991",
+            hasQnnLibs = false,
+            hasHexagonGgufBackend = false,
+            hasNeuroPilotLibs = true,
+            hasOrtQnnEp = false
+        )
+        assertEquals("MediaTek NPU 890", mt6991.primaryBadgeLabel)
+
+        val mt6989 = NpuCapabilityDetector.evaluate(
+            manufacturer = "MediaTek",
+            socModel = "MT6989",
+            hasQnnLibs = false,
+            hasHexagonGgufBackend = false,
+            hasNeuroPilotLibs = true,
+            hasOrtQnnEp = false
+        )
+        assertEquals("MediaTek APU 790", mt6989.primaryBadgeLabel)
+
+        assertEquals("NPU", RuntimeExecutionPolicy.resolveSessionEnginePreference("MediaTek APU 790", "AUTO"))
+        assertEquals("VULKAN", RuntimeExecutionPolicy.resolveSessionEnginePreference("Vulkan GPU", "AUTO"))
+        assertEquals("CPU", RuntimeExecutionPolicy.resolveSessionEnginePreference("XNNPACK CPU", "AUTO"))
+        assertEquals("VULKAN", RuntimeExecutionPolicy.resolveSessionEnginePreference(null, "VULKAN", "CPU"))
+        assertEquals("CPU", RuntimeExecutionPolicy.resolveSessionEnginePreference(null, "AUTO", "CPU"))
+
+        val prefs = InMemorySharedPreferences()
+        val settings = com.shounak.localmeshai.utils.AppSettings(prefs)
+        settings.updateSettings { it.copy(llamaBackendPreference = "CPU") }
+        assertEquals("CPU", settings.settings.value.llamaBackendPreference)
+        settings.resetBackendPreferenceToAutoForLaunch()
+        assertEquals("AUTO", settings.settings.value.llamaBackendPreference)
+
+        val textSession = com.shounak.localmeshai.ui.viewmodels.ChatSession(
+            id = "s-1",
+            title = "Test",
+            messages = listOf(com.shounak.localmeshai.ui.viewmodels.ChatMessage(text = "hi", isUser = true)),
+            updatedAt = 123L,
+            backendPreference = "VULKAN"
+        )
+        val restoredText = com.shounak.localmeshai.data.SessionCodec.decodeChatSessions(
+            com.shounak.localmeshai.data.SessionCodec.encodeChatSessions(listOf(textSession))
+        ).single()
+        assertEquals("VULKAN", restoredText.backendPreference)
+
+        val visionSession = com.shounak.localmeshai.ui.viewmodels.VisionChatSession(
+            id = "v-1",
+            title = "Vision",
+            question = "what?",
+            answer = "cat",
+            updatedAt = 456L,
+            messages = listOf(
+                com.shounak.localmeshai.ui.viewmodels.VisionChatMessage("what?", true),
+                com.shounak.localmeshai.ui.viewmodels.VisionChatMessage("cat", false)
+            ),
+            backendPreference = "NPU"
+        )
+        val restoredVision = com.shounak.localmeshai.data.SessionCodec.decodeVisionSessions(
+            com.shounak.localmeshai.data.SessionCodec.encodeVisionSessions(listOf(visionSession))
+        ).single()
+        assertEquals("NPU", restoredVision.backendPreference)
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

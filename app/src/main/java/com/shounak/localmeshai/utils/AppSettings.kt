@@ -25,6 +25,7 @@ data class AppSettingsData(
     val enabledToolSkills: Set<String> = setOf("calculator", "get_current_datetime", "search_documents"),
     val customToolSkills: String = "[]",
     val enableRag: Boolean = false,
+    val enableVlmEnhancedRag: Boolean = true,
     val ragTopK: Int = 3,
     val ragMinSimilarity: Float = 0.35f,
     /** RAG embedder: "universal-fnv1a-384" (built-in lexical) or an EmbeddingModels id. */
@@ -50,7 +51,16 @@ data class AppSettingsData(
     val ttsSpeed: Float = 1.0f, // 1.0x, 1.25x, 1.5x
     val enableVoiceLiveHighlight: Boolean = false,
     // Automatic Chat Backup
-    val enableAutoChatBackup: Boolean = true
+    val enableAutoChatBackup: Boolean = true,
+    // Local OpenAI-Compatible API Server
+    val localApiEnabled: Boolean = false,
+    val localApiAllowLan: Boolean = false,
+    val localApiPort: Int = com.shounak.localmeshai.models.state.DEFAULT_LOCAL_API_PORT,
+    val localApiBearerToken: String = "",
+    // Model Context Protocol (MCP) Client
+    val mcpEnabled: Boolean = false,
+    val mcpEndpointsJson: String = "[]",
+    val approvedMcpTools: Set<String> = emptySet()
 )
 
 class AppSettings internal constructor(
@@ -86,6 +96,7 @@ class AppSettings internal constructor(
                 runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it) }.isSuccess
             } ?: "[]",
             enableRag = prefs.getBoolean(KEY_ENABLE_RAG, false),
+            enableVlmEnhancedRag = prefs.getBoolean(KEY_ENABLE_VLM_ENHANCED_RAG, true),
             ragTopK = prefs.getInt(KEY_RAG_TOP_K, 3),
             ragMinSimilarity = prefs.getFloat(KEY_RAG_MIN_SIMILARITY, 0.35f).let {
                 if (it.isFinite() && it in 0.25f..1f) it else 0.35f
@@ -108,14 +119,47 @@ class AppSettings internal constructor(
             ttsVoice = prefs.getString(KEY_TTS_VOICE, "F2") ?: "F2",
             ttsSpeed = prefs.getFloat(KEY_TTS_SPEED, 1.0f),
             enableVoiceLiveHighlight = prefs.getBoolean(KEY_ENABLE_VOICE_LIVE_HIGHLIGHT, false),
-            enableAutoChatBackup = prefs.getBoolean(KEY_ENABLE_AUTO_CHAT_BACKUP, true)
+            enableAutoChatBackup = prefs.getBoolean(KEY_ENABLE_AUTO_CHAT_BACKUP, true),
+            localApiEnabled = prefs.getBoolean(KEY_LOCAL_API_ENABLED, false),
+            localApiAllowLan = prefs.getBoolean(KEY_LOCAL_API_ALLOW_LAN, false),
+            localApiPort = prefs.getInt(
+                KEY_LOCAL_API_PORT,
+                com.shounak.localmeshai.models.state.DEFAULT_LOCAL_API_PORT
+            ).coerceIn(
+                com.shounak.localmeshai.models.state.MIN_LOCAL_API_PORT,
+                com.shounak.localmeshai.models.state.MAX_LOCAL_API_PORT
+            ),
+            localApiBearerToken = (prefs.getString(KEY_LOCAL_API_BEARER_TOKEN, "") ?: "").ifBlank {
+                com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken().also { generated ->
+                    prefs.edit().putString(KEY_LOCAL_API_BEARER_TOKEN, generated).apply()
+                }
+            },
+            mcpEnabled = prefs.getBoolean(KEY_MCP_ENABLED, false),
+            mcpEndpointsJson = prefs.getString(KEY_MCP_ENDPOINTS_JSON, "[]")?.takeIf {
+                runCatching { com.shounak.localmeshai.models.state.McpConfigCodec.decode(it) }.isSuccess
+            } ?: "[]",
+            approvedMcpTools = prefs.getStringSet(KEY_APPROVED_MCP_TOOLS, emptySet())?.toSet().orEmpty()
         )
     }
 
     @Synchronized fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
-        val updated = transform(_settings.value).let { it.copy(huggingFaceToken = it.huggingFaceToken.trim(), enabledToolSkills = it.enabledToolSkills.toSet()) }
+        val updated = transform(_settings.value).let {
+            it.copy(
+                huggingFaceToken = it.huggingFaceToken.trim(),
+                enabledToolSkills = it.enabledToolSkills.toSet(),
+                localApiPort = it.localApiPort.coerceIn(
+                    com.shounak.localmeshai.models.state.MIN_LOCAL_API_PORT,
+                    com.shounak.localmeshai.models.state.MAX_LOCAL_API_PORT
+                ),
+                localApiBearerToken = it.localApiBearerToken.trim().ifBlank {
+                    com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken()
+                },
+                approvedMcpTools = it.approvedMcpTools.toSet()
+            )
+        }
         require(updated.enabledToolSkills.size <= 64 && updated.enabledToolSkills.all { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }) { "Invalid skill IDs" }
         com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(updated.customToolSkills)
+        com.shounak.localmeshai.models.state.McpConfigCodec.decode(updated.mcpEndpointsJson)
         if (updated.huggingFaceToken != _settings.value.huggingFaceToken) tokenStore.write(updated.huggingFaceToken)
         prefs.edit()
             .putBoolean(KEY_DARK_MODE, updated.enableDarkMode)
@@ -135,6 +179,7 @@ class AppSettings internal constructor(
             .putStringSet(KEY_TOOL_SKILLS, updated.enabledToolSkills.toSet())
             .putString(KEY_CUSTOM_SKILLS, updated.customToolSkills)
             .putBoolean(KEY_ENABLE_RAG, updated.enableRag)
+            .putBoolean(KEY_ENABLE_VLM_ENHANCED_RAG, updated.enableVlmEnhancedRag)
             .putInt(KEY_RAG_TOP_K, updated.ragTopK)
             .putFloat(KEY_RAG_MIN_SIMILARITY, updated.ragMinSimilarity)
             .putString(KEY_RAG_EMBEDDING_MODEL, updated.ragEmbeddingModel)
@@ -156,12 +201,35 @@ class AppSettings internal constructor(
             .putFloat(KEY_TTS_SPEED, updated.ttsSpeed)
             .putBoolean(KEY_ENABLE_VOICE_LIVE_HIGHLIGHT, updated.enableVoiceLiveHighlight)
             .putBoolean(KEY_ENABLE_AUTO_CHAT_BACKUP, updated.enableAutoChatBackup)
+            .putBoolean(KEY_LOCAL_API_ENABLED, updated.localApiEnabled)
+            .putBoolean(KEY_LOCAL_API_ALLOW_LAN, updated.localApiAllowLan)
+            .putInt(KEY_LOCAL_API_PORT, updated.localApiPort)
+            .putString(KEY_LOCAL_API_BEARER_TOKEN, updated.localApiBearerToken)
+            .putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
+            .putString(KEY_MCP_ENDPOINTS_JSON, updated.mcpEndpointsJson)
+            .putStringSet(KEY_APPROVED_MCP_TOOLS, updated.approvedMcpTools.toSet())
             .apply()
         _settings.value = updated
     }
 
+    @Synchronized fun regenerateLocalApiBearerToken(): String {
+        val next = com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken()
+        updateSettings { it.copy(localApiBearerToken = next) }
+        return next
+    }
+
     fun setEnableVoiceLiveHighlight(enabled: Boolean) {
         updateSettings { it.copy(enableVoiceLiveHighlight = enabled) }
+    }
+
+    /** Every fresh app launch starts on Auto until the user picks a backend or opens an older chat. */
+    @Synchronized internal fun resetBackendPreferenceToAutoForLaunch() {
+        if (_settings.value.llamaBackendPreference != "AUTO" ||
+            prefs.getString(KEY_LLAMA_BACKEND_PREF, "AUTO") != "AUTO"
+        ) {
+            prefs.edit().putString(KEY_LLAMA_BACKEND_PREF, "AUTO").apply()
+            _settings.value = _settings.value.copy(llamaBackendPreference = "AUTO")
+        }
     }
 
     /** Called off the UI thread before retiring the previous persisted RAG index. */
@@ -190,6 +258,7 @@ class AppSettings internal constructor(
         private const val KEY_TOOL_SKILLS = "enabled_tool_skills"
         private const val KEY_CUSTOM_SKILLS = "custom_tool_skills"
         private const val KEY_ENABLE_RAG = "enable_rag"
+        private const val KEY_ENABLE_VLM_ENHANCED_RAG = "enable_vlm_enhanced_rag"
         private const val KEY_RAG_TOP_K = "rag_top_k"
         private const val KEY_RAG_MIN_SIMILARITY = "rag_min_similarity"
         private const val KEY_RAG_EMBEDDING_MODEL = "rag_embedding_model"
@@ -211,6 +280,13 @@ class AppSettings internal constructor(
         private const val KEY_TTS_SPEED = "tts_speed"
         private const val KEY_ENABLE_VOICE_LIVE_HIGHLIGHT = "enable_voice_live_highlight"
         private const val KEY_ENABLE_AUTO_CHAT_BACKUP = "enable_auto_chat_backup"
+        private const val KEY_LOCAL_API_ENABLED = "local_api_enabled"
+        private const val KEY_LOCAL_API_ALLOW_LAN = "local_api_allow_lan"
+        private const val KEY_LOCAL_API_PORT = "local_api_port"
+        private const val KEY_LOCAL_API_BEARER_TOKEN = "local_api_bearer_token"
+        private const val KEY_MCP_ENABLED = "mcp_enabled"
+        private const val KEY_MCP_ENDPOINTS_JSON = "mcp_endpoints_json"
+        private const val KEY_APPROVED_MCP_TOOLS = "approved_mcp_tools"
 
         const val DEFAULT_TEMPERATURE = 0.7f
         const val DEFAULT_TOP_P = 0.90f
@@ -223,7 +299,10 @@ class AppSettings internal constructor(
 
         fun getInstance(context: Context): AppSettings {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: AppSettings(context).also { INSTANCE = it }
+                INSTANCE ?: AppSettings(context).also {
+                    it.resetBackendPreferenceToAutoForLaunch()
+                    INSTANCE = it
+                }
             }
         }
     }

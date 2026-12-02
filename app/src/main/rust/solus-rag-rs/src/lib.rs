@@ -8,6 +8,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod workspace;
+
 // ============================================================================
 // Wire Codec (matches rustanything.RustAnythingWire)
 // ============================================================================
@@ -448,6 +450,27 @@ pub fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
     (dot / denom).clamp(-1.0, 1.0)
 }
 
+pub fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || b.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    let mut mag_a = 0.0_f64;
+    let mut mag_b = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xd = x as f64;
+        let yd = y as f64;
+        dot += xd * yd;
+        mag_a += xd * xd;
+        mag_b += yd * yd;
+    }
+    let denom = mag_a.sqrt() * mag_b.sqrt();
+    if denom <= 1e-9 {
+        return 0.0;
+    }
+    (dot / denom).clamp(-1.0, 1.0) as f32
+}
+
 // ============================================================================
 // 3. Universal Semantic Embedding
 // ============================================================================
@@ -666,17 +689,97 @@ pub fn score_relevance(query: &str, content: &str) -> f64 {
     (matches as f64) / (query_words.len() as f64)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalityCue {
+    Image,
+    Table,
+    Equation,
+}
+
+fn classify_word_cue(word: &str) -> Option<ModalityCue> {
+    match word {
+        "figure" | "fig" | "figures" | "chart" | "charts" | "diagram" | "diagrams"
+        | "graph" | "graphs" | "plot" | "plots" | "image" | "images" | "photo"
+        | "photos" | "screenshot" | "screenshots" | "illustration" | "illustrations"
+        | "visual" | "visuals" | "picture" | "pictures" => Some(ModalityCue::Image),
+        "table" | "tables" | "tabular" | "column" | "columns" | "row" | "rows"
+        | "spreadsheet" | "spreadsheets" | "csv" | "grid" => Some(ModalityCue::Table),
+        "equation" | "equations" | "formula" | "formulas" | "formulae" | "latex"
+        | "theorem" | "proof" | "derivation" | "math" | "mathematical" => Some(ModalityCue::Equation),
+        _ => None,
+    }
+}
+
+fn normalize_block_cue(block_type: &str) -> Option<ModalityCue> {
+    match block_type.trim().to_ascii_lowercase().as_str() {
+        "image" => Some(ModalityCue::Image),
+        "table" => Some(ModalityCue::Table),
+        "equation" => Some(ModalityCue::Equation),
+        _ => None,
+    }
+}
+
+/// Computes a gentle deterministic boost when a query asks for a visual, tabular, or math cue
+/// that aligns with [block_type]. Only boosts un-matched chunks when the query is purely a
+/// modality request (no non-cue topical keywords), preventing false positives on unrelated blocks.
+pub fn modality_boost_for_score(query: &str, block_type: &str, base_score: f64) -> f64 {
+    let target_cue = match normalize_block_cue(block_type) {
+        Some(c) => c,
+        None => return 0.0,
+    };
+    let words = significant_query_words(query);
+    if words.is_empty() {
+        return 0.0;
+    }
+    let mut has_matching_cue = false;
+    let mut has_non_cue_topic = false;
+    for w in &words {
+        match classify_word_cue(w) {
+            Some(cue) if cue == target_cue => has_matching_cue = true,
+            Some(_) => {}
+            None => has_non_cue_topic = true,
+        }
+    }
+    if !has_matching_cue {
+        return 0.0;
+    }
+    if base_score > 0.0 || !has_non_cue_topic {
+        0.12
+    } else {
+        0.0
+    }
+}
+
 struct BatchIndex {
     docs: Vec<HashSet<String>>,
+    block_types: Vec<String>,
 }
 
 impl BatchIndex {
     fn from_items(items: Vec<String>) -> Self {
-        let docs = items
+        let len = items.len();
+        Self::from_items_with_modalities(items, vec!["text".to_owned(); len])
+    }
+
+    fn from_items_with_modalities(items: Vec<String>, block_types: Vec<String>) -> Self {
+        let docs: Vec<HashSet<String>> = items
             .into_par_iter()
             .map(|text| extract_words(&text).into_iter().collect())
             .collect();
-        Self { docs }
+        let mut normalized_types = Vec::with_capacity(docs.len());
+        for i in 0..docs.len() {
+            normalized_types.push(
+                block_types
+                    .get(i)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "text".to_owned()),
+            );
+        }
+        Self {
+            docs,
+            block_types: normalized_types,
+        }
     }
 
     fn has_lexical_evidence_all(&self, query: &str) -> Vec<bool> {
@@ -701,7 +804,8 @@ impl BatchIndex {
         let denom = query_words.len() as f64;
         self.docs
             .par_iter()
-            .map(|doc| {
+            .enumerate()
+            .map(|(idx, doc)| {
                 let mut total = 0.0f64;
                 for q in &query_words {
                     if doc.contains(q) {
@@ -718,7 +822,10 @@ impl BatchIndex {
                         total += best_prefix;
                     }
                 }
-                total / denom
+                let base = total / denom;
+                let block_type = self.block_types.get(idx).map(String::as_str).unwrap_or("text");
+                let boost = modality_boost_for_score(query, block_type, base);
+                (base + boost).min(1.0)
             })
             .collect()
     }
@@ -1149,7 +1256,13 @@ pub extern "system" fn Java_rustanything_RagRsNative_call(
                 let res = plan_library_document_id(&entry_ids, &is_user, &paths, &rag_ids, turn_id);
                 Ok(serde_json::json!({ "ok": res }))
             }
-            other => Err(format!("UnsupportedOperationException: Unknown RagRsNative call '{other}'")),
+            other => {
+                if let Some(ws_res) = workspace::dispatch_workspace_call(other, arr)? {
+                    Ok(ws_res)
+                } else {
+                    Err(format!("UnsupportedOperationException: Unknown RagRsNative call '{other}'"))
+                }
+            }
         }
     }));
 
@@ -1190,6 +1303,43 @@ pub extern "system" fn Java_com_shounak_localmeshai_rag_ScoreRelevanceBatch_nNew
         }
         Err(_) => {
             let _ = env.throw_new("java/lang/RuntimeException", "Panic in ScoreRelevanceBatch.nNew");
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_shounak_localmeshai_rag_ScoreRelevanceBatch_nNewWithModalities(
+    mut env: JNIEnv,
+    _: JClass,
+    items: JObjectArray,
+    block_types: JObjectArray,
+) -> jlong {
+    match catch_unwind(AssertUnwindSafe(|| -> Result<jlong, RustErr> {
+        let vec = read_string_array(&mut env, &items)?;
+        let types = if block_types.is_null() {
+            vec!["text".to_owned(); vec.len()]
+        } else {
+            read_string_array(&mut env, &block_types)?
+        };
+        let handle = NEXT_BATCH_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let idx = BatchIndex::from_items_with_modalities(vec, types);
+        batch_store()
+            .lock()
+            .map_err(|_| RustErr::illegal_state("Batch store lock poisoned"))?
+            .insert(handle, idx);
+        Ok(handle)
+    })) {
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => {
+            let _ = env.throw_new("java/lang/RuntimeException", e.message);
+            0
+        }
+        Err(_) => {
+            let _ = env.throw_new(
+                "java/lang/RuntimeException",
+                "Panic in ScoreRelevanceBatch.nNewWithModalities",
+            );
             0
         }
     }
@@ -1356,6 +1506,25 @@ mod tests {
         assert_eq!(ev, vec![false, true, false]);
         let scores = idx.score_all("rust ownership");
         assert!(scores[1] > scores[2] && scores[2] > scores[0]);
+    }
+
+    #[test]
+    fn modality_boost_prefers_matching_visual_and_tabular_blocks() {
+        let idx = BatchIndex::from_items_with_modalities(
+            vec![
+                "Quarter Q1 latency overview in prose.".into(),
+                "[Page 2, Figure] Caption: Quarter Q1 latency bar graph".into(),
+                "| Quarter | Latency |\n| Q1 | 12ms |".into(),
+            ],
+            vec!["text".into(), "image".into(), "table".into()],
+        );
+        let figure_scores = idx.score_all("chart showing Q1 latency");
+        assert!(figure_scores[1] > figure_scores[0]);
+        assert!(figure_scores[1] > figure_scores[2]);
+
+        let table_scores = idx.score_all("table with Q1 latency");
+        assert!(table_scores[2] > table_scores[0]);
+        assert!(table_scores[2] > table_scores[1]);
     }
 
     #[test]

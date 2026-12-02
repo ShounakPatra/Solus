@@ -7,6 +7,10 @@ import com.shounak.localmeshai.rag.embedding.EmbeddingModels
 import com.shounak.localmeshai.rag.embedding.SemanticEmbeddingEngine
 import com.shounak.localmeshai.rag.embedding.UniversalSemanticEmbeddingEngine
 import com.shounak.localmeshai.rag.embedding.VectorEmbedding
+import com.shounak.localmeshai.rag.parsing.ContentBlockType
+import com.shounak.localmeshai.rag.parsing.MultimodalBlockFormatter
+import com.shounak.localmeshai.rag.parsing.MultimodalContentBlock
+import com.shounak.localmeshai.rag.parsing.MultimodalDocumentExtractor
 import com.shounak.localmeshai.rag.store.InMemoryRagVectorStore
 import com.shounak.localmeshai.rag.store.RagChunkRecord
 import com.shounak.localmeshai.rag.store.RagDocumentSummary
@@ -255,31 +259,47 @@ class RagManager(
         )
 
         try {
+            val resolvedDocId = targetDocumentId ?: UUID.randomUUID().toString()
+            val mediaDir = ragMediaDir(resolvedDocId)
             var extractionError: String? = null
-            val extractedText = DocumentTextExtractor.extract(
-                context = ctx,
-                uri = uri,
-                fileName = fileName,
-                mimeType = mimeType,
-                budget = com.shounak.localmeshai.utils.DocumentExtractionBudget(
-                    maxExtractedChars = 200_000,
-                    limitDescription = "200,000 characters for RAG knowledge base",
-                    maxInputBytes = 20L * 1024L * 1024L
-                ),
-                onFailure = { extractionError = it }
-            )
+            val extracted = if (mediaDir != null) {
+                if (mediaDir.exists()) mediaDir.deleteRecursively()
+                MultimodalDocumentExtractor.extractFromUri(
+                    context = ctx,
+                    uri = uri,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    mediaOutputDir = mediaDir,
+                    onFailure = { extractionError = it }
+                )
+            } else {
+                val raw = DocumentTextExtractor.extract(
+                    context = ctx,
+                    uri = uri,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    budget = com.shounak.localmeshai.utils.DocumentExtractionBudget(
+                        maxExtractedChars = 200_000,
+                        limitDescription = "200,000 characters for RAG knowledge base",
+                        maxInputBytes = 20L * 1024L * 1024L
+                    ),
+                    onFailure = { extractionError = it }
+                )
+                MultimodalDocumentExtractor.extractStructuredText(raw, fileName)
+            }
 
-            val isExtractionError = extractedText.isBlank() || extractionError != null
+            val isExtractionError = extracted.blocks.isEmpty() || extractionError != null
 
             if (isExtractionError) {
-                val errorMsg = if (extractedText.isBlank()) {
-                    "No readable text could be extracted from $fileName"
+                mediaDir?.deleteRecursively()
+                val errorMsg = if (extracted.plainText.isBlank()) {
+                    extractionError ?: "No readable text could be extracted from $fileName"
                 } else {
-                    extractedText.take(160)
+                    extracted.plainText.take(160)
                 }
                 return@withContext RagIngestionResult(
                     success = false,
-                    documentId = targetDocumentId ?: "",
+                    documentId = resolvedDocId,
                     documentName = fileName,
                     chunkCount = 0,
                     totalCharacters = 0,
@@ -287,12 +307,16 @@ class RagManager(
                 )
             }
 
-            val indexed = ingestTextInternal(
+            val indexed = ingestBlocksLocked(
                 documentName = fileName,
-                content = extractedText,
-                targetDocumentId = targetDocumentId,
+                blocks = extracted.blocks,
+                rawContentForFingerprint = extracted.plainText,
+                targetDocumentId = resolvedDocId,
                 replacesSameUpload = replacesSameUpload
             )
+            if (!indexed.success) {
+                mediaDir?.deleteRecursively()
+            }
             if (indexed.success) {
                 try {
                     val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -497,6 +521,154 @@ class RagManager(
             )
         }
 
+        return RagIngestionResult(
+            success = true,
+            documentId = docId,
+            documentName = documentName,
+            chunkCount = records.size,
+            totalCharacters = trimmed.length,
+            message = "Successfully indexed ${records.size} chunks from $documentName"
+        )
+    }
+
+    private fun ragMediaRoot(): java.io.File? =
+        context?.filesDir?.let { java.io.File(it, "rag_media") }
+
+    internal fun ragMediaDir(documentId: String): java.io.File? =
+        ragMediaRoot()?.let { root ->
+            java.io.File(root, documentId.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "doc" })
+        }
+
+    private suspend fun ingestBlocksLocked(
+        documentName: String,
+        blocks: List<MultimodalContentBlock>,
+        rawContentForFingerprint: String,
+        targetDocumentId: String?,
+        replacesSameUpload: Boolean
+    ): RagIngestionResult = ingestionMutex.withLock {
+        val version = synchronized(mutationLock) { deletionVersion }
+        val trimmed = rawContentForFingerprint.trim()
+        if (trimmed.isEmpty() || blocks.isEmpty()) {
+            return RagIngestionResult(
+                success = false,
+                documentId = targetDocumentId ?: "",
+                documentName = documentName,
+                chunkCount = 0,
+                totalCharacters = 0,
+                message = "Document text is empty"
+            )
+        }
+        val fingerprint = computeContentFingerprint(trimmed)
+        val existingDocs = vectorStore.getDocuments()
+        val matchingDoc = existingDocs.firstOrNull {
+            targetDocumentId != null && it.documentId == targetDocumentId && it.contentFingerprint == fingerprint
+        }
+        if (matchingDoc != null) {
+            return RagIngestionResult(
+                success = true,
+                documentId = matchingDoc.documentId,
+                documentName = matchingDoc.documentName,
+                chunkCount = matchingDoc.chunkCount,
+                totalCharacters = matchingDoc.totalChars,
+                message = "Reused existing index for identical content ($documentName)"
+            )
+        }
+
+        val docId = targetDocumentId ?: UUID.randomUUID().toString()
+        if (docId in deletedDocumentIds()) return@withLock RagIngestionResult(false, docId, documentName, 0, 0, "This document was removed. Attach it again to create a new upload.")
+        val conflicting = targetDocumentId?.takeUnless { replacesSameUpload }
+            ?.let { id -> existingDocs.firstOrNull { it.documentId == id } }
+        if (conflicting != null) return refusedReplacement(conflicting.documentId, documentName)
+
+        data class BuiltChunk(
+            val text: String,
+            val sectionHeading: String?,
+            val blockType: String,
+            val pageIdx: Int,
+            val mediaPath: String?
+        )
+
+        val built = ArrayList<BuiltChunk>()
+        for (block in blocks) {
+            val formatted = MultimodalBlockFormatter.toIndexedText(block).trim()
+            if (formatted.isEmpty()) continue
+            val section = block.sectionHeading?.trim()?.takeIf { it.isNotBlank() }
+            val media = MultimodalBlockFormatter.mediaPathOrNull(block)
+            if (block is MultimodalContentBlock.TextBlock && formatted.length > chunker.chunkSize) {
+                val sub = chunker.chunk(formatted)
+                sub.forEachIndexed { idx, piece ->
+                    val withHeading = if (idx > 0 && section != null && !piece.text.startsWith("[Section:")) {
+                        "[Section: $section]\n${piece.text}"
+                    } else {
+                        piece.text
+                    }
+                    built.add(BuiltChunk(withHeading, section, ContentBlockType.TEXT.wireName, block.pageIdx, null))
+                }
+            } else {
+                built.add(BuiltChunk(formatted, section, block.blockType.wireName, block.pageIdx, media))
+            }
+        }
+        if (built.isEmpty()) {
+            return RagIngestionResult(false, docId, documentName, 0, 0, "No chunks could be produced from document")
+        }
+
+        val docContextPrefix = documentName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim()
+        val textsToEmbed = built.map { item ->
+            if (docContextPrefix.isNotBlank()) "$docContextPrefix: ${item.text}" else item.text
+        }
+        val embeddings = try {
+            embeddingEngine.embedBatch(textsToEmbed)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            return RagIngestionResult(false, docId, documentName, 0, 0, "Embedding generation failed: ${e.message}")
+        }
+        if (embeddings.size != built.size) {
+            return RagIngestionResult(false, docId, documentName, 0, 0, "Embedding batch size mismatch")
+        }
+        val expectedDim = vectorStore.dimension
+        val mismatched = embeddings.firstOrNull { it.size != expectedDim }
+        if (mismatched != null) {
+            return RagIngestionResult(false, docId, documentName, 0, 0, "Incompatible vector dimension: expected $expectedDim, got ${mismatched.size}")
+        }
+
+        val now = System.currentTimeMillis()
+        val records = built.mapIndexed { idx, item ->
+            RagChunkRecord(
+                id = "${docId}_$idx",
+                documentId = docId,
+                documentName = documentName,
+                chunkIndex = idx,
+                text = item.text,
+                embedding = embeddings[idx],
+                timestamp = now,
+                contentFingerprint = fingerprint,
+                sectionHeading = item.sectionHeading,
+                blockType = item.blockType,
+                pageIdx = item.pageIdx,
+                mediaPath = item.mediaPath
+            )
+        }
+
+        kotlin.coroutines.coroutineContext.ensureActive()
+        val persisted = synchronized(mutationLock) {
+            if (version != deletionVersion || docId in deletedDocumentIds()) {
+                return@withLock RagIngestionResult(false, docId, documentName, 0, 0,
+                    "Documents changed during indexing. Retry if you still want to add this document.")
+            }
+            if (targetDocumentId != null && !replacesSameUpload && vectorStore.getDocuments().any { it.documentId == targetDocumentId }) {
+                return@withLock refusedReplacement(targetDocumentId, documentName)
+            }
+            if (targetDocumentId != null) {
+                vectorStore.replaceDocument(targetDocumentId, records)
+            } else {
+                vectorStore.addChunks(records)
+            }
+        }
+        if (!persisted) {
+            val errorMsg = (vectorStore as? InMemoryRagVectorStore)?.lastError ?: "Failed to persist document to storage"
+            return RagIngestionResult(false, docId, documentName, 0, 0, errorMsg)
+        }
         return RagIngestionResult(
             success = true,
             documentId = docId,
@@ -748,10 +920,18 @@ class RagManager(
             calibratedSearch(engine, store, queryEmb, topK, minScore)
         }
 
-        val relevantMatches = if (engine is UniversalSemanticEmbeddingEngine &&
-            !isExplicitDocumentQuery(trimmedQuery) && !isOverviewOrSummaryQuery(trimmedQuery)) {
-            filteredMatches.filter { RetrievalRelevance.hasLexicalEvidence(trimmedQuery, it.chunk.text) }
-        } else filteredMatches
+        val relevantMatches = com.shounak.localmeshai.utils.NativeBreadcrumbStore.withBreadcrumb(
+            context = context,
+            lastAction = "rag_native",
+            activeModelName = engine.algorithmId,
+            modelFormat = if (engine is com.shounak.localmeshai.rag.embedding.OnnxBertEmbeddingEngine) "ONNX" else "RustRAG",
+            activeBackend = "CPU"
+        ) {
+            if (engine is UniversalSemanticEmbeddingEngine &&
+                !isExplicitDocumentQuery(trimmedQuery) && !isOverviewOrSummaryQuery(trimmedQuery)) {
+                filteredMatches.filter { RetrievalRelevance.hasLexicalEvidence(trimmedQuery, it.chunk.text) }
+            } else filteredMatches
+        }
         RagRetrievalResult(
             query = trimmedQuery,
             matches = relevantMatches,
@@ -777,7 +957,11 @@ class RagManager(
             val vector = current.engine.embedQuery(query)
             if (vector.isEmpty()) return RagRetrievalResult(query, emptyList(), false)
             chunks.asSequence().filter { current.engine !is UniversalSemanticEmbeddingEngine || explicit || RetrievalRelevance.hasLexicalEvidence(query, it.text) }
-                .map { RagSearchResult(it, current.engine.calibrate(VectorEmbedding.cosineSimilarity(vector, it.embedding))) }
+                .map { chunk ->
+                    val calibrated = current.engine.calibrate(VectorEmbedding.cosineSimilarity(vector, chunk.embedding))
+                    val boost = RetrievalRelevance.modalityBoost(query, chunk.blockType, calibrated.toDouble()).toFloat()
+                    RagSearchResult(chunk, (calibrated + boost).coerceIn(0f, 1f))
+                }
                 .filter { it.similarity >= minScore }.sortedByDescending { it.similarity }.take(topK).toList()
         }
         return RagRetrievalResult(query, matches, matches.isNotEmpty())
@@ -842,6 +1026,11 @@ class RagManager(
                     if (oldStore !== newStore) oldStore.clearAll()
                 }
                 if (oldEngine !== newEngine) oldEngine.release()
+                context?.let { ctx ->
+                    runCatching {
+                        com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager.getInstance(ctx)
+                    }.getOrNull()?.refreshWorkspaces()
+                }
                 migrated
             }.onFailure {
                 // Free the candidate model's RAM; the knowledge base keeps using the old engine.
@@ -981,9 +1170,25 @@ class RagManager(
         return buildString {
             append("[Relevant Document Context]\n")
             retrieval.matches.forEachIndexed { i, match ->
+                val chunk = match.chunk
                 val scorePct = (match.similarity * 100f).toInt()
-                append("--- Document: \"${match.chunk.documentName}\" (Section #${match.chunk.chunkIndex + 1}, Match heuristic: $scorePct%) ---\n")
-                append(match.chunk.text.trim())
+                val pageTag = chunk.pageIdx?.let { p ->
+                    val mod = when (chunk.blockType) {
+                        "image" -> ", Figure"
+                        "table" -> ", Table"
+                        "equation" -> ", Equation"
+                        else -> ""
+                    }
+                    ", Page ${p + 1}$mod"
+                }.orEmpty()
+                val sectionTag = chunk.sectionHeading?.takeIf { it.isNotBlank() }?.let { ", Section: $it" }.orEmpty()
+                append("--- Document: \"${chunk.documentName}\" (Chunk #${chunk.chunkIndex + 1}$pageTag$sectionTag, Match: $scorePct%) ---\n")
+                val body = if (chunk.blockType == ContentBlockType.IMAGE.wireName) {
+                    MultimodalBlockFormatter.formatTextOnlyFallbackCitation(chunk.pageIdx, chunk.sectionHeading, chunk.text)
+                } else {
+                    chunk.text.trim()
+                }
+                append(body)
                 append("\n\n")
             }
             append("[End of Document Context]\n\n")
@@ -999,6 +1204,11 @@ class RagManager(
      * The durable retirement record is written first. If it cannot be written, nothing changes
      * and the result explains why; this never throws for a full disk or a damaged journal.
      */
+    /**
+     * Atomically removes vectors, chunks, retained original, and extracted media files for [documentId].
+     */
+    fun deleteByDocId(documentId: String): RagRemovalResult = removeDocument(documentId)
+
     fun removeDocument(documentId: String): RagRemovalResult {
         try {
             synchronized(mutationLock) {
@@ -1006,6 +1216,7 @@ class RagManager(
                 deletionVersion++
                 // Once retired the document stays hidden and is purged on the next load even if this fails.
                 if (vectorStore.removeDocument(documentId)) originals?.remove(documentId)
+                ragMediaDir(documentId)?.takeIf { it.exists() }?.deleteRecursively()
                 return RagRemovalResult(true)
             }
         } catch (failure: Exception) {
@@ -1025,7 +1236,7 @@ class RagManager(
                 val orphan = orphanedStore
                 if (orphan != null && orphan.loadState.value is com.shounak.localmeshai.data.StoreLoadState.Loading) orphan.load()
                 val orphanIds = if (orphan?.loadState?.value is com.shounak.localmeshai.data.StoreLoadState.Ready) {
-                    orphan?.getDocuments().orEmpty().map { it.documentId }
+                    orphan.getDocuments().map { it.documentId }
                 } else emptyList()
                 val retired = (vectorStore.getDocuments().map { it.documentId } + orphanIds).toSet()
                 if (deletionJournal?.recordRagDeletions(retired) == false) return deletionNotRecorded()
@@ -1033,6 +1244,7 @@ class RagManager(
                 vectorStore.clearAll()
                 if (orphanIds.isNotEmpty()) orphan?.clearAll()
                 retired.forEach { originals?.remove(it) }
+                ragMediaRoot()?.takeIf { it.exists() }?.deleteRecursively()
                 return RagRemovalResult(true)
             }
         } catch (failure: Exception) {

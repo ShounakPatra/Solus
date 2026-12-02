@@ -35,5 +35,5 @@ class NativeDebugPathsTest(unittest.TestCase):
                     *flags, source.as_posix(), '-o', output.as_posix()], cwd=build, check=True, capture_output=True)
                 subprocess.run([str(STRIP), '--strip-unneeded', str(output)], check=True, capture_output=True)
                 return output.read_bytes()
-            self.assertNotEqual(build('old-ci', False), build('old-fdroid', False))
-            self.assertEqual(build('new-ci', True), build('new-fdroid', True))
+            self.assertNotEqual(build('old-a', False), build('old-b', False))
+            self.assertEqual(build('new-a', True), build('new-b', True))

@@ -1,0 +1,650 @@
+package com.shounak.localmeshai.services
+
+import com.shounak.localmeshai.ai.ApiChatCompletionRequest
+import com.shounak.localmeshai.ai.ApiChatMessage
+import com.shounak.localmeshai.ai.LocalApiInferenceDelegate
+import com.shounak.localmeshai.ai.SharedRequestCoordinator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+data class HttpServerMetrics(
+    val activeRequests: Int = 0,
+    val totalRequests: Long = 0L,
+    val lastLatencyMs: Long = 0L
+)
+
+/**
+ * Lightweight zero-dependency OpenAI-compatible HTTP/1.1 + SSE server.
+ * Binds strictly to 127.0.0.1 by default, or 0.0.0.0 only when explicitly configured.
+ */
+class LocalOpenAiHttpServer(
+    private val bindHost: String = "127.0.0.1",
+    private val requestedPort: Int = 11434,
+    private val bearerToken: String,
+    private val requireAuth: Boolean = true,
+    private val delegate: LocalApiInferenceDelegate = SharedRequestCoordinator,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onMetricsChanged: (HttpServerMetrics) -> Unit = {}
+) {
+    private val serverScope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val httpInferenceMutex = Mutex()
+    private val activeRequests = AtomicInteger(0)
+    private val totalRequests = AtomicLong(0L)
+    private val lastLatencyMs = AtomicLong(0L)
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var acceptJob: Job? = null
+
+    val boundPort: Int
+        get() = serverSocket?.localPort ?: requestedPort
+
+    val isRunning: Boolean
+        get() = serverSocket?.let { !it.isClosed } == true
+
+    fun start(): Int {
+        if (isRunning) return boundPort
+        val address = InetAddress.getByName(bindHost)
+        val socket = ServerSocket(requestedPort, 32, address)
+        serverSocket = socket
+        acceptJob = serverScope.launch {
+            while (isActive && !socket.isClosed) {
+                val client = try {
+                    socket.accept()
+                } catch (_: SocketException) {
+                    break
+                } catch (_: IOException) {
+                    break
+                }
+                launch {
+                    handleConnectionSafely(client)
+                }
+            }
+        }
+        return socket.localPort
+    }
+
+    fun stop() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        acceptJob?.cancel()
+        acceptJob = null
+        serverScope.cancel()
+    }
+
+    private fun publishMetrics() {
+        onMetricsChanged(
+            HttpServerMetrics(
+                activeRequests = activeRequests.get(),
+                totalRequests = totalRequests.get(),
+                lastLatencyMs = lastLatencyMs.get()
+            )
+        )
+    }
+
+    private suspend fun handleConnectionSafely(client: Socket) {
+        val startedMs = System.currentTimeMillis()
+        activeRequests.incrementAndGet()
+        publishMetrics()
+        try {
+            client.soTimeout = HEADER_READ_TIMEOUT_MS
+            val input = BufferedInputStream(client.getInputStream())
+            val output = BufferedOutputStream(client.getOutputStream())
+            val request = readHttpRequest(input) ?: return
+            client.soTimeout = INFERENCE_READ_TIMEOUT_MS
+
+            if (request.method.equals("OPTIONS", ignoreCase = true)) {
+                writeEmptyResponse(output, 204, "No Content")
+                return
+            }
+
+            if (request.path == "/health" || request.path == "/v1/health") {
+                writeJsonResponse(output, 200, "OK", JSONObject().put("status", "ok"))
+                return
+            }
+
+            if (requireAuth && !isAuthorized(request.headers["authorization"], bearerToken)) {
+                writeOpenAiError(
+                    output = output,
+                    statusCode = 401,
+                    statusText = "Unauthorized",
+                    message = "Missing or invalid Bearer token.",
+                    type = "authentication_error"
+                )
+                return
+            }
+
+            when {
+                request.method == "GET" && request.path == "/v1/models" -> {
+                    totalRequests.incrementAndGet()
+                    handleModels(output)
+                }
+                request.method == "POST" && request.path == "/v1/chat/completions" -> {
+                    totalRequests.incrementAndGet()
+                    handleChatCompletions(request.body, output)
+                }
+                request.method == "POST" && request.path == "/v1/embeddings" -> {
+                    totalRequests.incrementAndGet()
+                    handleEmbeddings(request.body, output)
+                }
+                else -> {
+                    writeOpenAiError(
+                        output = output,
+                        statusCode = 404,
+                        statusText = "Not Found",
+                        message = "Unknown endpoint: ${request.method} ${request.path}",
+                        type = "invalid_request_error"
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (tooLarge: PayloadTooLargeException) {
+            runCatching {
+                writeOpenAiError(
+                    BufferedOutputStream(client.getOutputStream()),
+                    413,
+                    "Payload Too Large",
+                    tooLarge.message ?: "Request body exceeds limit",
+                    "invalid_request_error"
+                )
+            }
+        } catch (malformed: BadRequestException) {
+            runCatching {
+                writeOpenAiError(
+                    BufferedOutputStream(client.getOutputStream()),
+                    400,
+                    "Bad Request",
+                    malformed.message ?: "Malformed HTTP request",
+                    "invalid_request_error"
+                )
+            }
+        } catch (_: Throwable) {
+            runCatching {
+                writeOpenAiError(
+                    BufferedOutputStream(client.getOutputStream()),
+                    500,
+                    "Internal Server Error",
+                    "Internal error processing local API request",
+                    "server_error"
+                )
+            }
+        } finally {
+            lastLatencyMs.set((System.currentTimeMillis() - startedMs).coerceAtLeast(0L))
+            activeRequests.decrementAndGet()
+            publishMetrics()
+            runCatching { client.close() }
+        }
+    }
+
+    private fun handleModels(output: OutputStream) {
+        val models = delegate.listModels()
+        val created = System.currentTimeMillis() / 1000L
+        val dataArray = JSONArray()
+        models.forEach { model ->
+            dataArray.put(
+                JSONObject().apply {
+                    put("id", model.id)
+                    put("object", "model")
+                    put("created", created)
+                    put("owned_by", model.ownedBy)
+                    put("solus_name", model.name)
+                    put("solus_loaded", model.isLoaded)
+                }
+            )
+        }
+        val payload = JSONObject()
+            .put("object", "list")
+            .put("data", dataArray)
+        writeJsonResponse(output, 200, "OK", payload)
+    }
+
+    private suspend fun handleChatCompletions(body: String, output: OutputStream) {
+        val json = parseJsonBody(body)
+        val rawMessages = json.optJSONArray("messages")
+            ?: throw BadRequestException("messages array is required")
+        val messages = parseChatMessages(rawMessages)
+        if (messages.isEmpty()) {
+            throw BadRequestException("messages must contain at least one non-empty message")
+        }
+
+        val requestedModel = json.optString("model", "").trim().ifBlank { null }
+        val stream = json.optBoolean("stream", false)
+        val temperature = if (json.has("temperature") && !json.isNull("temperature")) {
+            json.optDouble("temperature").toFloat()
+        } else null
+        val maxTokens = if (json.has("max_tokens") && !json.isNull("max_tokens")) {
+            json.optInt("max_tokens").takeIf { it > 0 }
+        } else null
+
+        val request = ApiChatCompletionRequest(
+            model = requestedModel,
+            messages = messages,
+            stream = stream,
+            temperature = temperature,
+            maxTokens = maxTokens
+        )
+
+        val completionId = "chatcmpl-${UUID.randomUUID().toString().replace("-", "").take(24)}"
+        val created = System.currentTimeMillis() / 1000L
+
+        if (!stream) {
+            val result = httpInferenceMutex.withLock {
+                delegate.completeChat(request) { }
+            }
+            if (result.error != null) {
+                writeOpenAiError(
+                    output = output,
+                    statusCode = result.errorStatusCode,
+                    statusText = httpStatusText(result.errorStatusCode),
+                    message = result.error,
+                    type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+                )
+                return
+            }
+            val payload = JSONObject().apply {
+                put("id", completionId)
+                put("object", "chat.completion")
+                put("created", created)
+                put("model", result.modelId)
+                put(
+                    "choices",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("index", 0)
+                            put(
+                                "message",
+                                JSONObject()
+                                    .put("role", "assistant")
+                                    .put("content", result.content)
+                            )
+                            put("finish_reason", result.finishReason)
+                        }
+                    )
+                )
+                put(
+                    "usage",
+                    JSONObject()
+                        .put("prompt_tokens", result.promptTokens)
+                        .put("completion_tokens", result.completionTokens)
+                        .put("total_tokens", result.promptTokens + result.completionTokens)
+                )
+            }
+            writeJsonResponse(output, 200, "OK", payload)
+            return
+        }
+
+        // Streaming SSE mode: serialize against other completions before emitting headers if error,
+        // or stream deltas immediately as tokens arrive.
+        httpInferenceMutex.withLock {
+            var sseStarted = false
+            val streamModel = requestedModel ?: delegate.listModels().firstOrNull()?.id ?: "solus-local"
+            fun ensureSseHeaders(modelId: String) {
+                if (sseStarted) return
+                sseStarted = true
+                writeSseHeaders(output)
+                writeSseChunk(
+                    output = output,
+                    id = completionId,
+                    created = created,
+                    model = modelId,
+                    delta = JSONObject().put("role", "assistant").put("content", ""),
+                    finishReason = JSONObject.NULL
+                )
+            }
+
+            val result = delegate.completeChat(request) { delta ->
+                if (delta.isNotEmpty()) {
+                    ensureSseHeaders(streamModel)
+                    writeSseChunk(
+                        output = output,
+                        id = completionId,
+                        created = created,
+                        model = streamModel,
+                        delta = JSONObject().put("content", delta),
+                        finishReason = JSONObject.NULL
+                    )
+                }
+            }
+
+            if (result.error != null) {
+                if (!sseStarted) {
+                    writeOpenAiError(
+                        output = output,
+                        statusCode = result.errorStatusCode,
+                        statusText = httpStatusText(result.errorStatusCode),
+                        message = result.error,
+                        type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+                    )
+                } else {
+                    writeSseRawData(
+                        output,
+                        JSONObject().put("error", JSONObject().put("message", result.error)).toString()
+                    )
+                    writeSseRawData(output, "[DONE]")
+                }
+                return@withLock
+            }
+
+            ensureSseHeaders(result.modelId)
+            writeSseChunk(
+                output = output,
+                id = completionId,
+                created = created,
+                model = result.modelId,
+                delta = JSONObject(),
+                finishReason = result.finishReason
+            )
+            writeSseRawData(output, "[DONE]")
+        }
+    }
+
+    private suspend fun handleEmbeddings(body: String, output: OutputStream) {
+        val json = parseJsonBody(body)
+        if (!json.has("input") || json.isNull("input")) {
+            throw BadRequestException("input is required")
+        }
+        val inputs = when (val raw = json.get("input")) {
+            is String -> listOf(raw)
+            is JSONArray -> buildList {
+                for (i in 0 until raw.length()) {
+                    val value = raw.optString(i, "")
+                    add(value)
+                }
+            }
+            else -> throw BadRequestException("input must be a string or array of strings")
+        }
+        val requestedModel = json.optString("model", "").trim().ifBlank { null }
+        val result = delegate.createEmbeddings(inputs, requestedModel)
+        if (result.error != null) {
+            writeOpenAiError(
+                output = output,
+                statusCode = result.errorStatusCode,
+                statusText = httpStatusText(result.errorStatusCode),
+                message = result.error,
+                type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+            )
+            return
+        }
+
+        val dataArray = JSONArray()
+        result.vectors.forEachIndexed { index, vec ->
+            val vecArray = JSONArray()
+            vec.forEach { value -> vecArray.put(value.toDouble()) }
+            dataArray.put(
+                JSONObject()
+                    .put("object", "embedding")
+                    .put("index", index)
+                    .put("embedding", vecArray)
+            )
+        }
+        val payload = JSONObject()
+            .put("object", "list")
+            .put("data", dataArray)
+            .put("model", result.modelId)
+            .put(
+                "usage",
+                JSONObject()
+                    .put("prompt_tokens", result.promptTokens)
+                    .put("total_tokens", result.promptTokens)
+            )
+        writeJsonResponse(output, 200, "OK", payload)
+    }
+
+    private fun parseJsonBody(body: String): JSONObject =
+        try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            throw BadRequestException("Invalid JSON body: ${e.message}")
+        }
+
+    private fun parseChatMessages(array: JSONArray): List<ApiChatMessage> = buildList {
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val role = item.optString("role", "user").trim().ifBlank { "user" }
+            val content = when (val rawContent = item.opt("content")) {
+                null, JSONObject.NULL -> ""
+                is String -> rawContent
+                is JSONArray -> buildString {
+                    for (j in 0 until rawContent.length()) {
+                        val part = rawContent.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "text") {
+                            if (isNotEmpty()) append('\n')
+                            append(part.optString("text", ""))
+                        }
+                    }
+                }
+                else -> item.optString("content", "")
+            }
+            if (content.isNotEmpty()) {
+                add(ApiChatMessage(role = role, content = content))
+            }
+        }
+    }
+
+    private class PayloadTooLargeException(message: String) : Exception(message)
+    private class BadRequestException(message: String) : Exception(message)
+
+    private data class ParsedHttpRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: String
+    )
+
+    private fun readHttpRequest(input: BufferedInputStream): ParsedHttpRequest? {
+        val requestLine = readLineCrlf(input) ?: return null
+        if (requestLine.isBlank()) return null
+        val parts = requestLine.split(' ', limit = 3)
+        if (parts.size < 2) throw BadRequestException("Malformed HTTP request line")
+        val method = parts[0].trim().uppercase()
+        val rawTarget = parts[1].trim()
+        val path = rawTarget.substringBefore('?')
+
+        val headers = linkedMapOf<String, String>()
+        var lineCount = 0
+        while (true) {
+            val line = readLineCrlf(input) ?: break
+            if (line.isEmpty()) break
+            lineCount++
+            if (lineCount > MAX_HEADER_LINES) throw BadRequestException("Too many HTTP headers")
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                val key = line.substring(0, colon).trim().lowercase()
+                val value = line.substring(colon + 1).trim()
+                headers[key] = value
+            }
+        }
+
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength < 0) throw BadRequestException("Negative Content-Length")
+        if (contentLength > MAX_REQUEST_BYTES) {
+            throw PayloadTooLargeException("Request exceeds $MAX_REQUEST_BYTES bytes")
+        }
+
+        val bodyBytes = if (contentLength > 0) {
+            val buf = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val n = input.read(buf, offset, contentLength - offset)
+                if (n < 0) throw EOFException("Unexpected EOF while reading HTTP body")
+                offset += n
+            }
+            buf
+        } else ByteArray(0)
+
+        return ParsedHttpRequest(
+            method = method,
+            path = path,
+            headers = headers,
+            body = String(bodyBytes, StandardCharsets.UTF_8)
+        )
+    }
+
+    private fun readLineCrlf(input: BufferedInputStream): String? {
+        val bytes = ArrayList<Byte>(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (bytes.isEmpty()) null else String(bytes.toByteArray(), StandardCharsets.US_ASCII)
+            }
+            if (b == '\n'.code) {
+                val len = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+                val arr = ByteArray(len) { idx -> bytes[idx] }
+                return String(arr, StandardCharsets.US_ASCII)
+            }
+            bytes.add(b.toByte())
+            if (bytes.size > MAX_HEADER_LINE_BYTES) {
+                throw BadRequestException("HTTP header line too long")
+            }
+        }
+    }
+
+    private fun writeJsonResponse(output: OutputStream, statusCode: Int, statusText: String, json: JSONObject) {
+        val bodyBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
+            appendCorsHeaders(this)
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.US_ASCII)
+        output.write(headers)
+        output.write(bodyBytes)
+        output.flush()
+    }
+
+    private fun writeEmptyResponse(output: OutputStream, statusCode: Int, statusText: String) {
+        val headers = buildString {
+            append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
+            append("Content-Length: 0\r\n")
+            appendCorsHeaders(this)
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.US_ASCII)
+        output.write(headers)
+        output.flush()
+    }
+
+    private fun writeOpenAiError(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        message: String,
+        type: String
+    ) {
+        val body = JSONObject().put(
+            "error",
+            JSONObject()
+                .put("message", message)
+                .put("type", type)
+                .put("code", statusCode)
+        )
+        writeJsonResponse(output, statusCode, statusText, body)
+    }
+
+    private fun writeSseHeaders(output: OutputStream) {
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: text/event-stream; charset=utf-8\r\n")
+            append("Cache-Control: no-cache\r\n")
+            appendCorsHeaders(this)
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.US_ASCII)
+        output.write(headers)
+        output.flush()
+    }
+
+    private fun writeSseChunk(
+        output: OutputStream,
+        id: String,
+        created: Long,
+        model: String,
+        delta: JSONObject,
+        finishReason: Any
+    ) {
+        val payload = JSONObject().apply {
+            put("id", id)
+            put("object", "chat.completion.chunk")
+            put("created", created)
+            put("model", model)
+            put(
+                "choices",
+                JSONArray().put(
+                    JSONObject()
+                        .put("index", 0)
+                        .put("delta", delta)
+                        .put("finish_reason", finishReason)
+                )
+            )
+        }
+        writeSseRawData(output, payload.toString())
+    }
+
+    private fun writeSseRawData(output: OutputStream, data: String) {
+        val frame = "data: $data\n\n".toByteArray(StandardCharsets.UTF_8)
+        output.write(frame)
+        output.flush()
+    }
+
+    private fun appendCorsHeaders(builder: StringBuilder) {
+        builder.append("Access-Control-Allow-Origin: *\r\n")
+        builder.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n")
+        builder.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+    }
+
+    companion object {
+        private const val HEADER_READ_TIMEOUT_MS = 30_000
+        private const val INFERENCE_READ_TIMEOUT_MS = 300_000
+        private const val MAX_HEADER_LINES = 64
+        private const val MAX_HEADER_LINE_BYTES = 16 * 1024
+        private const val MAX_REQUEST_BYTES = 1024 * 1024
+
+        fun isAuthorized(authorizationHeader: String?, expectedToken: String): Boolean {
+            if (expectedToken.isBlank()) return true
+            val header = authorizationHeader?.trim().orEmpty()
+            if (!header.startsWith("Bearer ", ignoreCase = true)) return false
+            val supplied = header.substring(7).trim()
+            return MessageDigest.isEqual(
+                supplied.toByteArray(StandardCharsets.UTF_8),
+                expectedToken.toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+
+        private fun httpStatusText(code: Int): String = when (code) {
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            413 -> "Payload Too Large"
+            503 -> "Service Unavailable"
+            else -> "Internal Server Error"
+        }
+    }
+}

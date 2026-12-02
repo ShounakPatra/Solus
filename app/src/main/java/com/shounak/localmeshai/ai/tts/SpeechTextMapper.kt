@@ -1,0 +1,397 @@
+package com.shounak.localmeshai.ai.tts
+
+/**
+ * A single spoken word token together with both its character range in [PreparedSpeechText.cleanText]
+ * and its exact character range `[displayStart, displayEnd)` in the original displayed Markdown text.
+ */
+data class MappedSpokenWord(
+    val wordIndex: Int,
+    val word: String,
+    val displayStart: Int,
+    val displayEnd: Int,
+    val cleanStart: Int,
+    val cleanEnd: Int,
+    val trailingPunctuation: String,
+    val sentenceIndex: Int,
+    val hasSentenceEnd: Boolean = false,
+    val hasClauseEnd: Boolean = false,
+    val hasLineBreak: Boolean = false
+) {
+    val hasDisplaySpan: Boolean
+        get() = displayStart >= 0 && displayEnd > displayStart
+}
+
+/**
+ * A sentence-level grouping of [MappedSpokenWord]s bounded by `[displayStart, displayEnd)`
+ * in the displayed message text.
+ */
+data class MappedSentence(
+    val sentenceIndex: Int,
+    val cleanText: String,
+    val displayStart: Int,
+    val displayEnd: Int,
+    val words: List<MappedSpokenWord>
+) {
+    val displayRange: IntRange
+        get() = if (displayStart >= 0 && displayEnd > displayStart) displayStart until displayEnd else IntRange.EMPTY
+}
+
+/**
+ * Result of mapping displayed Markdown/assistant text into speakable plain text while
+ * preserving exact `[displayStart, displayEnd)` offsets back to the UI message.
+ */
+data class PreparedSpeechText(
+    val displayText: String,
+    val cleanText: String,
+    val words: List<MappedSpokenWord>,
+    val sentences: List<MappedSentence>
+)
+
+/**
+ * Deterministically strips Markdown/LaTeX/think syntax from displayed assistant text while
+ * tracking per-character origin offsets so every spoken word maps back to its exact
+ * `[displayStart, displayEnd)` span in the original UI message.
+ */
+object SpeechTextMapper {
+    val WORD_REGEX = Regex("""[\p{L}\p{N}'-]+""")
+
+    private val THINK_CLOSE_REGEX = Regex("""</think>""", RegexOption.IGNORE_CASE)
+    private val THINK_OPEN_REGEX = Regex("""<think>""", RegexOption.IGNORE_CASE)
+    private val ABBREVIATIONS = Regex(
+        """(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)|\b[A-Z])\.$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun map(rawDisplayText: String): PreparedSpeechText {
+        if (rawDisplayText.isEmpty()) {
+            return PreparedSpeechText(rawDisplayText, "", emptyList(), emptyList())
+        }
+
+        val cleanBuilder = StringBuilder(rawDisplayText.length)
+        val sourceIndices = ArrayList<Int>(rawDisplayText.length)
+
+        fun emitChar(ch: Char, srcIdx: Int) {
+            if (ch.isWhitespace()) {
+                if (cleanBuilder.isNotEmpty() && !cleanBuilder.last().isWhitespace()) {
+                    cleanBuilder.append(' ')
+                    sourceIndices.add(-1)
+                }
+            } else {
+                cleanBuilder.append(ch)
+                sourceIndices.add(srcIdx)
+            }
+        }
+
+        fun emitSynthetic(text: String) {
+            for (ch in text) {
+                emitChar(ch, -1)
+            }
+        }
+
+        fun emitSpaceBoundary() {
+            if (cleanBuilder.isNotEmpty() && !cleanBuilder.last().isWhitespace()) {
+                cleanBuilder.append(' ')
+                sourceIndices.add(-1)
+            }
+        }
+
+        val n = rawDisplayText.length
+        var i = 0
+        var atLineStart = true
+        var inInlineCode = false
+
+        while (i < n) {
+            val ch = rawDisplayText[i]
+
+            // 1. Strip <think>...</think> blocks cleanly.
+            if (ch == '<' && THINK_OPEN_REGEX.matchAt(rawDisplayText, i) != null) {
+                val close = THINK_CLOSE_REGEX.find(rawDisplayText, i + 7)
+                i = if (close != null) close.range.last + 1 else n
+                emitSpaceBoundary()
+                atLineStart = true
+                continue
+            }
+
+            // 2. Skip fenced code blocks ```...``` without advancing word offsets into prose.
+            if (rawDisplayText.startsWith("```", i)) {
+                val endFence = rawDisplayText.indexOf("```", i + 3)
+                emitSynthetic(" Code block omitted. ")
+                i = if (endFence >= 0) endFence + 3 else n
+                atLineStart = false
+                continue
+            }
+
+            // 3. Skip display math $$...$$.
+            if (rawDisplayText.startsWith("$$", i)) {
+                val endMath = rawDisplayText.indexOf("$$", i + 2)
+                if (endMath >= 0) {
+                    emitSpaceBoundary()
+                    i = endMath + 2
+                    atLineStart = false
+                    continue
+                }
+            }
+
+            // 4. Inline math delimiter $...$ -> strip delimiters, keep readable inner content.
+            if (!inInlineCode && ch == '$') {
+                val endMath = rawDisplayText.indexOf('$', i + 1)
+                if (endMath > i + 1 && !rawDisplayText.substring(i + 1, endMath).contains('\n')) {
+                    i++
+                    continue
+                }
+            }
+
+            // 5. Line-leading Markdown prefixes (# headings, > quotes, -/*/1. bullets).
+            if (atLineStart) {
+                if (ch == ' ' || ch == '\t') {
+                    i++
+                    continue
+                }
+                if (ch == '#' || ch == '>') {
+                    while (i < n && (rawDisplayText[i] == '#' || rawDisplayText[i] == '>' || rawDisplayText[i] == ' ')) {
+                        i++
+                    }
+                    emitSpaceBoundary()
+                    atLineStart = false
+                    continue
+                }
+                if ((ch == '-' || ch == '*' || ch == '+') && i + 1 < n && rawDisplayText[i + 1] == ' ') {
+                    // Only treat standalone bullet marker '- ' or '* ' (not **bold**) as bullet syntax.
+                    if (ch != '*' || !rawDisplayText.startsWith("**", i)) {
+                        i += 2
+                        emitSpaceBoundary()
+                        atLineStart = false
+                        continue
+                    }
+                }
+            }
+
+            // 6. Bare URLs http:// or https:// -> strip completely from speech.
+            if (!inInlineCode && (rawDisplayText.startsWith("https://", i) || rawDisplayText.startsWith("http://", i))) {
+                while (i < n && !rawDisplayText[i].isWhitespace() && rawDisplayText[i] != ')') {
+                    i++
+                }
+                emitSpaceBoundary()
+                atLineStart = false
+                continue
+            }
+
+            // 7. Markdown links [anchor](url) -> speak anchor with exact offsets, skip brackets and (url).
+            if (!inInlineCode && ch == '[') {
+                val closeBracket = findClosingBracketOnLine(rawDisplayText, i + 1)
+                if (closeBracket > i && closeBracket + 1 < n && rawDisplayText[closeBracket + 1] == '(') {
+                    val closeParen = findClosingParenOnLine(rawDisplayText, closeBracket + 2)
+                    if (closeParen > closeBracket + 1) {
+                        var inner = i + 1
+                        while (inner < closeBracket) {
+                            val cInner = rawDisplayText[inner]
+                            if (cInner == '*' || cInner == '`' || cInner == '~' ||
+                                (cInner == '_' && isUnderscoreMarkdownMarker(rawDisplayText, inner))
+                            ) {
+                                inner++
+                            } else {
+                                emitChar(cInner, inner)
+                                inner++
+                            }
+                        }
+                        i = closeParen + 1
+                        atLineStart = false
+                        continue
+                    }
+                }
+            }
+
+            // 8. Inline code backticks `...`
+            if (ch == '`') {
+                inInlineCode = !inInlineCode
+                i++
+                atLineStart = false
+                continue
+            }
+
+            // 9. Inline markdown formatting tokens (*, **, ***, ~~, _)
+            if (ch == '*' || ch == '~') {
+                i++
+                atLineStart = false
+                continue
+            }
+            if (ch == '_') {
+                if (inInlineCode) {
+                    // Split snake_case identifiers cleanly for speech while keeping original positions around '_'.
+                    emitSpaceBoundary()
+                    i++
+                    atLineStart = false
+                    continue
+                }
+                if (isUnderscoreMarkdownMarker(rawDisplayText, i)) {
+                    i++
+                    atLineStart = false
+                    continue
+                } else {
+                    emitSpaceBoundary()
+                    i++
+                    atLineStart = false
+                    continue
+                }
+            }
+
+            // 10. Regular characters
+            if (ch == '\n' || ch == '\r') {
+                emitSpaceBoundary()
+                i++
+                atLineStart = true
+                continue
+            }
+
+            emitChar(ch, i)
+            atLineStart = false
+            i++
+        }
+
+        // Trim leading/trailing spaces consistently from cleanBuilder + sourceIndices
+        while (cleanBuilder.isNotEmpty() && cleanBuilder.last().isWhitespace()) {
+            val lastIdx = cleanBuilder.length - 1
+            cleanBuilder.deleteCharAt(lastIdx)
+            sourceIndices.removeAt(lastIdx)
+        }
+        val cleanText = cleanBuilder.toString()
+        if (cleanText.isBlank()) {
+            return PreparedSpeechText(rawDisplayText, "", emptyList(), emptyList())
+        }
+
+        val rawMatches = WORD_REGEX.findAll(cleanText).toList()
+        if (rawMatches.isEmpty()) {
+            return PreparedSpeechText(rawDisplayText, cleanText, emptyList(), emptyList())
+        }
+
+        val sentenceSplitStarts = computeSentenceStartWordIndices(cleanText, rawMatches)
+
+        val mappedWords = ArrayList<MappedSpokenWord>(rawMatches.size)
+        var currentSentenceIdx = 0
+        for (idx in rawMatches.indices) {
+            if (currentSentenceIdx + 1 < sentenceSplitStarts.size && idx >= sentenceSplitStarts[currentSentenceIdx + 1]) {
+                currentSentenceIdx++
+            }
+            val match = rawMatches[idx]
+            val cleanStart = match.range.first
+            val cleanEnd = match.range.last + 1
+            val nextCleanStart = if (idx + 1 < rawMatches.size) rawMatches[idx + 1].range.first else cleanText.length
+            val trailing = if (cleanEnd <= nextCleanStart) cleanText.substring(cleanEnd, nextCleanStart).trim() else ""
+
+            var minSrc = Int.MAX_VALUE
+            var maxSrc = -1
+            for (k in cleanStart until cleanEnd) {
+                val s = sourceIndices[k]
+                if (s >= 0) {
+                    if (s < minSrc) minSrc = s
+                    if (s > maxSrc) maxSrc = s
+                }
+            }
+            val dispStart = if (minSrc != Int.MAX_VALUE) minSrc else -1
+            val dispEnd = if (maxSrc >= 0) maxSrc + 1 else -1
+
+            mappedWords.add(
+                MappedSpokenWord(
+                    wordIndex = idx,
+                    word = match.value,
+                    displayStart = dispStart,
+                    displayEnd = dispEnd,
+                    cleanStart = cleanStart,
+                    cleanEnd = cleanEnd,
+                    trailingPunctuation = trailing,
+                    sentenceIndex = currentSentenceIdx,
+                    hasSentenceEnd = trailing.any { it == '.' || it == '?' || it == '!' || it == '…' },
+                    hasClauseEnd = trailing.any { it == ',' || it == ';' || it == ':' || it == '—' || it == '-' }
+                )
+            )
+        }
+
+        val sentences = ArrayList<MappedSentence>()
+        val grouped = mappedWords.groupBy { it.sentenceIndex }
+        for ((sentIdx, sentWords) in grouped.entries.sortedBy { it.key }) {
+            val firstWord = sentWords.first()
+            val lastWord = sentWords.last()
+            val cleanSliceEnd = (lastWord.cleanEnd + lastWord.trailingPunctuation.length).coerceAtMost(cleanText.length)
+            val sentClean = cleanText.substring(firstWord.cleanStart, cleanSliceEnd).trim()
+            val validDisplayWords = sentWords.filter { it.hasDisplaySpan }
+            val sentDispStart = validDisplayWords.minOfOrNull { it.displayStart } ?: -1
+            var sentDispEnd = validDisplayWords.maxOfOrNull { it.displayEnd } ?: -1
+            if (sentDispEnd in 0 until n) {
+                val nextCh = rawDisplayText[sentDispEnd]
+                if (nextCh == '.' || nextCh == '?' || nextCh == '!' || nextCh == '…') {
+                    sentDispEnd++
+                }
+            }
+            sentences.add(
+                MappedSentence(
+                    sentenceIndex = sentIdx,
+                    cleanText = sentClean,
+                    displayStart = sentDispStart,
+                    displayEnd = sentDispEnd,
+                    words = sentWords
+                )
+            )
+        }
+
+        return PreparedSpeechText(
+            displayText = rawDisplayText,
+            cleanText = cleanText,
+            words = mappedWords,
+            sentences = sentences
+        )
+    }
+
+    private fun computeSentenceStartWordIndices(cleanText: String, matches: List<MatchResult>): List<Int> {
+        val starts = mutableListOf(0)
+        for (idx in 0 until matches.size - 1) {
+            val match = matches[idx]
+            val end = match.range.last + 1
+            val nextStart = matches[idx + 1].range.first
+            val gap = cleanText.substring(end, nextStart)
+            if (gap.any { it == '.' || it == '?' || it == '!' || it == '…' }) {
+                val wordWithDot = match.value + "."
+                val isAbbrev = gap.trimStart().startsWith('.') && ABBREVIATIONS.containsMatchIn(wordWithDot)
+                val isDecimal = gap.startsWith('.') && match.value.all { it.isDigit() } && matches[idx + 1].value.all { it.isDigit() }
+                if (!isAbbrev && !isDecimal) {
+                    starts.add(idx + 1)
+                }
+            }
+        }
+        return starts
+    }
+
+    private fun findClosingBracketOnLine(text: String, start: Int): Int {
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\n' || c == '\r') return -1
+            if (c == ']') return i
+            i++
+        }
+        return -1
+    }
+
+    private fun findClosingParenOnLine(text: String, start: Int): Int {
+        var depth = 1
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\n' || c == '\r') return -1
+            when (c) {
+                '(' -> depth++
+                ')' -> {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun isUnderscoreMarkdownMarker(text: String, index: Int): Boolean {
+        val prev = if (index > 0) text[index - 1] else ' '
+        val next = if (index + 1 < text.length) text[index + 1] else ' '
+        return !prev.isLetterOrDigit() || !next.isLetterOrDigit()
+    }
+}

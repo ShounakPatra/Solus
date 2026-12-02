@@ -2,6 +2,8 @@
 
 package com.shounak.localmeshai.features
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,20 +18,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.material.icons.filled.Clear
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.LiquidGlassButton
@@ -104,14 +98,14 @@ fun WorkspaceBackupSection(hazeState: HazeState) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingsGlassAction(
             "Export backup",
-            Icons.Default.FileUpload,
+            AppIcons.Upload,
             hazeState,
             enabled = !working && !runtimeBusy,
             onClick = { export.launch("Solus-backup.zip") }
         )
         SettingsGlassAction(
             "Restore backup",
-            Icons.Default.FileDownload,
+            AppIcons.Download,
             hazeState,
             enabled = !working && !runtimeBusy,
             onClick = { restore.launch(arrayOf("application/zip", "application/octet-stream")) }
@@ -144,7 +138,7 @@ fun WorkspaceProfilesSection(models: List<ModelInfo>, hazeState: HazeState) {
         Text("Save custom instructions, context limits and supported sampling settings for each model.", style = MaterialTheme.typography.bodySmall)
         SettingsGlassAction(
             "Per-model profiles",
-            Icons.Default.Tune,
+            AppIcons.Tune,
             hazeState,
             enabled = !runtimeBusy && models.isNotEmpty(),
             onClick = { profileDialog = true }
@@ -199,7 +193,7 @@ fun WorkspaceStorageSection(hazeState: HazeState) {
         }
         SettingsGlassAction(
             "Refresh storage",
-            Icons.Default.Refresh,
+            AppIcons.Refresh,
             hazeState,
             enabled = !working,
             onClick = {
@@ -211,7 +205,7 @@ fun WorkspaceStorageSection(hazeState: HazeState) {
         )
         SettingsGlassAction(
             "Clear unused cache",
-            Icons.Default.DeleteSweep,
+            AppIcons.ClearAll,
             hazeState,
             enabled = !working && !runtimeBusy,
             onClick = {
@@ -267,7 +261,7 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
     val colors = MaterialTheme.colorScheme
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -310,7 +304,7 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Clear,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close",
                             modifier = Modifier.size(16.dp),
                             tint = colors.onSurfaceVariant
@@ -322,7 +316,7 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                 Box {
                     SettingsGlassAction(
                         label = selected.name,
-                        icon = Icons.Default.ExpandMore,
+                        icon = AppIcons.ExpandMore,
                         hazeState = hazeState,
                         onClick = { menu = true }
                     )

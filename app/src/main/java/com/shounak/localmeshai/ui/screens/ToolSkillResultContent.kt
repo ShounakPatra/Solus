@@ -20,6 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.shounak.localmeshai.ai.tools.*
+import com.shounak.localmeshai.ui.components.GlassActionButton
+import com.shounak.localmeshai.ui.components.GlassContentDialog
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,16 +65,18 @@ internal fun ToolSkillResultContent(use: ToolUse) {
 internal fun SkillActionButton(kind: String, data: JSONObject, onDone: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val dialogHaze = remember { HazeState() }
     var status by remember(data.toString()) { mutableStateOf<String?>(null) }
     var busy by remember(data.toString()) { mutableStateOf(false) }
     var confirmDeletion by remember(data.toString()) { mutableStateOf(false) }
     var confirmAction by remember(data.toString()) { mutableStateOf(false) }
-    if (confirmAction) AlertDialog(
+    if (confirmAction) GlassContentDialog(
         onDismissRequest = { confirmAction = false },
+        hazeState = dialogHaze,
         title = { Text(if (kind == "wikipedia") "Send query to Wikipedia?" else "Save mood log?") },
         text = { Text(if (kind == "wikipedia") "This exact query will be sent to en.wikipedia.org:\n\n${data.optString("topic")}" else
             "${data.optString("date")}: ${data.optString("mood")}\n\n${data.optString("comment")}") },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { GlassActionButton(hazeState = dialogHaze, onClick = {
             confirmAction = false
             busy = true
             scope.launch {
@@ -92,11 +97,12 @@ internal fun SkillActionButton(kind: String, data: JSONObject, onDone: () -> Uni
                 onDone()
             }
         }) { Text(if (kind == "wikipedia") "Send query" else "Save") } },
-        dismissButton = { TextButton(onClick = { confirmAction = false }) { Text("Cancel") } }
+        dismissButton = { GlassActionButton(hazeState = dialogHaze, onClick = { confirmAction = false }) { Text("Cancel") } }
     )
-    if (confirmDeletion) AlertDialog(onDismissRequest = { confirmDeletion = false },
+    if (confirmDeletion) GlassContentDialog(onDismissRequest = { confirmDeletion = false },
+        hazeState = dialogHaze,
         title = { Text("Delete mood log?") }, text = { Text("Delete the mood log for ${data.optString("date")}? This cannot be undone.") },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { GlassActionButton(hazeState = dialogHaze, onClick = {
             confirmDeletion = false; busy = true
             scope.launch {
                 status = withContext(Dispatchers.IO) {
@@ -105,7 +111,7 @@ internal fun SkillActionButton(kind: String, data: JSONObject, onDone: () -> Uni
                 busy = false; onDone()
             }
         }) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = { confirmDeletion = false }) { Text("Cancel") } })
+        dismissButton = { GlassActionButton(hazeState = dialogHaze, onClick = { confirmDeletion = false }) { Text("Cancel") } })
     fun confirmReminder() {
         if (busy) return
         busy = true

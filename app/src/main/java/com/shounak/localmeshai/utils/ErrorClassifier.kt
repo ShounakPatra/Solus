@@ -1,18 +1,7 @@
 package com.shounak.localmeshai.utils
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BrokenImage
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.HourglassTop
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.SearchOff
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.WifiOff
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.shounak.localmeshai.models.LoadRestrictionCategory
 import java.util.Locale
@@ -21,20 +10,20 @@ enum class ErrorCategory(
     val categoryName: String,
     val icon: ImageVector
 ) {
-    NoInternet("Offline", Icons.Default.WifiOff),
-    ConnectionTimeout("Connection Interrupted", Icons.Default.Timer),
-    AuthRequired("Access Token Needed", Icons.Default.Lock),
-    NotFound("Not Found (404)", Icons.Default.SearchOff),
-    RateLimited("Rate Limited (429)", Icons.Default.HourglassTop),
-    ServerError("Server Error (5xx)", Icons.Default.CloudOff),
-    StorageFull("Low Storage", Icons.Default.Storage),
-    ChecksumCorrupted("Integrity Failed", Icons.Default.Warning),
-    InvalidFormat("Invalid Format", Icons.Default.BrokenImage),
-    HardwareIncompatible("Device warning", Icons.Default.Memory),
-    MemoryEstimate("Memory estimate", Icons.Default.Memory),
-    RuntimeUnsupported("Unsupported runtime", Icons.Default.BrokenImage),
-    NativeCrash("Native Engine Crash", Icons.Default.BugReport),
-    General("Error", Icons.Default.ErrorOutline)
+    NoInternet("Offline", AppIcons.WifiOff),
+    ConnectionTimeout("Connection Interrupted", AppIcons.Timer),
+    AuthRequired("Access Token Needed", AppIcons.Lock),
+    NotFound("Not Found (404)", AppIcons.SearchOff),
+    RateLimited("Rate Limited (429)", AppIcons.HourglassTop),
+    ServerError("Server Error (5xx)", AppIcons.CloudOff),
+    StorageFull("Low Storage", AppIcons.Storage),
+    ChecksumCorrupted("Integrity Failed", AppIcons.Warning),
+    InvalidFormat("Invalid Format", AppIcons.BrokenImage),
+    HardwareIncompatible("Device warning", AppIcons.Memory),
+    MemoryEstimate("Memory estimate", AppIcons.Memory),
+    RuntimeUnsupported("Unsupported runtime", AppIcons.BrokenImage),
+    NativeCrash("Native Engine Crash", AppIcons.Bug),
+    General("Error", AppIcons.ErrorOutline)
 }
 
 data class ClassifiedError(
@@ -48,6 +37,55 @@ data class ClassifiedError(
 )
 
 object ErrorClassifier {
+
+    /**
+     * Returns true when [throwable] or [message] represents an expected user cancellation,
+     * context-window limit, or missing-model condition that should be shown inline in chat
+     * without triggering the crash-reporting flow or GitHub bug dialog.
+     */
+    fun isRecoverableInlineError(throwable: Throwable? = null, message: String? = null): Boolean {
+        if (throwable is kotlinx.coroutines.CancellationException ||
+            throwable is java.util.concurrent.CancellationException ||
+            throwable is InterruptedException ||
+            throwable is java.io.FileNotFoundException ||
+            throwable is com.shounak.localmeshai.ai.ContextCapacityException
+        ) {
+            return true
+        }
+        if (throwable is com.shounak.localmeshai.ai.LlamaExecutionException &&
+            (throwable.category == com.shounak.localmeshai.ai.LlamaFailureCategory.ContextCapacityExceeded ||
+                throwable.category == com.shounak.localmeshai.ai.LlamaFailureCategory.UserStopped)
+        ) {
+            return true
+        }
+        val text = (message ?: throwable?.message ?: "").lowercase(Locale.US)
+        if (text.isBlank()) return false
+
+        val isContextLimit = text.contains("context capacity") ||
+            text.contains("context window") ||
+            text.contains("too long for the model") ||
+            text.contains("exceeds context") ||
+            text.contains("exceed the model context") ||
+            text.contains("prompt is too long") ||
+            text.contains("kv cache")
+
+        val isCancellation = text.contains("cancelled") ||
+            text.contains("canceled") ||
+            text.contains("stopped by user")
+
+        val isMissingModel = text.contains("model file not found") ||
+            text.contains("no accessible file found") ||
+            text.contains("does not exist") ||
+            text.contains("no model selected") ||
+            text.contains("model is missing") ||
+            text.contains("missing files") ||
+            text.contains("choose and initialise a multimodal model first") ||
+            text.contains("inference not initialized") ||
+            text.contains("not downloaded") ||
+            text.contains("pending deletion or has been removed")
+
+        return isContextLimit || isCancellation || isMissingModel
+    }
 
     fun classify(rawError: String?, restriction: LoadRestrictionCategory? = null): ClassifiedError? {
         if (rawError.isNullOrBlank()) return null

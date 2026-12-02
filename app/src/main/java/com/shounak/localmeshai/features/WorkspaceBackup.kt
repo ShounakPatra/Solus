@@ -29,7 +29,10 @@ class WorkspaceBackup internal constructor(
     private val repository: ChatSessionRepository,
     private val memory: PersistentMemoryManager,
     private val preferences: WorkspacePreferences,
-    private val appSettings: AppSettings
+    private val appSettings: AppSettings,
+    private val workspaceManagerProvider: () -> com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager = {
+        com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager.getInstance(context)
+    }
 ) {
     constructor(context: Context) : this(context, ChatSessionRepository.getInstance(context),
         PersistentMemoryManager.getInstance(context), WorkspacePreferences.get(context), AppSettings.getInstance(context))
@@ -73,16 +76,20 @@ class WorkspaceBackup internal constructor(
             put("enabled", entry.isEnabled); put("createdAt", entry.createdAt); put("updatedAt", entry.updatedAt)
         }) } }
         val settings = appSettings.settings.value
+        val knowledgeWorkspaces = runCatching {
+            workspaceManagerProvider().exportBackupJson()
+        }.getOrElse { JSONArray() }
         val manifest = JSONObject().apply {
             put("format", "solus-backup"); put("version", 1)
             put("text", textJson); put("vision", visionJson); put("memories", memories)
             put("preferences", preferences.export()); put("attachments", mapping)
             put("settings", PortableSettings.encode(settings))
+            put("knowledgeWorkspaces", knowledgeWorkspaces)
             put("skills", com.shounak.localmeshai.ai.tools.ToolSkillStore.get(context).export()
                 .put("reminders", com.shounak.localmeshai.ai.tools.ToolReminders.records(context)))
         }.toString().toByteArray(Charsets.UTF_8)
         writeArchive(output, manifest, attachments.mapKeys { (path, _) -> mapping.getString(path) })
-        "Exported ${text.size + vision.size} chats, ${memories.length()} memories and ${attachments.size} attachments. " +
+        "Exported ${text.size + vision.size} chats, ${memories.length()} memories, ${knowledgeWorkspaces.length()} workspaces and ${attachments.size} attachments. " +
             (if (includeAttachments && referencedPaths.size > attachments.size) "${referencedPaths.size - attachments.size} unavailable or unsupported attachments were omitted. " else "") +
             "Model weights and access tokens were excluded."
     }
@@ -152,7 +159,9 @@ class WorkspaceBackup internal constructor(
                 val id = remap("text", session.id)
                 if (id in existingText || repository.isTombstoned(ChatKind.Text, id)) return@map session.copy(id = id)
                 val owned = ownedUploadIds(session.messages.map { Triple(it.isUser, it.documentPath, it.ragDocumentId) })
-                session.copy(id = id, documentId = session.documentId?.let { remapRag(it, owned) }, messages = session.messages.map { message -> message.copy(
+                session.copy(id = id, documentId = session.documentId?.let { remapRag(it, owned) },
+                    attachedWorkspaceIds = session.attachedWorkspaceIds.map { remap("workspace", it) },
+                    messages = session.messages.map { message -> message.copy(
                     id = remap("message", message.id), userMessageId = message.userMessageId?.let { remap("message", it) },
                     ragDocumentId = message.ragDocumentId?.let { remapRag(it, owned) },
                     ragPassages = message.ragPassages.map { it.copy(documentId = remapRag(it.documentId, owned)) },
@@ -166,6 +175,7 @@ class WorkspaceBackup internal constructor(
                 val owned = ownedUploadIds(session.messages.map { Triple(it.isUser, it.documentPath, it.ragDocumentId) })
                 session.copy(id = id, documentId = session.documentId?.let { remapRag(it, owned) },
                     imagePath = attachment(session.imagePath, ChatKind.Vision, id), audioPath = attachment(session.audioPath, ChatKind.Vision, id),
+                    attachedWorkspaceIds = session.attachedWorkspaceIds.map { remap("workspace", it) },
                     messages = session.messages.map { message -> message.copy(
                         id = remap("message", message.id), userMessageId = message.userMessageId?.let { remap("message", it) },
                         ragDocumentId = message.ragDocumentId?.let { remapRag(it, owned) },
@@ -192,7 +202,13 @@ class WorkspaceBackup internal constructor(
                 com.shounak.localmeshai.ai.tools.ToolSkillStore.get(context).merge(data)
                 com.shounak.localmeshai.ai.tools.ToolReminders.importPaused(context, data.getJSONArray("reminders"))
             }
-            "Restored $imported new chats and $memoryCount memories ($skippedMemories already present). Existing chats were preserved. Models and document indexes are not part of backups. Restored reminders stay paused until enabled in Manage skills."
+            val rawWorkspaces = manifest.optJSONArray("knowledgeWorkspaces")
+            validateWorkspaces(rawWorkspaces)
+            val workspaceCount = runCatching {
+                workspaceManagerProvider()
+                    .importBackupJson(rawWorkspaces) { origId -> remap("workspace", origId) }
+            }.getOrDefault(0)
+            "Restored $imported new chats, $memoryCount memories ($skippedMemories already present) and $workspaceCount workspaces. Existing chats were preserved. Models are not part of backups. Restored reminders stay paused until enabled in Manage skills."
         } finally {
             copied.forEach { (key, file) ->
                 if ((key.first to key.second) !in committed) {
@@ -250,6 +266,11 @@ class WorkspaceBackup internal constructor(
                         require(key.removePrefix("profile:").isNotBlank() && json.get(key) is String)
                         ModelProfile.fromJson(JSONObject(json.getString(key)))
                     }
+                    key.startsWith("model_name:") -> {
+                        require(key.removePrefix("model_name:").isNotBlank() && json.get(key) is String)
+                        val name = json.getString(key)
+                        require(name.trim().isNotEmpty() && name.length <= 120)
+                    }
                     key.startsWith("title:") || key.startsWith("pin:") -> {
                         val parts = key.split(':', limit = 3)
                         require(parts.size == 3 && parts[1] in setOf("text", "vision") && parts[2].isNotBlank()) { "Invalid conversation metadata" }
@@ -259,6 +280,19 @@ class WorkspaceBackup internal constructor(
                     key in setOf("reduce_motion", "large_controls") -> require(json.get(key) is Boolean)
                     else -> throw IllegalArgumentException("Unsupported backup preference")
                 }
+            }
+        }
+        internal fun validateWorkspaces(json: JSONArray?) {
+            json ?: return
+            require(json.length() <= 200) { "Too many workspaces in backup" }
+            for (i in 0 until json.length()) {
+                val ws = json.getJSONObject(i)
+                require(ws.get("workspaceId") is String && ws.getString("workspaceId").isNotBlank()) { "Invalid workspace ID" }
+                require(ws.get("name") is String && ws.getString("name").isNotBlank()) { "Invalid workspace name" }
+                require(ws.get("embedderId") is String && ws.getString("embedderId").isNotBlank()) { "Invalid workspace embedderId" }
+                require(ws.getInt("dimension") > 0) { "Invalid workspace vector dimension" }
+                val chunks = ws.optJSONArray("chunks") ?: JSONArray()
+                require(chunks.length() <= 50_000) { "Workspace chunk count exceeds limit" }
             }
         }
         internal fun isBackupAttachment(file: File, filesDir: File, cacheDir: File): Boolean =

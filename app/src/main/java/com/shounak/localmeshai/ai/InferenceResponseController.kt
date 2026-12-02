@@ -197,6 +197,7 @@ class InferenceResponseController(
     fun finish(recoverUnclosedOnCompletion: Boolean = true): InferenceResponseController {
         synchronized(lock) {
             isFinished = true
+            val wasStructuredThinkingActive = structuredThinkingActive == true
             structuredThinkingActive = false
             if (!isStructuredMode && rawBuffer.isNotEmpty()) {
                 val raw = rawBuffer.toString()
@@ -232,6 +233,48 @@ class InferenceResponseController(
                 }
                 if (answerBuffer.isNotEmpty() && answerBuffer.isNotBlank()) {
                     acceptedAnswer = answerBuffer.toString().trim()
+                }
+                // Structured-parser fallback: if chat_session produced no visible answer, recover
+                // from streamed rawBuffer tokens or promote an unclosed thinking block on completion.
+                if (answerBuffer.isBlank() && acceptedAnswer.isBlank()) {
+                    if (rawBuffer.isNotEmpty()) {
+                        val parsedRaw = ThinkingTextUtils.parse(
+                            text = rawBuffer.toString(),
+                            allowActiveThinking = false,
+                            recoverUnclosedOnCompletion = recoverUnclosedOnCompletion
+                        )
+                        val recoveredAnswer = ModelOutputSanitizer.cleanAssistantText(
+                            parsedRaw.finalResponseText,
+                            rawUserText
+                        )
+                        if (recoveredAnswer.isNotBlank()) {
+                            answerBuffer.clear()
+                            answerBuffer.append(recoveredAnswer)
+                            acceptedAnswer = recoveredAnswer
+                            val recoveredReasoning = parsedRaw.thinkingText.orEmpty().trim()
+                            if (thinkingBuffer.isBlank() && recoveredReasoning.isNotBlank()) {
+                                thinkingBuffer.clear()
+                                thinkingBuffer.append(recoveredReasoning)
+                                acceptedReasoning = recoveredReasoning
+                            }
+                        }
+                    }
+                    if (answerBuffer.isBlank() && acceptedAnswer.isBlank() &&
+                        recoverUnclosedOnCompletion && isStructuredMode &&
+                        wasStructuredThinkingActive && thinkingBuffer.isNotBlank()
+                    ) {
+                        val promoted = ModelOutputSanitizer.cleanAssistantText(
+                            thinkingBuffer.toString(),
+                            rawUserText
+                        )
+                        if (promoted.isNotBlank()) {
+                            thinkingBuffer.clear()
+                            acceptedReasoning = ""
+                            answerBuffer.clear()
+                            answerBuffer.append(promoted)
+                            acceptedAnswer = promoted
+                        }
+                    }
                 }
             }
         }

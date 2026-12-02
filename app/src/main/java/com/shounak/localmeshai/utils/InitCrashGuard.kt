@@ -12,6 +12,8 @@ object InitCrashGuard {
     private val authorizedRetries = mutableSetOf<String>()
     private val _recoveredModels = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val recoveredModels = _recoveredModels.asSharedFlow()
+    private val _npuStateRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val npuStateRevision: kotlinx.coroutines.flow.StateFlow<Long> = _npuStateRevision
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private fun state(context: Context) = InitCrashState(prefs(context), authorizedRetries)
 
@@ -25,11 +27,23 @@ object InitCrashGuard {
         if (state(context).markSucceeded(modelId)) _recoveredModels.tryEmit(modelId)
     }
     @Synchronized fun isModelBlocked(context: Context, modelId: String) = state(context).isBlocked(modelId)
-    @Synchronized fun isNpuBlocked(context: Context, modelId: String) = state(context).isNpuBlocked(modelId)
+    /** NPU blocking crash guard has been removed; NPU remains selectable with an initial/recovery warning. */
+    @Synchronized fun isNpuBlocked(context: Context, modelId: String) = false
+    @Synchronized fun shouldShowNpuWarning(context: Context, modelId: String) = state(context).shouldShowNpuWarning(modelId)
+    @Synchronized fun hadNpuFailure(context: Context, modelId: String) = state(context).hadNpuFailure(modelId)
     @Synchronized fun markNpuInitStarted(context: Context, modelId: String) = state(context).markNpuStarted(modelId)
-    @Synchronized fun markNpuInitFailed(context: Context, modelId: String) = state(context).markNpuFailed(modelId)
-    @Synchronized fun markNpuInitSucceeded(context: Context, modelId: String) = state(context).markNpuSucceeded(modelId)
-    @Synchronized fun clearNpuBlock(context: Context, modelId: String) = state(context).clearNpuBlock(modelId)
+    @Synchronized fun markNpuInitFailed(context: Context, modelId: String) {
+        state(context).markNpuFailed(modelId)
+        _npuStateRevision.value++
+    }
+    @Synchronized fun markNpuInitSucceeded(context: Context, modelId: String) {
+        state(context).markNpuSucceeded(modelId)
+        _npuStateRevision.value++
+    }
+    @Synchronized fun clearNpuBlock(context: Context, modelId: String) {
+        state(context).clearNpuBlock(modelId)
+        _npuStateRevision.value++
+    }
     /** True when [modelId] is blocked and its recorded crash was (or, for pre-backend markers, may have been) a GPU attempt. */
     @Synchronized fun blockedCrashMayHaveUsedGpu(context: Context, modelId: String) = state(context).blockedCrashMayHaveUsedGpu(modelId)
     const val BACKEND_NPU = "NPU"
@@ -60,32 +74,60 @@ internal class InitCrashState(private val prefs: SharedPreferences, private val 
         const val IN_PROGRESS_BACKEND = "init_in_progress_backend"
         const val NPU_IN_PROGRESS_ID = "npu_init_in_progress_model_id"
         const val BLOCKED_NPU_IDS = "blocked_npu_model_ids"
+        const val NPU_VERIFIED_IDS = "npu_verified_model_ids"
+        const val NPU_WARNING_IDS = "npu_warning_model_ids"
     }
-    private fun blockedNpu() = prefs.getStringSet(BLOCKED_NPU_IDS, emptySet()).orEmpty().toMutableSet()
-    fun isNpuBlocked(id: String) = id.isNotBlank() && id in blockedNpu()
+    private fun verifiedNpu() = prefs.getStringSet(NPU_VERIFIED_IDS, emptySet()).orEmpty().toMutableSet()
+    private fun warningNpu() = prefs.getStringSet(NPU_WARNING_IDS, emptySet()).orEmpty().toMutableSet()
+    /** NPU blocking crash guard was removed; NPU is never permanently disabled. */
+    fun isNpuBlocked(id: String) = false
+    fun isNpuVerified(id: String) = id.isNotBlank() && id in verifiedNpu()
+    fun hadNpuFailure(id: String) = id.isNotBlank() && id in warningNpu()
+    fun shouldShowNpuWarning(id: String) = id.isNotBlank() && (!isNpuVerified(id) || hadNpuFailure(id))
     fun markNpuStarted(id: String) {
         require(id.isNotBlank())
         check(prefs.edit().putString(NPU_IN_PROGRESS_ID, id).commit()) { "Could not record NPU initialization" }
     }
     fun markNpuFailed(id: String) {
-        if (prefs.getString(NPU_IN_PROGRESS_ID, null) == id) {
-            val next = blockedNpu().apply { add(id) }
-            prefs.edit().remove(NPU_IN_PROGRESS_ID).putStringSet(BLOCKED_NPU_IDS, next).commit()
+        if (prefs.getString(NPU_IN_PROGRESS_ID, null) == id || id.isNotBlank()) {
+            val nextVerified = verifiedNpu().apply { remove(id) }
+            val nextWarnings = warningNpu().apply { if (id.isNotBlank()) add(id) }
+            prefs.edit()
+                .remove(NPU_IN_PROGRESS_ID)
+                .remove(BLOCKED_NPU_IDS)
+                .putStringSet(NPU_VERIFIED_IDS, nextVerified)
+                .putStringSet(NPU_WARNING_IDS, nextWarnings)
+                .commit()
         }
     }
     fun markNpuSucceeded(id: String) {
-        val next = blockedNpu().apply { remove(id) }
-        prefs.edit().remove(NPU_IN_PROGRESS_ID).putStringSet(BLOCKED_NPU_IDS, next).commit()
+        if (id.isBlank()) return
+        val nextVerified = verifiedNpu().apply { add(id) }
+        val nextWarnings = warningNpu().apply { remove(id) }
+        prefs.edit()
+            .remove(NPU_IN_PROGRESS_ID)
+            .remove(BLOCKED_NPU_IDS)
+            .putStringSet(NPU_VERIFIED_IDS, nextVerified)
+            .putStringSet(NPU_WARNING_IDS, nextWarnings)
+            .commit()
     }
     fun clearNpuBlock(id: String) {
-        val next = blockedNpu().apply { remove(id) }
-        prefs.edit().remove(NPU_IN_PROGRESS_ID).putStringSet(BLOCKED_NPU_IDS, next).commit()
+        val nextWarnings = warningNpu().apply { remove(id) }
+        prefs.edit().remove(NPU_IN_PROGRESS_ID).remove(BLOCKED_NPU_IDS).putStringSet(NPU_WARNING_IDS, nextWarnings).commit()
     }
     fun recoverNpuCrash(): String? {
         val id = prefs.getString(NPU_IN_PROGRESS_ID, null) ?: return null
-        val next = blockedNpu().apply { add(id) }
-        check(prefs.edit().remove(NPU_IN_PROGRESS_ID).putStringSet(BLOCKED_NPU_IDS, next).commit()) {
-            "Could not record NPU initialization crash"
+        val nextVerified = verifiedNpu().apply { remove(id) }
+        val nextWarnings = warningNpu().apply { add(id) }
+        check(
+            prefs.edit()
+                .remove(NPU_IN_PROGRESS_ID)
+                .remove(BLOCKED_NPU_IDS)
+                .putStringSet(NPU_VERIFIED_IDS, nextVerified)
+                .putStringSet(NPU_WARNING_IDS, nextWarnings)
+                .commit()
+        ) {
+            "Could not record NPU initialization recovery"
         }
         return id
     }

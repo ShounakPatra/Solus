@@ -64,6 +64,21 @@ class WorkspacePreferences internal constructor(private val prefs: SharedPrefere
         require(title.trim().isNotEmpty() && title.length <= 120) { "Use a title of 1–120 characters" }
         save(prefs.edit().putString("title:$kind:$id", title.trim()))
     }
+    fun modelName(modelId: String, fallback: String): String =
+        prefs.getString("model_name:$modelId", null)?.takeIf { it.isNotBlank() } ?: fallback
+    fun hasCustomModelName(modelId: String): Boolean =
+        !prefs.getString("model_name:$modelId", null).isNullOrBlank()
+    fun renameModel(modelId: String, title: String) {
+        require(modelId.isNotBlank()) { "Invalid model ID" }
+        val trimmed = title.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 120) { "Use a model name of 1–120 characters" }
+        save(prefs.edit().putString("model_name:$modelId", trimmed))
+    }
+    fun clearModelName(modelId: String) {
+        if (prefs.contains("model_name:$modelId")) {
+            save(prefs.edit().remove("model_name:$modelId"))
+        }
+    }
     fun togglePin(kind: String, id: String) = save(prefs.edit().putBoolean("pin:$kind:$id", !pinned(kind, id)))
     fun setReduceMotion(value: Boolean) = save(prefs.edit().putBoolean("reduce_motion", value))
     fun setLargeControls(value: Boolean) = save(prefs.edit().putBoolean("large_controls", value))
@@ -80,7 +95,7 @@ class WorkspacePreferences internal constructor(private val prefs: SharedPrefere
     fun export(): JSONObject = JSONObject().apply {
         prefs.all.forEach { (key, value) ->
             if (key.startsWith("profile:") || key.startsWith("title:") || key.startsWith("pin:") ||
-                key in setOf("reduce_motion", "large_controls")) put(key, value)
+                key.startsWith("model_name:") || key in setOf("reduce_motion", "large_controls")) put(key, value)
         }
     }
     fun import(json: JSONObject, remapSession: (String, String) -> String) {
@@ -94,6 +109,12 @@ class WorkspacePreferences internal constructor(private val prefs: SharedPrefere
                     if (!prefs.contains(key)) {
                         editor.putString(key, profile.toJson().toString())
                         changedProfiles.add(key.removePrefix("profile:"))
+                    }
+                }
+                key.startsWith("model_name:") -> {
+                    val value = json.getString(key).trim()
+                    if (!prefs.contains(key) && value.isNotEmpty() && value.length <= 120) {
+                        editor.putString(key, value)
                     }
                 }
                 key.startsWith("title:") || key.startsWith("pin:") -> {

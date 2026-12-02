@@ -43,6 +43,7 @@ internal object PortablePrompt {
         if (formatOrTemplate == "chatml" || "<|im_end|>" in formatOrTemplate) add("<|im_end|>")
         if (formatOrTemplate == "llama3" || "<|eot_id|>" in formatOrTemplate) add("<|eot_id|>")
         if (formatOrTemplate == "gemma" || "<end_of_turn>" in formatOrTemplate) add("<end_of_turn>")
+        if ("<turn|>" in formatOrTemplate) add("<turn|>")
         if (formatOrTemplate == "phi3" || "<|end|>" in formatOrTemplate) add("<|end|>")
     }
 

@@ -51,7 +51,7 @@ set(MTMD_VIDEO OFF CACHE BOOL "Enable video support in mtmd" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "Use OpenMP" FORCE)
 set(GGML_VULKAN ON CACHE BOOL "Use Vulkan" FORCE)
 
-# Accelerator & CPU optimization options (FOSS vs NPU builds)
+# Accelerator & CPU optimization options
 option(SOLUS_ENABLE_QNN_NPU "Enable Qualcomm Hexagon/QNN NPU backend in llama.cpp when Hexagon SDK is configured" OFF)
 option(SOLUS_ENABLE_ARM_DOTPROD "Enable ARMv8.2-A dotprod and fp16 SIMD kernels for arm64-v8a" ON)
 option(SOLUS_ENABLE_ARM_I8MM "Enable ARMv8.6-A i8mm matrix kernels for arm64-v8a (opt-in)" OFF)
@@ -71,7 +71,7 @@ if (SOLUS_KLEIDIAI_SOURCE_DIR AND EXISTS "${SOLUS_KLEIDIAI_SOURCE_DIR}/CMakeList
 endif()
 
 if (SOLUS_ENABLE_QNN_NPU AND DEFINED HEXAGON_SDK_ROOT AND EXISTS "${HEXAGON_SDK_ROOT}/build/cmake/hexagon_fun.cmake")
-    message(STATUS "Solus NPU flavor: enabling GGML_HEXAGON using HEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT}")
+    message(STATUS "Solus: enabling GGML_HEXAGON using HEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT}")
     set(GGML_HEXAGON ON CACHE BOOL "Enable Qualcomm Hexagon HTP backend" FORCE)
     add_compile_definitions(SOLUS_HAS_GGML_HEXAGON=1)
 else()

@@ -76,6 +76,6 @@ internal object TurnDocumentPlanner {
         }
         val saved = savedUpload(history, turnMessageId)?.takeIf(isDocumentQuestion)
         val repaired = saved?.let(repair)
-        return TurnDocumentPlan(saved, repaired, if (repaired != null) saved?.id else null, null, chatScope + listOfNotNull(repaired))
+        return TurnDocumentPlan(saved, repaired, if (repaired != null) saved.id else null, null, chatScope + listOfNotNull(repaired))
     }
 }

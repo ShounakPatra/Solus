@@ -7,12 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -108,7 +102,7 @@ fun VoiceModelsCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.GraphicEq,
+                        imageVector = AppIcons.VoiceWave,
                         contentDescription = null,
                         tint = Color(0xFF38BDF8),
                         modifier = Modifier.size(20.dp)
@@ -150,7 +144,7 @@ fun VoiceModelsCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (hasVad) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
+                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
                         }
                         Text(
                             text = if (hasVad) "VAD: Downloaded" else "VAD: 2.3 MB",
@@ -174,7 +168,7 @@ fun VoiceModelsCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (hasWhisper) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
+                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
                         }
                         Text(
                             text = if (hasWhisper) "Whisper: Downloaded" else "Whisper: 43 MB",
@@ -242,21 +236,20 @@ fun VoiceModelsCard(
                         hazeState = hazeState,
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.60f), RoundedCornerShape(10.dp)),
                         shape = RoundedCornerShape(10.dp),
                         tintColor = Color(0xFF38BDF8).copy(alpha = 0.25f),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Download, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (downloadStatus.errorMessage != null) "Retry Voice Download" else "Download Voice Assets (~45 MB)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = true
                         )
                     }
                 } else if (hasVad || hasWhisper) {
@@ -272,7 +265,7 @@ fun VoiceModelsCard(
                         tintColor = colors.error.copy(alpha = 0.16f),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                        Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                         Spacer(Modifier.width(6.dp))
                         Text("Delete Voice Models", style = MaterialTheme.typography.labelMedium, color = colors.error, fontWeight = FontWeight.SemiBold)
                     }
@@ -289,7 +282,7 @@ fun VoiceModelsCard(
                     tintColor = colors.surfaceContainerHighest,
                     contentPadding = PaddingValues(0.dp)
                 ) {
-                    Icon(Icons.Default.OpenInBrowser, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.OpenExternal, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
                 }
             }
         }

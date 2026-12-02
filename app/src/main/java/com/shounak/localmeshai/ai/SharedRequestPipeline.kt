@@ -1,11 +1,26 @@
 package com.shounak.localmeshai.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.shounak.localmeshai.models.ModelCatalog
+import com.shounak.localmeshai.models.ModelInfo
+import com.shounak.localmeshai.models.ModelStatus
+import com.shounak.localmeshai.models.ModelTask
+import com.shounak.localmeshai.models.ModelType
+import com.shounak.localmeshai.rag.embedding.EmbeddingModels
+import com.shounak.localmeshai.rag.embedding.SemanticEmbeddingEngine
+import com.shounak.localmeshai.rag.embedding.UniversalSemanticEmbeddingEngine
+import com.shounak.localmeshai.utils.ActiveInputFiles
+import com.shounak.localmeshai.utils.ModelRuntimeCoordinator
+import com.shounak.localmeshai.utils.ModelRuntimeOwner
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import com.shounak.localmeshai.utils.ActiveInputFiles
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Progress states representing inference lifecycle steps separately from assistant text.
@@ -171,6 +186,386 @@ data class InferenceExecutionResult(
     val reasoningText: String? = null,
     val emptyReason: EmptyResponseReason? = null,
     val requestId: String = "",
-    val attemptId: Int = 1
+    val attemptId: Int = 1,
+    val isRecoverableError: Boolean = false
 )
+
+data class LocalModelDescriptor(
+    val id: String,
+    val name: String,
+    val ownedBy: String = "solus-local",
+    val localPath: String? = null,
+    val isLoaded: Boolean = false
+)
+
+data class ApiChatMessage(
+    val role: String,
+    val content: String
+)
+
+data class ApiChatCompletionRequest(
+    val model: String?,
+    val messages: List<ApiChatMessage>,
+    val stream: Boolean = false,
+    val temperature: Float? = null,
+    val maxTokens: Int? = null
+)
+
+data class ApiChatCompletionResult(
+    val modelId: String,
+    val content: String,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val finishReason: String = "stop",
+    val error: String? = null,
+    val errorStatusCode: Int = 400
+)
+
+data class ApiEmbeddingResult(
+    val modelId: String,
+    val vectors: List<FloatArray> = emptyList(),
+    val promptTokens: Int = 0,
+    val error: String? = null,
+    val errorStatusCode: Int = 400
+)
+
+interface LocalApiInferenceDelegate {
+    fun listModels(context: Context? = null): List<LocalModelDescriptor>
+    suspend fun completeChat(
+        request: ApiChatCompletionRequest,
+        onDelta: (String) -> Unit
+    ): ApiChatCompletionResult
+    suspend fun createEmbeddings(
+        inputs: List<String>,
+        requestedModel: String? = null
+    ): ApiEmbeddingResult
+}
+
+/**
+ * Coordinates serialized on-device inference across interactive UI chats and the Local API Server.
+ * Both callers acquire [inferenceMutex] + [ModelRuntimeCoordinator] so native engines never overlap.
+ */
+object SharedRequestCoordinator : LocalApiInferenceDelegate {
+    val inferenceMutex = Mutex()
+    private val embeddingMutex = Mutex()
+
+    private val availableModelsRef = AtomicReference<List<ModelInfo>>(emptyList())
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var attachedChatManager: ChatInferenceManager? = null
+    @Volatile private var fallbackChatManager: ChatInferenceManager? = null
+    @Volatile private var activeChatModelIdProvider: (() -> String)? = null
+    @Volatile private var markUiDirtyCallback: (() -> Unit)? = null
+    @Volatile private var loadedApiModelId: String = ""
+    @Volatile private var cachedEmbeddingEngine: SemanticEmbeddingEngine? = null
+
+    private val imageGenerationModelIds = setOf(
+        "onnx_t2i_sd_turbo",
+        "bonsai_image_ternary_4b"
+    )
+
+    fun attachChatRuntime(
+        context: Context,
+        manager: ChatInferenceManager,
+        activeModelIdProvider: () -> String,
+        markUiConversationDirty: () -> Unit
+    ) {
+        appContext = context.applicationContext
+        attachedChatManager = manager
+        activeChatModelIdProvider = activeModelIdProvider
+        markUiDirtyCallback = markUiConversationDirty
+    }
+
+    fun updateAvailableModels(models: List<ModelInfo>) {
+        availableModelsRef.set(models.toList())
+    }
+
+    fun initApplicationContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun resolveChatModels(context: Context?): List<ModelInfo> {
+        val snapshot = availableModelsRef.get()
+        if (snapshot.isNotEmpty()) {
+            return snapshot.filter { model ->
+                model.id !in imageGenerationModelIds &&
+                    model.bundle?.capabilities?.task != ModelTask.ImageGeneration &&
+                    model.bundle?.capabilities?.task != ModelTask.SpeechRecognition &&
+                    model.status == ModelStatus.Available &&
+                    (model.type == ModelType.Text || model.type == ModelType.Vision) &&
+                    (!model.localPath.isNullOrBlank() || model.bundle != null)
+            }
+        }
+        val ctx = context ?: appContext ?: return emptyList()
+        val modelsDir = File(ctx.filesDir, "models")
+        return ModelCatalog.defaultModels.filter { model ->
+            model.id !in imageGenerationModelIds &&
+                File(modelsDir, model.fileName).let { it.isFile && it.length() > 0L }
+        }.map { model ->
+            val diskFile = File(modelsDir, model.fileName)
+            model.copy(status = ModelStatus.Available, localPath = diskFile.absolutePath)
+        }
+    }
+
+    override fun listModels(context: Context?): List<LocalModelDescriptor> {
+        val ctx = context ?: appContext
+        val models = resolveChatModels(ctx)
+        val activeId = activeChatModelIdProvider?.invoke().orEmpty().ifBlank { loadedApiModelId }
+        val descriptors = models.map { model ->
+            LocalModelDescriptor(
+                id = model.id,
+                name = model.name,
+                localPath = model.localPath,
+                isLoaded = activeId.isNotBlank() &&
+                    (model.id.equals(activeId, ignoreCase = true) ||
+                        model.localPath?.equals(activeId, ignoreCase = false) == true)
+            )
+        }.toMutableList()
+
+        if (ctx != null && EmbeddingModels.isInstalled(ctx, EmbeddingModels.POTION_BASE_2M)) {
+            descriptors.add(
+                LocalModelDescriptor(
+                    id = EmbeddingModels.POTION_BASE_2M.id,
+                    name = EmbeddingModels.POTION_BASE_2M.displayName,
+                    ownedBy = "solus-embeddings"
+                )
+            )
+        }
+        return descriptors
+    }
+
+    override suspend fun completeChat(
+        request: ApiChatCompletionRequest,
+        onDelta: (String) -> Unit
+    ): ApiChatCompletionResult {
+        val ctx = appContext
+            ?: return ApiChatCompletionResult(
+                modelId = request.model.orEmpty(),
+                content = "",
+                error = "Solus runtime is not initialized yet.",
+                errorStatusCode = 503
+            )
+        if (request.messages.isEmpty()) {
+            return ApiChatCompletionResult(
+                modelId = request.model.orEmpty(),
+                content = "",
+                error = "messages array must contain at least one message.",
+                errorStatusCode = 400
+            )
+        }
+
+        val chatModels = resolveChatModels(ctx)
+        val requested = request.model?.trim().orEmpty()
+        val loadedId = activeChatModelIdProvider?.invoke().orEmpty().ifBlank { loadedApiModelId }
+        val targetModel: ModelInfo? = when {
+            requested.isBlank() || requested.equals("default", ignoreCase = true) -> {
+                chatModels.firstOrNull {
+                    loadedId.isNotBlank() &&
+                        (it.id.equals(loadedId, ignoreCase = true) || it.localPath == loadedId)
+                } ?: chatModels.firstOrNull()
+            }
+            else -> {
+                chatModels.firstOrNull {
+                    it.id.equals(requested, ignoreCase = true) ||
+                        it.name.equals(requested, ignoreCase = true) ||
+                        it.fileName.equals(requested, ignoreCase = true)
+                }
+            }
+        }
+
+        if (targetModel == null) {
+            val detail = if (chatModels.isEmpty()) {
+                "No chat model is downloaded. Download a text model in Solus Model Manager first."
+            } else {
+                "Model '$requested' not found among downloaded models (${chatModels.joinToString { it.id }})."
+            }
+            return ApiChatCompletionResult(
+                modelId = requested.ifBlank { "none" },
+                content = "",
+                error = detail,
+                errorStatusCode = 404
+            )
+        }
+
+        return ModelRuntimeCoordinator.withRuntime(ModelRuntimeOwner.Chat) {
+            inferenceMutex.withLock {
+                val manager = attachedChatManager ?: synchronized(this) {
+                    fallbackChatManager ?: ChatInferenceManager(ctx).also { fallbackChatManager = it }
+                }
+
+                val currentlyLoaded = activeChatModelIdProvider?.invoke().orEmpty().ifBlank { loadedApiModelId }
+                val matchesCurrent = manager.isReady &&
+                    (currentlyLoaded.equals(targetModel.id, ignoreCase = true) ||
+                        (!targetModel.localPath.isNullOrBlank() && currentlyLoaded == targetModel.localPath))
+
+                if (!matchesCurrent) {
+                    val path = targetModel.localPath
+                        ?: targetModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location.orEmpty()
+                    if (path.isBlank() && targetModel.bundle == null) {
+                        return@withLock ApiChatCompletionResult(
+                            modelId = targetModel.id,
+                            content = "",
+                            error = "Model '${targetModel.name}' has no readable local path.",
+                            errorStatusCode = 500
+                        )
+                    }
+                    manager.initialize(
+                        modelPath = path,
+                        modelId = targetModel.id,
+                        modelName = targetModel.name,
+                        modelSize = targetModel.size,
+                        expectedFileSizeBytes = targetModel.expectedFileSizeBytes,
+                        contextWindowTokens = targetModel.contextWindowTokens,
+                        bundle = targetModel.bundle,
+                        initialThinkingPreference = false
+                    )
+                    loadedApiModelId = targetModel.id
+                }
+
+                // Isolate API turn from interactive UI conversation state.
+                markUiDirtyCallback?.invoke()
+                manager.resetConversation(thinkingMode = false)
+
+                val structuredTurns = buildStructuredTurns(request.messages)
+                val formattedPrompt = formatLegacyPrompt(request.messages)
+                val latestUser = request.messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
+                    ?.content
+                    ?.ifBlank { formattedPrompt }
+                    ?: formattedPrompt
+
+                var emittedLength = 0
+                val result = try {
+                    manager.generateResponseStreaming(
+                        prompt = formattedPrompt,
+                        rawUserText = latestUser,
+                        structuredMessages = if (manager.usesStructuredHistory) structuredTurns else null,
+                        restoreStatefulHistory = true,
+                        thinkingMode = false,
+                        requestId = "api-${UUID.randomUUID()}"
+                    ) { accumulated ->
+                        if (accumulated.length > emittedLength) {
+                            val delta = accumulated.substring(emittedLength)
+                            emittedLength = accumulated.length
+                            if (delta.isNotEmpty()) {
+                                onDelta(delta)
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    markUiDirtyCallback?.invoke()
+                    throw cancelled
+                }
+
+                markUiDirtyCallback?.invoke()
+
+                if (result.status == RequestTerminalStatus.Failed) {
+                    return@withLock ApiChatCompletionResult(
+                        modelId = targetModel.id,
+                        content = "",
+                        error = result.error ?: "On-device inference failed.",
+                        errorStatusCode = 500
+                    )
+                }
+
+                val finalText = result.text
+                if (finalText.length > emittedLength) {
+                    onDelta(finalText.substring(emittedLength))
+                }
+                val promptToks = result.metrics?.promptTokens
+                    ?: ((formattedPrompt.length + 3) / 4).coerceAtLeast(1)
+                val completionToks = result.metrics?.generatedTokens
+                    ?: ((finalText.length + 3) / 4).coerceAtLeast(1)
+
+                ApiChatCompletionResult(
+                    modelId = targetModel.id,
+                    content = finalText,
+                    promptTokens = promptToks,
+                    completionTokens = completionToks,
+                    finishReason = if (result.status == RequestTerminalStatus.Stopped) "length" else "stop"
+                )
+            }
+        }
+    }
+
+    override suspend fun createEmbeddings(
+        inputs: List<String>,
+        requestedModel: String?
+    ): ApiEmbeddingResult {
+        if (inputs.isEmpty()) {
+            return ApiEmbeddingResult(
+                modelId = requestedModel.orEmpty(),
+                error = "input must be a non-empty string or array of strings.",
+                errorStatusCode = 400
+            )
+        }
+        val ctx = appContext
+            ?: return ApiEmbeddingResult(
+                modelId = requestedModel.orEmpty(),
+                error = "Solus runtime is not initialized yet.",
+                errorStatusCode = 503
+            )
+
+        return embeddingMutex.withLock {
+            val useLexical = requestedModel?.equals(EmbeddingModels.LEXICAL_ID, ignoreCase = true) == true
+            val engine: SemanticEmbeddingEngine = if (useLexical) {
+                UniversalSemanticEmbeddingEngine()
+            } else {
+                val spec = EmbeddingModels.POTION_BASE_2M
+                if (!EmbeddingModels.isInstalled(ctx, spec)) {
+                    return@withLock ApiEmbeddingResult(
+                        modelId = spec.id,
+                        error = "Local embedding model '${spec.id}' is not downloaded. Open Solus Model Manager -> Document Search Embedder to download it.",
+                        errorStatusCode = 503
+                    )
+                }
+                val existing = cachedEmbeddingEngine
+                if (existing != null && existing.algorithmId == spec.id) {
+                    existing
+                } else {
+                    existing?.release()
+                    EmbeddingModels.createEngine(ctx, spec).also { cachedEmbeddingEngine = it }
+                }
+            }
+
+            val vectors = engine.embedBatch(inputs)
+            val promptTokens = inputs.sumOf { ((it.length + 3) / 4).coerceAtLeast(1) }
+            ApiEmbeddingResult(
+                modelId = engine.algorithmId,
+                vectors = vectors,
+                promptTokens = promptTokens
+            )
+        }
+    }
+
+    internal fun buildStructuredTurns(messages: List<ApiChatMessage>): List<Pair<String, String>> =
+        messages.mapNotNull { msg ->
+            val normalizedRole = when (msg.role.trim().lowercase()) {
+                "system", "developer" -> "system"
+                "assistant" -> "assistant"
+                "user" -> "user"
+                else -> "user"
+            }
+            val text = msg.content.trim()
+            if (text.isEmpty()) null else normalizedRole to text
+        }
+
+    internal fun formatLegacyPrompt(messages: List<ApiChatMessage>): String {
+        val systemParts = messages.filter {
+            it.role.trim().lowercase() in setOf("system", "developer") && it.content.isNotBlank()
+        }.joinToString("\n\n") { it.content.trim() }
+
+        val nonSystem = messages.filter {
+            it.role.trim().lowercase() !in setOf("system", "developer") && it.content.isNotBlank()
+        }
+        val body = if (nonSystem.size == 1 && nonSystem.first().role.equals("user", ignoreCase = true)) {
+            nonSystem.first().content.trim()
+        } else {
+            nonSystem.joinToString("\n") { msg ->
+                val label = if (msg.role.equals("assistant", ignoreCase = true)) "Assistant" else "User"
+                "$label: ${msg.content.trim()}"
+            } + "\nAssistant:"
+        }
+        return if (systemParts.isBlank()) body else "$systemParts\n\n$body"
+    }
+}
 

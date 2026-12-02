@@ -44,6 +44,20 @@ interface VoiceStreamingObserver {
     )
 }
 
+internal enum class VoiceStartupDecision {
+    MISSING_ASSETS,
+    WAIT_IDLE_FOR_LLM,
+    START_PIPELINE
+}
+
+internal object VoiceStartupGate {
+    fun evaluate(allVoiceAssetsReady: Boolean, isLlmInitialized: Boolean): VoiceStartupDecision = when {
+        !allVoiceAssetsReady -> VoiceStartupDecision.MISSING_ASSETS
+        !isLlmInitialized -> VoiceStartupDecision.WAIT_IDLE_FOR_LLM
+        else -> VoiceStartupDecision.START_PIPELINE
+    }
+}
+
 /**
  * Orchestrates Milestone 2's Hands-Free Two-Way Offline Voice loop:
  * AudioRecord (VOICE_COMMUNICATION) -> Silero VAD + 250 ms PreRoll / ~500 ms hangover ->
@@ -57,7 +71,8 @@ class VoiceConversationController(
     private val abortActiveChatTurn: () -> Unit,
     private val ttsVoiceProvider: () -> String,
     private val ttsSpeedProvider: () -> Float,
-    private val hfTokenProvider: () -> String?
+    private val hfTokenProvider: () -> String?,
+    private val isLlmInitialized: () -> Boolean = hasChatModelReadyOrSelected
 ) : VoiceStreamingObserver, AutoCloseable {
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -81,6 +96,23 @@ class VoiceConversationController(
     @Volatile private var isLlmStreamingForVoice = false
     private val sessionOpen = AtomicBoolean(false)
 
+    init {
+        controllerScope.launch {
+            kotlinx.coroutines.flow.combine(
+                VoiceModelCatalog.revision,
+                TinyVocaManager.getInstance(appContext).isModelDownloaded
+            ) { rev, ttsDownloaded -> rev to ttsDownloaded }
+                .collect {
+                    if (sessionOpen.get() && _uiState.value.phase == VoiceModePhase.MissingAssets && downloadJob?.isActive != true) {
+                        val updated = refreshReadiness()
+                        if (updated.allReady) {
+                            startIfReadyAfterPermissionOrDownload()
+                        }
+                    }
+                }
+        }
+    }
+
     fun refreshReadiness(): VoiceAssetReadiness {
         val tts = TinyVocaManager.getInstance(appContext).also { it.checkModelStatus() }
         val readiness = VoiceAssetReadiness(
@@ -93,51 +125,145 @@ class VoiceConversationController(
     }
 
     fun open() {
-        if (!sessionOpen.compareAndSet(false, true)) return
+        if (!sessionOpen.compareAndSet(false, true)) {
+            if (_uiState.value.phase == VoiceModePhase.MissingAssets || _uiState.value.phase == VoiceModePhase.Idle) {
+                startIfReadyAfterPermissionOrDownload()
+            }
+            return
+        }
         val readiness = refreshReadiness()
-        if (!readiness.allReady) {
-            _uiState.update {
-                it.copy(
-                    isOpen = true,
-                    phase = VoiceModePhase.MissingAssets,
-                    readiness = readiness,
-                    errorMessage = null
-                )
+        when (VoiceStartupGate.evaluate(readiness.allReady, isLlmInitialized())) {
+            VoiceStartupDecision.MISSING_ASSETS -> {
+                _uiState.update {
+                    it.copy(
+                        isOpen = true,
+                        phase = VoiceModePhase.MissingAssets,
+                        readiness = readiness,
+                        errorMessage = null
+                    )
+                }
+                return
             }
-            return
-        }
-        if (!hasChatModelReadyOrSelected()) {
-            _uiState.update {
-                it.copy(
-                    isOpen = true,
-                    phase = VoiceModePhase.Error,
-                    readiness = readiness,
-                    errorMessage = "Select a downloaded chat LLM model first before entering Hands-Free Voice Mode."
-                )
+            VoiceStartupDecision.WAIT_IDLE_FOR_LLM -> {
+                // Keep hearing (Silero VAD + Whisper STT) and speaking (TinyVoca TTS) completely
+                // idle until the selected LLM finishes initializing.
+                _uiState.update {
+                    it.copy(
+                        isOpen = true,
+                        phase = VoiceModePhase.Idle,
+                        readiness = readiness,
+                        micLevel = 0f,
+                        activeSpeechChunk = "",
+                        errorMessage = null
+                    )
+                }
+                return
             }
-            return
+            VoiceStartupDecision.START_PIPELINE -> {
+                _uiState.update { it.copy(isOpen = true, readiness = readiness) }
+                startIfReadyAfterPermissionOrDownload()
+            }
         }
-        startPipelineAsync()
     }
 
     fun startIfReadyAfterPermissionOrDownload() {
         if (!sessionOpen.get()) return
         val readiness = refreshReadiness()
-        if (!readiness.allReady) {
-            _uiState.update { it.copy(phase = VoiceModePhase.MissingAssets, readiness = readiness) }
-            return
+        when (VoiceStartupGate.evaluate(readiness.allReady, isLlmInitialized())) {
+            VoiceStartupDecision.MISSING_ASSETS -> {
+                _uiState.update { it.copy(phase = VoiceModePhase.MissingAssets, readiness = readiness) }
+                return
+            }
+            VoiceStartupDecision.WAIT_IDLE_FOR_LLM -> {
+                pauseVoiceEnginesUntilLlmReady()
+                return
+            }
+            VoiceStartupDecision.START_PIPELINE -> {
+                if (captureJob?.isActive == true) return
+                startPipelineAsync()
+            }
         }
-        if (!hasChatModelReadyOrSelected()) {
+    }
+
+    /**
+     * Synchronizes the hearing (Silero VAD + Whisper STT) and speaking (TinyVoca TTS) pipeline
+     * with LLM initialization readiness so voice engines remain completely idle until the LLM
+     * is initialized.
+     */
+    fun onLlmReadinessChanged(llmInitialized: Boolean) {
+        if (!sessionOpen.get()) return
+        if (llmInitialized && isLlmInitialized()) {
+            val phase = _uiState.value.phase
+            if (phase == VoiceModePhase.Idle || phase == VoiceModePhase.Error) {
+                startIfReadyAfterPermissionOrDownload()
+            }
+        } else {
+            pauseVoiceEnginesUntilLlmReady()
+        }
+    }
+
+    private fun pauseVoiceEnginesUntilLlmReady() {
+        if (!sessionOpen.get()) return
+        val hasActiveOrAllocatedEngines = captureJob?.isActive == true ||
+            turnJob?.isActive == true ||
+            vadDetector != null ||
+            whisperRecognizer != null ||
+            audioRecord != null ||
+            activeVoiceRequestId != null ||
+            isLlmStreamingForVoice
+        val hadActiveLlmTurn = activeVoiceRequestId != null || isLlmStreamingForVoice
+        activeVoiceRequestId = null
+        isLlmStreamingForVoice = false
+
+        if (hasActiveOrAllocatedEngines) {
+            val activeTurn = turnJob
+            turnJob = null
+            val activeCapture = captureJob
+            captureJob = null
+            val activeAudio = audioRecord
+            val activeWhisper = whisperRecognizer
+
+            activeWhisper?.cancelActive()
+            activeTurn?.cancel()
+            activeCapture?.cancel()
+            sentenceChunker.reset()
+            vadTurnState.reset()
+
+            if (hadActiveLlmTurn) {
+                controllerScope.launch(Dispatchers.Main.immediate) {
+                    runCatching { abortActiveChatTurn() }
+                }
+            }
+
+            val prevCleanup = cleanupJob
+            cleanupJob = cleanupScope.launch {
+                runCatching { prevCleanup?.join() }
+                runCatching { activeAudio?.stop() }
+                runCatching { activeTurn?.join() }
+                runCatching { activeCapture?.join() }
+                releaseCaptureResourcesLocked()
+                runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+            }
+        } else {
+            val prevCleanup = cleanupJob
+            cleanupJob = cleanupScope.launch {
+                runCatching { prevCleanup?.join() }
+                runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+            }
+        }
+
+        val currentState = _uiState.value
+        if (currentState.phase != VoiceModePhase.MissingAssets && downloadJob?.isActive != true) {
             _uiState.update {
                 it.copy(
-                    phase = VoiceModePhase.Error,
-                    errorMessage = "Select a downloaded chat LLM model first before starting Voice Mode."
+                    isOpen = true,
+                    phase = VoiceModePhase.Idle,
+                    micLevel = 0f,
+                    activeSpeechChunk = "",
+                    errorMessage = null
                 )
             }
-            return
         }
-        if (captureJob?.isActive == true) return
-        startPipelineAsync()
     }
 
     fun downloadMissingAssets() {
@@ -220,8 +346,8 @@ class VoiceConversationController(
                     )
                 }
                 val updated = refreshReadiness()
-                if (updated.allReady && sessionOpen.get() && hasChatModelReadyOrSelected()) {
-                    startPipelineAsync()
+                if (updated.allReady && sessionOpen.get()) {
+                    startIfReadyAfterPermissionOrDownload()
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -281,18 +407,39 @@ class VoiceConversationController(
             try {
                 oldCapture?.cancelAndJoin()
                 cleanupJob?.join()
-                if (!isActive || !sessionOpen.get()) return@launch
+                if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
+                    if (sessionOpen.get() && !isLlmInitialized()) {
+                        _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
+                    }
+                    return@launch
+                }
 
-                // Lazily initialize TinyVoca ONLY when Voice Mode actively starts.
+                // Lazily initialize TinyVoca ONLY when Voice Mode actively starts after LLM is ready.
                 val tts = TinyVocaManager.getInstance(appContext)
                 tts.ensureInitializedOnDemand()
-                if (!isActive || !sessionOpen.get()) return@launch
+                if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
+                    if (sessionOpen.get() && !isLlmInitialized()) {
+                        TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm")
+                        _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
+                    }
+                    return@launch
+                }
 
-                localVad = SileroVadDetector(VoiceModelCatalog.sileroVadFile(appContext))
-                if (!isActive || !sessionOpen.get()) return@launch
+                localVad = SileroVadDetector(VoiceModelCatalog.sileroVadFile(appContext), appContext)
+                if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
+                    if (sessionOpen.get() && !isLlmInitialized()) {
+                        _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
+                    }
+                    return@launch
+                }
 
                 localWhisper = WhisperOnnxRecognizer(appContext, VoiceModelCatalog.whisperDirectory(appContext))
-                if (!isActive || !sessionOpen.get()) return@launch
+                if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
+                    if (sessionOpen.get() && !isLlmInitialized()) {
+                        _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
+                    }
+                    return@launch
+                }
 
                 vadTurnState.reset()
                 sentenceChunker.reset()
@@ -305,7 +452,7 @@ class VoiceConversationController(
                 localRecorder = recorder
 
                 resourceMutex.withLock {
-                    if (!isActive || !sessionOpen.get()) {
+                    if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
                         return@withLock
                     }
                     vadDetector = localVad
@@ -314,6 +461,13 @@ class VoiceConversationController(
                     localVad = null
                     localWhisper = null
                     localRecorder = null
+                }
+
+                if (!isLlmInitialized()) {
+                    if (sessionOpen.get()) {
+                        _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
+                    }
+                    return@launch
                 }
 
                 val activeRecorder = audioRecord ?: return@launch
@@ -331,7 +485,7 @@ class VoiceConversationController(
                 val pcmFloats = FloatArray(SileroVadDetector.FRAME_SAMPLES)
                 var lastLevelEmitAt = 0L
 
-                while (isActive && sessionOpen.get()) {
+                while (isActive && sessionOpen.get() && isLlmInitialized()) {
                     val read = activeRecorder.read(pcmShorts, 0, pcmShorts.size)
                     if (read <= 0) {
                         delay(8L)
@@ -379,6 +533,10 @@ class VoiceConversationController(
                             is VadTurnEvent.SpeechCommitted -> handleCommittedSpeech(ev.samples)
                         }
                     }
+                }
+                if (sessionOpen.get() && !isLlmInitialized() && _uiState.value.phase != VoiceModePhase.MissingAssets) {
+                    runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+                    _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t

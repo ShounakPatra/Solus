@@ -12,13 +12,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,8 +47,11 @@ fun InferenceTelemetryBar(
     activeBackend: String = "Auto",
     selectedBackendPreference: String = "AUTO",
     npuLabel: String = "NPU",
+    cpuLabel: String = "CPU",
+    gpuLabel: String = "GPU",
     npuEnabled: Boolean = false,
     npuUnavailableReason: String? = null,
+    npuWarningReason: String? = null,
     onSelectBackendPreference: ((String) -> Unit)? = null,
     batteryTempC: Float? = null,
     availableRamMb: Long? = null,
@@ -117,7 +113,7 @@ fun InferenceTelemetryBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Speed,
+                        imageVector = AppIcons.Speed,
                         contentDescription = null,
                         tint = accentColor,
                         modifier = Modifier.size(13.dp)
@@ -144,7 +140,7 @@ fun InferenceTelemetryBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Bolt,
+                        imageVector = AppIcons.Bolt,
                         contentDescription = null,
                         tint = Color(0xFFA855F7),
                         modifier = Modifier.size(13.dp)
@@ -161,8 +157,14 @@ fun InferenceTelemetryBar(
 
             Text(text = "·", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569), maxLines = 1)
 
-            val (badgeLabel, badgeTint) = resolveBackendBadge(activeBackend)
+            val (badgeLabel, badgeTint) = resolveBackendBadge(
+                activeBackend = activeBackend,
+                npuLabel = npuLabel,
+                cpuLabel = cpuLabel,
+                gpuLabel = gpuLabel
+            )
             var backendMenuExpanded by remember { mutableStateOf(false) }
+            var backendMenuDismissedAtMs by remember { mutableStateOf(0L) }
             val arrowRotation by animateFloatAsState(
                 targetValue = if (backendMenuExpanded) 180f else 0f,
                 label = "telemetry_backend_arrow_rotation"
@@ -178,7 +180,19 @@ fun InferenceTelemetryBar(
                         .border(0.6.dp, badgeTint.copy(alpha = 0.45f), badgeShape)
                         .then(
                             if (onSelectBackendPreference != null) {
-                                Modifier.clickable { backendMenuExpanded = !backendMenuExpanded }
+                                Modifier.clickable {
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    if (backendMenuExpanded) {
+                                        backendMenuExpanded = false
+                                        backendMenuDismissedAtMs = 0L
+                                    } else if (now - backendMenuDismissedAtMs < 350L) {
+                                        // Popup outside-touch dismissal already closed the menu on ACTION_DOWN;
+                                        // consume the matching badge click instead of reopening it immediately.
+                                        backendMenuDismissedAtMs = 0L
+                                    } else {
+                                        backendMenuExpanded = true
+                                    }
+                                }
                             } else {
                                 Modifier
                             }
@@ -186,7 +200,7 @@ fun InferenceTelemetryBar(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Memory,
+                        imageVector = AppIcons.Memory,
                         contentDescription = null,
                         tint = badgeTint,
                         modifier = Modifier.size(12.dp)
@@ -201,7 +215,7 @@ fun InferenceTelemetryBar(
                     )
                     if (onSelectBackendPreference != null) {
                         Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
+                            imageVector = AppIcons.Dropdown,
                             contentDescription = "Select compute accelerator",
                             tint = badgeTint,
                             modifier = Modifier
@@ -214,26 +228,38 @@ fun InferenceTelemetryBar(
                 if (onSelectBackendPreference != null) {
                     GlassDropdownMenu(
                         expanded = backendMenuExpanded,
-                        onDismissRequest = { backendMenuExpanded = false },
+                        onDismissRequest = {
+                            if (backendMenuExpanded) {
+                                backendMenuDismissedAtMs = android.os.SystemClock.elapsedRealtime()
+                            }
+                            backendMenuExpanded = false
+                        },
                         hazeState = hazeState,
                         offset = DpOffset(0.dp, 6.dp),
                         transformOrigin = TransformOrigin(0.5f, 0f),
-                        modifier = Modifier.widthIn(min = 200.dp, max = 250.dp)
+                        centerUnderAnchor = true,
+                        modifier = Modifier.widthIn(min = 240.dp, max = 310.dp)
                     ) {
+                        val npuSubtitle = when {
+                            !npuEnabled -> npuUnavailableReason ?: "NPU unavailable"
+                            !npuWarningReason.isNullOrBlank() -> npuWarningReason
+                            else -> "Hardware NPU ($npuLabel)"
+                        }
                         val options = listOf(
-                            Triple("AUTO", "Auto", "NPU → GPU → CPU" to true),
-                            Triple("NPU", npuLabel, (if (npuEnabled) "Hardware NPU" else (npuUnavailableReason ?: "NPU unavailable")) to npuEnabled),
-                            Triple("VULKAN", "GPU", "Vulkan / LiteRT GPU" to true),
-                            Triple("CPU", "CPU", "ARM CPU (Safe)" to true)
+                            Triple("AUTO", "Auto", "$npuLabel → $gpuLabel → $cpuLabel" to true),
+                            Triple("NPU", npuLabel, npuSubtitle to npuEnabled),
+                            Triple("VULKAN", gpuLabel, "Vulkan / LiteRT GPU" to true),
+                            Triple("CPU", cpuLabel, "CPU Execution" to true)
                         )
                         options.forEach { (prefKey, title, subAndEnabled) ->
                             val (subtitle, enabled) = subAndEnabled
                             val isSelected = selectedBackendPreference.equals(prefKey, ignoreCase = true)
+                            val isNpuWarning = prefKey == "NPU" && enabled && !npuWarningReason.isNullOrBlank()
                             DropdownMenuItem(
                                 enabled = enabled,
                                 text = {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
@@ -247,21 +273,23 @@ fun InferenceTelemetryBar(
                                                     isSelected -> colors.primary
                                                     else -> colors.onSurface
                                                 },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                softWrap = true
                                             )
                                             Text(
                                                 text = subtitle,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.42f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = when {
+                                                    !enabled -> colors.onSurfaceVariant.copy(alpha = 0.55f)
+                                                    isNpuWarning -> Color(0xFFF59E0B)
+                                                    else -> colors.onSurfaceVariant
+                                                },
+                                                softWrap = true
                                             )
                                         }
                                         if (isSelected) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Icon(
-                                                imageVector = Icons.Default.Check,
+                                                imageVector = AppIcons.Check,
                                                 contentDescription = "Selected",
                                                 tint = colors.primary,
                                                 modifier = Modifier.size(16.dp)
@@ -271,6 +299,7 @@ fun InferenceTelemetryBar(
                                 },
                                 onClick = {
                                     if (enabled) {
+                                        backendMenuDismissedAtMs = 0L
                                         backendMenuExpanded = false
                                         onSelectBackendPreference(prefKey)
                                     }
@@ -288,7 +317,7 @@ fun InferenceTelemetryBar(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Thermostat,
+                        imageVector = AppIcons.Thermostat,
                         contentDescription = null,
                         tint = if (batteryTempC > 42f) Color(0xFFEF4444) else Color(0xFFF59E0B),
                         modifier = Modifier.size(13.dp)
@@ -318,25 +347,29 @@ fun InferenceTelemetryBar(
     }
 }
 
-private fun resolveBackendBadge(activeBackend: String): Pair<String, Color> {
+private fun resolveBackendBadge(
+    activeBackend: String,
+    npuLabel: String = "NPU",
+    cpuLabel: String = "CPU",
+    gpuLabel: String = "GPU"
+): Pair<String, Color> {
     val lower = activeBackend.lowercase(Locale.US)
     return when {
         lower == "auto" ->
             "Auto" to Color(0xFF38BDF8)
-        lower.contains("qualcomm npu") || lower.contains("qnn") || lower.contains("hexagon") ->
-            "Qualcomm NPU" to Color(0xFF10B981)
-        lower.contains("mediatek npu") || lower.contains("neuropilot") ->
-            "MediaTek NPU" to Color(0xFF22D3EE)
-        lower == "npu" ->
-            "NPU" to Color(0xFF22D3EE)
-        lower.contains("vulkan") ->
-            "Vulkan GPU" to Color(0xFF38BDF8)
-        lower.contains("gpu") ->
-            "GPU" to Color(0xFF38BDF8)
-        lower.contains("xnnpack") ->
-            "XNNPACK CPU" to Color(0xFF6EE7B7)
-        lower.contains("cpu") ->
-            "CPU" to Color(0xFF94A3B8)
+        activeBackend.equals(npuLabel, ignoreCase = true) ||
+            lower.contains("qualcomm") || lower.contains("qnn") || lower.contains("hexagon") ->
+            (if (activeBackend.equals("NPU", ignoreCase = true)) npuLabel else activeBackend) to Color(0xFF10B981)
+        lower.contains("mediatek") || lower.contains("neuropilot") || lower.contains("apu") ->
+            activeBackend to Color(0xFF22D3EE)
+        lower.contains("npu") ->
+            npuLabel to Color(0xFF22D3EE)
+        activeBackend.equals(gpuLabel, ignoreCase = true) ||
+            lower.contains("vulkan") || lower.contains("gpu") || lower.contains("adreno") || lower.contains("mali") || lower.contains("xclipse") || lower.contains("immortalis") ->
+            gpuLabel to Color(0xFF38BDF8)
+        activeBackend.equals(cpuLabel, ignoreCase = true) ||
+            lower.contains("xnnpack") || lower.contains("cpu") ->
+            cpuLabel to Color(0xFF6EE7B7)
         else ->
             activeBackend.ifBlank { "Auto" } to Color(0xFF6EE7B7)
     }

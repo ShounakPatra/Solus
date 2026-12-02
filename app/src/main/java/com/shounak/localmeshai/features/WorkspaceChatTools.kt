@@ -2,6 +2,13 @@
 
 package com.shounak.localmeshai.features
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -9,13 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.HistoryToggleOff
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -43,6 +44,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import com.shounak.localmeshai.rag.RagManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,14 +71,14 @@ fun TemporaryChatToggle(temporary: Boolean, busy: Boolean, hazeState: HazeState,
         .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
-        Icon(Icons.Default.HistoryToggleOff, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+        Icon(AppIcons.HistoryToggleOff, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(if (temporary) "Temporary chat on" else "Temporary chat off", color = accent, style = MaterialTheme.typography.labelLarge)
     }
 }
 
 @Composable
-fun ContextUsageIndicator(budget: ContextBudget) {
+fun ContextUsageIndicator(budget: ContextBudget, hazeState: HazeState = remember { HazeState() }) {
     var showDetails by remember { mutableStateOf(false) }
     val limitLabel = if (budget.limit >= 1024) "${budget.limit / 1024}k" else "${budget.limit}"
     Text(
@@ -83,44 +89,173 @@ fun ContextUsageIndicator(budget: ContextBudget) {
         maxLines = 1,
         color = if (budget.warning) MaterialTheme.colorScheme.error else Color(0xFF94A3B8)
     )
-    if (showDetails) AlertDialog(onDismissRequest = { showDetails = false }, title = { Text("Estimated context usage") },
+    if (showDetails) GlassContentDialog(
+        onDismissRequest = { showDetails = false },
+        hazeState = hazeState,
+        title = { Text("Estimated context usage") },
         text = { Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("~${budget.estimatedTokens} / ${budget.limit} tokens")
             Text("Includes the displayed conversation, draft and custom instructions. Attachments, memory, retrieved passages and generated answers consume additional context. This is an estimate; runtime limits can reduce the configured context.", style = MaterialTheme.typography.bodySmall)
             if (budget.omittedMessages > 0) Text("When history is rebuilt, ${budget.omittedMessages} older messages are omitted. Stateful runtimes can retain more history until reset.", style = MaterialTheme.typography.bodySmall)
             if (budget.warning) Text("Estimated usage is near or above 80% of the configured limit.", color = MaterialTheme.colorScheme.error)
-        } }, confirmButton = { TextButton(onClick = { showDetails = false }) { Text("Close") } })
+        } },
+        confirmButton = { GlassActionButton(onClick = { showDetails = false }, hazeState = hazeState) { Text("Close") } }
+    )
 }
 
+@Immutable
+data class ChatDetailsMetadata(
+    val sessionId: String,
+    val typeLabel: String,
+    val updatedAt: Long,
+    val messageCount: Int,
+    val userMessageCount: Int,
+    val assistantMessageCount: Int,
+    val attachmentSummary: String? = null,
+    val estimatedTokens: Int = 0
+)
+
 @Composable
-fun HistoryEntryActions(kind: String, id: String, defaultTitle: String, hazeState: HazeState, onDelete: () -> Unit) {
+fun HistoryEntryActions(
+    kind: String,
+    id: String,
+    defaultTitle: String,
+    expanded: Boolean,
+    onDismissMenu: () -> Unit,
+    hazeState: HazeState,
+    details: ChatDetailsMetadata? = null,
+    onShare: (() -> Unit)? = null,
+    onDelete: () -> Unit
+) {
     val preferences = WorkspacePreferences.get(LocalContext.current)
     val revision by preferences.revision.collectAsState()
     var rename by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val pinned = remember(revision) { preferences.pinned(kind, id) }
-    var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     Box {
-        IconButton(
-            onClick = { menu = true },
-            modifier = Modifier.size(32.dp)
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissMenu,
+            modifier = Modifier
+                .widthIn(min = 190.dp)
+                .glassEffect(
+                    hazeState = hazeState,
+                    shape = RoundedCornerShape(16.dp),
+                    tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f),
+                    borderAlpha = 0.45f
+                ),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = "Conversation actions for $defaultTitle",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
-                modifier = Modifier.size(18.dp)
+            DropdownMenuItem(
+                leadingIcon = { Icon(AppIcons.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                text = { Text(if (pinned) "Unpin" else "Pin") },
+                onClick = { onDismissMenu(); preferences.togglePin(kind, id) }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(AppIcons.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                text = { Text("Rename") },
+                onClick = {
+                    onDismissMenu()
+                    title = preferences.title(kind, id, defaultTitle)
+                    error = null
+                    rename = true
+                }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(AppIcons.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                text = { Text("Chat Details") },
+                onClick = { onDismissMenu(); showDetails = true }
+            )
+            onShare?.let { shareAction ->
+                DropdownMenuItem(
+                    leadingIcon = { Icon(AppIcons.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    text = { Text("Share link") },
+                    onClick = { onDismissMenu(); shareAction() }
+                )
+            }
+            DropdownMenuItem(
+                leadingIcon = { Icon(AppIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                onClick = { onDismissMenu(); confirmDelete = true }
             )
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false },
-            modifier = Modifier.widthIn(min = 180.dp).glassEffect(hazeState = hazeState, shape = RoundedCornerShape(16.dp),
-                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f), borderAlpha = 0.45f),
-            shape = RoundedCornerShape(16.dp), containerColor = Color.Transparent, tonalElevation = 0.dp, shadowElevation = 0.dp) {
-            DropdownMenuItem(leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }, text = { Text(if (pinned) "Unpin" else "Pin") }, onClick = { menu = false; preferences.togglePin(kind, id) })
-            DropdownMenuItem(leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }, text = { Text("Rename") }, onClick = { menu = false; title = preferences.title(kind, id, defaultTitle); error = null; rename = true })
-            DropdownMenuItem(leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }, text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirmDelete = true })
+    }
+    if (showDetails) {
+        val effectiveTitle = preferences.title(kind, id, defaultTitle).ifBlank { "Untitled session" }
+        val formattedUpdatedAt = details?.updatedAt?.takeIf { it > 0L }?.let { ts ->
+            java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.MEDIUM,
+                java.text.DateFormat.SHORT
+            ).format(java.util.Date(ts))
+        } ?: "Just now"
+        com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { showDetails = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            GlassDispersionCard(
+                hazeState = hazeState,
+                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(0.90f),
+                cornerRadius = 24.dp,
+                blurRadius = 34.dp,
+                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                borderAlpha = 0.50f,
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text("Chat Details", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    ChatDetailRow(label = "Title", value = effectiveTitle)
+                    ChatDetailRow(
+                        label = "Type",
+                        value = details?.typeLabel ?: if (kind == "vision") "Vision & Audio Chat" else "Text Chat"
+                    )
+                    ChatDetailRow(label = "Pinned", value = if (pinned) "Pinned" else "No")
+                    ChatDetailRow(label = "Last Updated", value = formattedUpdatedAt)
+                    if (details != null) {
+                        ChatDetailRow(
+                            label = "Messages",
+                            value = "${details.messageCount} total (${details.userMessageCount} sent, ${details.assistantMessageCount} replies)"
+                        )
+                        if (details.estimatedTokens > 0) {
+                            ChatDetailRow(label = "Estimated Context", value = "~${details.estimatedTokens} tokens")
+                        }
+                        if (!details.attachmentSummary.isNullOrBlank()) {
+                            ChatDetailRow(label = "Attachments", value = details.attachmentSummary)
+                        }
+                    }
+                    ChatDetailRow(label = "Session ID", value = details?.sessionId ?: id, selectable = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        LiquidGlassButton(
+                            onClick = { showDetails = false },
+                            hazeState = hazeState,
+                            modifier = Modifier.heightIn(min = 44.dp),
+                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                        ) {
+                            Text("Close", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
         }
     }
     if (confirmDelete) GlassActionDialog(hazeState = hazeState,
@@ -139,6 +274,40 @@ fun HistoryEntryActions(kind: String, id: String, defaultTitle: String, hazeStat
 }
 
 @Composable
+private fun ChatDetailRow(
+    label: String,
+    value: String,
+    selectable: Boolean = false
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (selectable) {
+            SelectionContainer {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        } else {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
 fun GlassActionDialog(
     hazeState: HazeState,
     onDismiss: () -> Unit,
@@ -150,7 +319,7 @@ fun GlassActionDialog(
     content: @Composable () -> Unit
 ) {
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.8f).dp
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         GlassDispersionCard(
             hazeState = hazeState,
             modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(0.92f),
@@ -178,6 +347,124 @@ fun GlassActionDialog(
 }
 
 @Composable
+fun UserMessageActionRow(
+    text: String,
+    visible: Boolean,
+    hazeState: HazeState,
+    onEdit: ((String) -> Unit)?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var dialog by remember { mutableStateOf(false) }
+    var edited by remember { mutableStateOf(text) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+        modifier = modifier
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 4.dp)
+        ) {
+            LiquidGlassButton(
+                onClick = {
+                    edited = text
+                    dialog = true
+                },
+                enabled = onEdit != null,
+                hazeState = hazeState,
+                modifier = Modifier.height(34.dp),
+                shape = RoundedCornerShape(17.dp),
+                tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (onEdit != null) 0.18f else 0.08f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.Edit,
+                    contentDescription = "Edit message",
+                    tint = if (onEdit != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Edit",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (onEdit != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                )
+            }
+
+            LiquidGlassButton(
+                onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("message", text))
+                    android.widget.Toast.makeText(context, "Copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                },
+                hazeState = hazeState,
+                modifier = Modifier.height(34.dp),
+                shape = RoundedCornerShape(17.dp),
+                tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.Copy,
+                    contentDescription = "Copy message",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Copy",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+
+    if (dialog && onEdit != null) {
+        GlassContentDialog(
+            hazeState = hazeState,
+            onDismissRequest = { dialog = false },
+            title = { Text("Edit prompt") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("This replaces responses and messages after this prompt in the current conversation. Earlier messages remain.")
+                    OutlinedTextField(
+                        value = edited,
+                        onValueChange = { edited = it },
+                        label = { Text("Prompt") },
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp),
+                        minLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                GlassActionButton(
+                    hazeState = hazeState,
+                    enabled = edited.isNotBlank(),
+                    onClick = {
+                        dialog = false
+                        onDismiss()
+                        onEdit(edited)
+                    }
+                ) { Text("Regenerate") }
+            },
+            dismissButton = {
+                GlassActionButton(hazeState = hazeState, onClick = { dialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
 fun MessageRevisionActions(text: String, onEdit: ((String) -> Unit)?, onRegenerate: (() -> Unit)?, hazeState: HazeState) {
     var dialog by remember { mutableStateOf(false) }
     var edited by remember { mutableStateOf(text) }
@@ -185,7 +472,7 @@ fun MessageRevisionActions(text: String, onEdit: ((String) -> Unit)?, onRegenera
     LiquidGlassButton(onClick = { edited = text; dialog = true }, hazeState = hazeState,
         modifier = Modifier.size(34.dp), shape = RoundedCornerShape(17.dp),
         tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), contentPadding = PaddingValues(0.dp)) {
-        Icon(if (onEdit != null) Icons.Default.Edit else Icons.Default.Refresh,
+        Icon(if (onEdit != null) AppIcons.Edit else AppIcons.Refresh,
             contentDescription = if (onEdit != null) "Edit prompt and regenerate" else "Regenerate answer",
             tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
     }
@@ -239,7 +526,48 @@ fun SourcePassagesButton(passages: List<RagPassage>, hazeState: HazeState) {
                     tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, borderAlpha = 0.25f).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(passage.documentName, style = MaterialTheme.typography.titleSmall)
-                Text("Passage ${passage.chunkIndex + 1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                val metaParts = buildList {
+                    add("Passage ${passage.chunkIndex + 1}")
+                    passage.pageIdx?.let { add("Page ${it + 1}") }
+                    if (passage.blockType != "text" && passage.blockType.isNotBlank()) {
+                        add(passage.blockType.replaceFirstChar { ch -> ch.uppercaseChar() })
+                    }
+                    passage.sectionHeading?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                Text(
+                    metaParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                passage.mediaPath?.takeIf { it.isNotBlank() }?.let { path ->
+                    var thumbnail by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(path) {
+                        thumbnail = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val file = java.io.File(path)
+                                if (!file.isFile) return@runCatching null
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                                var sample = 1
+                                while (maxDim / sample > 512) sample *= 2
+                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                    }
+                    thumbnail?.let { img ->
+                        Image(
+                            bitmap = img,
+                            contentDescription = "Retrieved figure from ${passage.documentName}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 96.dp, max = 200.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                }
                 SelectionContainer { Text(passage.text, style = MaterialTheme.typography.bodyMedium) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassActionButton(hazeState = hazeState, enabled = !openingDocument, onClick = {

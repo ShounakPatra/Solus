@@ -177,7 +177,16 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     )
 
                     coroutineContext.ensureActive()
-                    val result = session.run(inputs, setOf(graphSpec.outputName), runOptions)
+                    val result = com.shounak.localmeshai.utils.NativeBreadcrumbStore.withBreadcrumb(
+                        context = appContext,
+                        lastAction = "onnx_t2i",
+                        activeModelName = model.name,
+                        modelFormat = "ONNX",
+                        activeBackend = providerName,
+                        contextWindow = graphSpec.sequenceLength
+                    ) {
+                        session.run(inputs, setOf(graphSpec.outputName), runOptions)
+                    }
                     result.use { outputs ->
                         coroutineContext.ensureActive()
                         val outValue = outputs.get(graphSpec.outputName).orElse(null)
@@ -276,7 +285,15 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             ?: error("Missing tokenizer vocabulary (vocab.json or tokenizer.json) for ${model.name}")
         val tokenizer = T5UnigramTokenizer.fromFile(tokenizerSource)
 
-        val (session, epName) = createSessionWithBackendFallback(env, model.onnxFile.absolutePath, pref)
+        val (session, epName) = com.shounak.localmeshai.utils.NativeBreadcrumbStore.withBreadcrumb(
+            context = appContext,
+            lastAction = "onnx_t2i_init",
+            activeModelName = model.name,
+            modelFormat = "ONNX",
+            activeBackend = pref
+        ) {
+            createSessionWithBackendFallback(env, model.onnxFile.absolutePath, pref)
+        }
         cachedModelId = model.id
         cachedModelPath = model.onnxFile.absolutePath
         cachedBackendPref = pref
@@ -295,7 +312,7 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
         val threads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(appContext).cpuThreads.coerceIn(1, 6)
         val allowNpu = preferredBackend == "NPU" || preferredBackend == "AUTO"
         val npuCapability = com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(appContext, ONNX_T2I_NPU_GUARD_ID)
-        if (allowNpu && npuCapability.onnx.supported && !com.shounak.localmeshai.utils.InitCrashGuard.isNpuBlocked(appContext, ONNX_T2I_NPU_GUARD_ID)) {
+        if (allowNpu && npuCapability.onnx.supported) {
             val qnnOpts = buildBaseSessionOptions(threads)
             val qnnAdded = runCatching {
                 val addQnn = qnnOpts.javaClass.getMethod("addQnn", Map::class.java)
@@ -306,7 +323,7 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                 try {
                     val session = env.createSession(onnxPath, qnnOpts)
                     com.shounak.localmeshai.utils.InitCrashGuard.markNpuInitSucceeded(appContext, ONNX_T2I_NPU_GUARD_ID)
-                    return session to "Qualcomm NPU"
+                    return session to npuCapability.primaryBadgeLabel
                 } catch (t: Throwable) {
                     com.shounak.localmeshai.utils.InitCrashGuard.markNpuInitFailed(appContext, ONNX_T2I_NPU_GUARD_ID)
                     Log.w(TAG, "ORT QNN NPU init failed; falling back: ${t.message}")
@@ -318,10 +335,7 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             }
         }
 
-        if (preferredBackend == "NPU" && npuCapability.isNpuFlavorBuild &&
-            npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE &&
-            !com.shounak.localmeshai.utils.InitCrashGuard.isNpuBlocked(appContext, ONNX_T2I_NNAPI_GUARD_ID)
-        ) {
+        if (preferredBackend == "NPU" && npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE) {
             val nnapiOpts = buildBaseSessionOptions(threads)
             val nnapiAdded = runCatching {
                 val noArg = nnapiOpts.javaClass.methods.firstOrNull { it.name == "addNnapi" && it.parameterCount == 0 }

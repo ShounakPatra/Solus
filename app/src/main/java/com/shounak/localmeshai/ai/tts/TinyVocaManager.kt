@@ -1,33 +1,44 @@
 package com.shounak.localmeshai.ai.tts
 
-import android.content.Context
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.util.Log
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import kotlinx.coroutines.*
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTimestamp
+import android.media.AudioTrack
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Locale
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
 import java.util.UUID
-import kotlin.coroutines.resume
-
-data class SpeechHighlight(
-    val utteranceId: String,
-    val wordIndex: Int,
-    val word: String,
-    val charStart: Int = 0,
-    val charEnd: Int = 0
-)
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 data class SpokenWordToken(
     val index: Int,
@@ -39,11 +50,25 @@ data class SpokenWordToken(
     val hasLineBreak: Boolean = false
 )
 
+private data class QueuedSentenceRequest(
+    val text: String,
+    val utteranceId: String,
+    val voice: String,
+    val speed: Float
+)
+
+internal data class SynthesizedUtteranceResult(
+    val pcm16: ShortArray,
+    val sampleCount: Long,
+    val durations: LongArray?
+)
+
 /**
- * Lazy on-device TTS engine manager.
- * Keeps zero ONNX/TTS RAM allocated at app startup; initializes strictly on demand
- * when the user taps a speaker button, Test Voice, or enters Hands-Free Voice Mode,
- * and unloads cleanly on idle timeout or memory trim.
+ * Lazy on-device TinyVoca neural TTS engine manager.
+ *
+ * Runs `n4ze3m/tiny-voca` (`onnx/model.onnx`, 24 kHz mono, 256-sample hop) directly via ONNX
+ * Runtime + `AudioTrack` and drives word highlighting exclusively from the model's `durations`
+ * output tensor locked to hardware `AudioTrack.getPlaybackHeadPosition()`. Zero wall-clock guessing.
  */
 class TinyVocaManager internal constructor(
     private val appContext: Context,
@@ -57,10 +82,11 @@ class TinyVocaManager internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val httpClient = OkHttpClient.Builder().build()
     private val initMutex = Mutex()
+    private val inferenceMutex = Mutex()
 
-    private var tts: TextToSpeech? = null
-    @Volatile private var isTtsInitialized = false
     @Volatile private var ortSession: OrtSession? = null
+    @Volatile private var phonemizer: TinyVocaPhonemizer? = null
+    @Volatile private var loggedModelOutputs = false
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -68,24 +94,14 @@ class TinyVocaManager internal constructor(
     private val _currentSpeakingId = MutableStateFlow<String?>(null)
     val currentSpeakingId: StateFlow<String?> = _currentSpeakingId.asStateFlow()
 
-    private val _currentHighlight = MutableStateFlow<SpeechHighlight?>(null)
-    val currentHighlight: StateFlow<SpeechHighlight?> = _currentHighlight.asStateFlow()
+    private val _speechHighlightState = MutableStateFlow<SpeechHighlightState?>(null)
+    val speechHighlightState: StateFlow<SpeechHighlightState?> = _speechHighlightState.asStateFlow()
 
     private val _isInitializing = MutableStateFlow(false)
     val isInitializing: StateFlow<Boolean> = _isInitializing.asStateFlow()
 
     private val _initializingTargetId = MutableStateFlow<String?>(null)
     val initializingTargetId: StateFlow<String?> = _initializingTargetId.asStateFlow()
-
-    private val spokenTextMap = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val cachedTokensMap = java.util.concurrent.ConcurrentHashMap<String, List<SpokenWordToken>>()
-    private val pendingQueuedUtterances = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
-    @Volatile private var queuedQueueEmptyCallback: (() -> Unit)? = null
-    private var fallbackHighlightJob: Job? = null
-    private var idleUnloadJob: Job? = null
-    private var speakRequestJob: Job? = null
-    @Volatile private var hasRangeStartFired = false
-    @Volatile private var currentConfiguredSpeed = 1.0f
 
     private val _downloadProgress = MutableStateFlow<Float?>(null)
     val downloadProgress: StateFlow<Float?> = _downloadProgress.asStateFlow()
@@ -96,14 +112,25 @@ class TinyVocaManager internal constructor(
     private val _isModelResidentInRam = MutableStateFlow(false)
     val isModelResidentInRam: StateFlow<Boolean> = _isModelResidentInRam.asStateFlow()
 
+    private val pendingQueuedUtterances = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    @Volatile private var queuedQueueEmptyCallback: (() -> Unit)? = null
+    private var sentenceQueueChannel: Channel<QueuedSentenceRequest>? = null
+    private var queuePlaybackJob: Job? = null
+    private var speakRequestJob: Job? = null
+    private var playbackJob: Job? = null
+    private var idleUnloadJob: Job? = null
+    @Volatile private var activeAudioTrack: AudioTrack? = null
+
     val modelFile: File
         get() = modelFileOverride ?: File(appContext.filesDir, "models/tiny_voca.onnx")
+
+    val lexiconFile: File
+        get() = File(modelFile.parentFile ?: File(appContext.filesDir, "models"), "tiny_voca_lexicon.tsv")
 
     val hasBundledAsset: Boolean
         get() = false
 
     init {
-        // Strictly zero ONNX / TextToSpeech allocation on construction.
         checkModelStatus()
     }
 
@@ -113,8 +140,7 @@ class TinyVocaManager internal constructor(
     }
 
     /**
-     * Initializes the ONNX session and TextToSpeech engine strictly on demand.
-     * Safe to call concurrently; returns true when ready.
+     * Initializes the TinyVoca ONNX session and phonemizer strictly on demand.
      */
     suspend fun ensureInitializedOnDemand(): Boolean = initMutex.withLock {
         cancelIdleUnload()
@@ -125,7 +151,7 @@ class TinyVocaManager internal constructor(
         val alreadyReady = if (customInitializer != null) {
             _isModelResidentInRam.value
         } else {
-            isTtsInitialized && tts != null && ortSession != null
+            ortSession != null && phonemizer != null
         }
         if (alreadyReady) {
             return@withLock true
@@ -139,157 +165,42 @@ class TinyVocaManager internal constructor(
                 return@withLock ok
             }
 
-            val onnxReady = withContext(Dispatchers.IO) {
-                if (ortSession != null) return@withContext true
-                runCatching {
-                    if (modelFile.exists()) {
-                        val env = OrtEnvironment.getEnvironment()
-                        val opts = OrtSession.SessionOptions().apply {
-                            setIntraOpNumThreads(2)
-                        }
-                        ortSession = env.createSession(modelFile.absolutePath, opts)
-                        _isModelResidentInRam.value = true
-                        runCatching { Log.i(TAG, "TinyVoca neural model loaded on demand: ${modelFile.length()} bytes") }
-                        true
-                    } else {
-                        false
+            withContext(Dispatchers.IO) {
+                if (ortSession == null && modelFile.exists()) {
+                    val env = OrtEnvironment.getEnvironment()
+                    val opts = OrtSession.SessionOptions().apply {
+                        setIntraOpNumThreads(4)
                     }
-                }.getOrElse { e ->
-                    runCatching { Log.w(TAG, "Could not load TinyVoca ONNX model on demand: ${e.message}") }
-                    false
-                }
-            }
-            if (!onnxReady) return@withLock false
-
-            if (isTtsInitialized && tts != null) {
-                return@withLock true
-            }
-
-            val ttsReady = withTimeoutOrNull(TTS_INIT_TIMEOUT_MS) {
-                withContext(Dispatchers.Main.immediate) {
-                    suspendCancellableCoroutine { cont ->
-                        var localTts: TextToSpeech? = null
-                        localTts = TextToSpeech(appContext) { status ->
-                            if (status == TextToSpeech.SUCCESS) {
-                                localTts?.language = Locale.US
-                                localTts?.setOnUtteranceProgressListener(createUtteranceListener())
-                                tts = localTts
-                                isTtsInitialized = true
-                                runCatching { Log.i(TAG, "Android TextToSpeech engine initialized on demand") }
-                                if (cont.isActive) cont.resume(true)
-                            } else {
-                                runCatching { Log.w(TAG, "Failed to initialize Android TextToSpeech engine (status=$status)") }
-                                runCatching { localTts?.shutdown() }
-                                if (cont.isActive) cont.resume(false)
-                            }
-                        }
-                        cont.invokeOnCancellation {
-                            if (!isTtsInitialized) {
-                                runCatching { localTts.shutdown() }
-                            }
+                    val session = env.createSession(modelFile.absolutePath, opts)
+                    ortSession = session
+                    if (!loggedModelOutputs) {
+                        loggedModelOutputs = true
+                        runCatching {
+                            Log.i(
+                                TAG,
+                                "TinyVoca ONNX loaded (${modelFile.length()} bytes), inputs=${session.inputNames}, outputs=${session.outputNames}"
+                            )
                         }
                     }
                 }
-            } ?: false
-
-            if (!ttsReady) {
-                unloadInternal("tts_init_failed")
+                if (phonemizer == null) {
+                    val loadedLexicon = runCatching {
+                        TinyVocaPhonemizer.loadLexiconFile(lexiconFile)
+                    }.getOrDefault(emptyMap())
+                    phonemizer = TinyVocaPhonemizer(loadedLexicon)
+                    runCatching {
+                        Log.i(TAG, "TinyVoca phonemizer ready (lexiconEntries=${loadedLexicon.size})")
+                    }
+                }
+                val ready = ortSession != null && phonemizer != null
+                _isModelResidentInRam.value = ready
+                ready
             }
-            ttsReady
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "Could not load TinyVoca ONNX model on demand: ${e.message}") }
+            false
         } finally {
             _isInitializing.value = false
-        }
-    }
-
-    private fun createUtteranceListener(): UtteranceProgressListener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {
-            cancelIdleUnload()
-            _isSpeaking.value = true
-            _currentSpeakingId.value = utteranceId
-            hasRangeStartFired = false
-            fallbackHighlightJob?.cancel()
-            if (utteranceId != null) {
-                val text = spokenTextMap[utteranceId].orEmpty()
-                val tokens = cachedTokensMap.getOrPut(utteranceId) { tokenizeSpokenWords(text) }
-                val speed = currentConfiguredSpeed
-                fallbackHighlightJob = scope.launch(Dispatchers.Main) {
-                    val initialDelayMs = (240L / speed).toLong().coerceIn(120L, 400L)
-                    delay(initialDelayMs)
-                    if (!hasRangeStartFired && _isSpeaking.value && _currentSpeakingId.value == utteranceId) {
-                        for (i in tokens.indices) {
-                            if (!_isSpeaking.value || _currentSpeakingId.value != utteranceId || hasRangeStartFired) break
-                            val token = tokens[i]
-                            _currentHighlight.value = SpeechHighlight(
-                                utteranceId = utteranceId,
-                                wordIndex = i,
-                                word = token.word,
-                                charStart = token.charStart,
-                                charEnd = token.charEnd
-                            )
-                            val delayMs = calculateTokenDelay(token, speed)
-                            delay(delayMs)
-                        }
-                    }
-                }
-            }
-        }
-
-        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-            if (utteranceId != null) {
-                hasRangeStartFired = true
-                fallbackHighlightJob?.cancel()
-                val text = spokenTextMap[utteranceId].orEmpty()
-                val tokens = cachedTokensMap.getOrPut(utteranceId) { tokenizeSpokenWords(text) }
-                val matchingToken = tokens.firstOrNull { start in it.charStart..it.charEnd }
-                    ?: tokens.firstOrNull { it.charStart >= start }
-                    ?: tokens.lastOrNull()
-                if (matchingToken != null) {
-                    _currentHighlight.value = SpeechHighlight(
-                        utteranceId = utteranceId,
-                        wordIndex = matchingToken.index,
-                        word = matchingToken.word,
-                        charStart = matchingToken.charStart,
-                        charEnd = matchingToken.charEnd
-                    )
-                }
-            }
-        }
-
-        override fun onDone(utteranceId: String?) {
-            fallbackHighlightJob?.cancel()
-            if (utteranceId != null) {
-                spokenTextMap.remove(utteranceId)
-                cachedTokensMap.remove(utteranceId)
-                pendingQueuedUtterances.remove(utteranceId)
-            }
-            if (pendingQueuedUtterances.isEmpty()) {
-                _isSpeaking.value = false
-                _currentSpeakingId.value = null
-                _currentHighlight.value = null
-                queuedQueueEmptyCallback?.invoke()
-                scheduleIdleUnload()
-            }
-        }
-
-        @Deprecated("Deprecated in Java", ReplaceWith("onError(utteranceId, -1)"))
-        override fun onError(utteranceId: String?) {
-            onError(utteranceId, -1)
-        }
-
-        override fun onError(utteranceId: String?, errorCode: Int) {
-            fallbackHighlightJob?.cancel()
-            if (utteranceId != null) {
-                spokenTextMap.remove(utteranceId)
-                cachedTokensMap.remove(utteranceId)
-                pendingQueuedUtterances.remove(utteranceId)
-            }
-            if (pendingQueuedUtterances.isEmpty()) {
-                _isSpeaking.value = false
-                _currentSpeakingId.value = null
-                _currentHighlight.value = null
-                queuedQueueEmptyCallback?.invoke()
-                scheduleIdleUnload()
-            }
         }
     }
 
@@ -309,16 +220,61 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    /**
-     * Releases the ONNX session and TTS engine from RAM while keeping downloaded weights on disk.
-     */
     fun unloadFromMemory(reason: String = "manual") {
         cancelIdleUnload()
         speakRequestJob?.cancel()
         speakRequestJob = null
         _initializingTargetId.value = null
         stopPlaybackOnly()
-        unloadInternal(reason)
+        val unloader = customUnloader
+        if (unloader != null) {
+            runCatching { unloader.invoke() }
+            _isModelResidentInRam.value = false
+            return
+        }
+        _isModelResidentInRam.value = false
+        scope.launch(Dispatchers.IO) {
+            unloadSafely(reason)
+        }
+    }
+
+    /**
+     * Cancels and joins active synthesis/playback coroutines before closing ONNX Runtime
+     * sessions inside [initMutex] + [inferenceMutex] so native inference threads never race close().
+     */
+    suspend fun unloadSafely(reason: String = "manual") {
+        cancelIdleUnload()
+        val reqJob = speakRequestJob
+        speakRequestJob = null
+        val qJob = queuePlaybackJob
+        queuePlaybackJob = null
+        val pJob = playbackJob
+        playbackJob = null
+
+        _initializingTargetId.value = null
+        sentenceQueueChannel?.close()
+        sentenceQueueChannel = null
+        pendingQueuedUtterances.clear()
+        queuedQueueEmptyCallback = null
+
+        reqJob?.cancel()
+        qJob?.cancel()
+        pJob?.cancel()
+        pauseAndFlushActiveTrack()
+        withContext(NonCancellable) {
+            runCatching { reqJob?.join() }
+            runCatching { qJob?.join() }
+            runCatching { pJob?.join() }
+        }
+        resetSpeakingState()
+
+        withContext(Dispatchers.IO) {
+            initMutex.withLock {
+                inferenceMutex.withLock {
+                    unloadInternal(reason)
+                }
+            }
+        }
     }
 
     private fun unloadInternal(reason: String) {
@@ -326,13 +282,9 @@ class TinyVocaManager internal constructor(
             customUnloader?.invoke()
             ortSession?.close()
             ortSession = null
+            phonemizer = null
+            loggedModelOutputs = false
             _isModelResidentInRam.value = false
-            tts?.stop()
-            tts?.shutdown()
-            tts = null
-            isTtsInitialized = false
-            spokenTextMap.clear()
-            cachedTokensMap.clear()
             runCatching { Log.i(TAG, "TinyVoca unloaded from memory (reason=$reason)") }
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "Error unloading TinyVoca ($reason): ${e.message}") }
@@ -340,8 +292,8 @@ class TinyVocaManager internal constructor(
     }
 
     /**
-     * Download the TinyVoca ONNX model from Hugging Face (~21.4 MB).
-     * Leaves the model on disk (unloaded) until explicitly spoken/tested.
+     * Download TinyVoca ONNX weights (~21.4 MB) and pronunciation lexicon (~3.45 MB) from Hugging Face.
+     * Never called automatically.
      */
     fun downloadTinyVoca(
         onProgress: ((Float) -> Unit)? = null,
@@ -352,59 +304,53 @@ class TinyVocaManager internal constructor(
 
         scope.launch(Dispatchers.IO) {
             _downloadProgress.value = 0.01f
-            val tempFile = File(appContext.filesDir, "models/tiny_voca.tmp")
-            val targetDir = tempFile.parentFile
-            if (targetDir != null && !targetDir.exists()) {
-                targetDir.mkdirs()
-            }
+            val targetDir = modelFile.parentFile ?: File(appContext.filesDir, "models")
+            if (!targetDir.exists()) targetDir.mkdirs()
 
-            val url = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/onnx/model.onnx"
+            val tempModel = File(targetDir, "tiny_voca.tmp")
+            val tempLexicon = File(targetDir, "tiny_voca_lexicon.tmp")
+            val modelUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/onnx/model.onnx"
+            val lexiconUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/phonemizer/lexicon.tsv"
+
             try {
-                val request = Request.Builder().url(url).build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("HTTP ${response.code}: ${response.message}")
-                    }
-                    val body = response.body
-                    val totalBytes = body.contentLength().takeIf { it > 0 } ?: 21_400_000L
-                    var downloadedBytes = 0L
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            var bytesRead: Int
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                output.write(buffer, 0, bytesRead)
-                                downloadedBytes += bytesRead
-                                val progress = (downloadedBytes.toFloat() / totalBytes).coerceIn(0.01f, 0.99f)
-                                _downloadProgress.value = progress
-                                withContext(Dispatchers.Main) {
-                                    onProgress?.invoke(progress)
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-
-                    if (modelFile.exists()) {
-                        modelFile.delete()
-                    }
-                    if (!tempFile.renameTo(modelFile)) {
-                        tempFile.copyTo(modelFile, overwrite = true)
-                        tempFile.delete()
-                    }
-
-                    checkModelStatus()
-                    // Keep unloaded in RAM after download until user presses speaker / Test Voice / Voice Mode.
-                    _downloadProgress.value = null
-                    withContext(Dispatchers.Main) {
-                        onComplete?.invoke()
-                    }
-                    Log.i(TAG, "TinyVoca ONNX model downloaded successfully (lazy load enabled).")
+                downloadArtifact(
+                    url = modelUrl,
+                    tempFile = tempModel,
+                    destFile = modelFile,
+                    fallbackSize = 21_400_000L
+                ) { fraction ->
+                    val scaled = (fraction * 0.85f).coerceIn(0.01f, 0.85f)
+                    _downloadProgress.value = scaled
+                    withContext(Dispatchers.Main) { onProgress?.invoke(scaled) }
                 }
+
+                // Download pronunciation lexicon for natural CMU-aligned IPA (optional failure tolerated cleanly).
+                try {
+                    downloadArtifact(
+                        url = lexiconUrl,
+                        tempFile = tempLexicon,
+                        destFile = lexiconFile,
+                        fallbackSize = 3_454_357L
+                    ) { fraction ->
+                        val scaled = (0.85f + fraction * 0.14f).coerceIn(0.85f, 0.99f)
+                        _downloadProgress.value = scaled
+                        withContext(Dispatchers.Main) { onProgress?.invoke(scaled) }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
+                    tempLexicon.delete()
+                    runCatching { Log.w(TAG, "Optional lexicon download failed; using offline G2P rules: ${err.message}") }
+                }
+
+                checkModelStatus()
+                _downloadProgress.value = null
+                withContext(Dispatchers.Main) { onComplete?.invoke() }
+                Log.i(TAG, "TinyVoca ONNX model downloaded successfully (lazy load enabled).")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to download TinyVoca: ${e.message}", e)
-                tempFile.delete()
+                tempModel.delete()
+                tempLexicon.delete()
                 _downloadProgress.value = null
                 withContext(Dispatchers.Main) {
                     onError?.invoke(e.message ?: "Download failed")
@@ -413,10 +359,42 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    /**
-     * Download the TinyVoca model manually on demand from Hugging Face.
-     * This is NEVER called automatically; only when the user explicitly taps "Download".
-     */
+    private suspend fun downloadArtifact(
+        url: String,
+        tempFile: File,
+        destFile: File,
+        fallbackSize: Long,
+        onFraction: suspend (Float) -> Unit
+    ) {
+        val request = Request.Builder().url(url).build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code}: ${response.message}")
+            }
+            val body = response.body
+            val totalBytes = body.contentLength().takeIf { it > 0 } ?: fallbackSize
+            var downloadedBytes = 0L
+
+            body.byteStream().use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var bytesRead: Int
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        output.write(buffer, 0, bytesRead)
+                        downloadedBytes += bytesRead
+                        onFraction((downloadedBytes.toFloat() / totalBytes).coerceIn(0.01f, 0.99f))
+                    }
+                    output.flush()
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+        }
+    }
+
     fun restoreOrDownloadTinyVoca(
         onProgress: ((Float) -> Unit)? = null,
         onComplete: (() -> Unit)? = null,
@@ -425,20 +403,18 @@ class TinyVocaManager internal constructor(
         downloadTinyVoca(onProgress, onComplete, onError)
     }
 
-    /**
-     * Delete the downloaded TinyVoca model.
-     * Once deleted, it stays deleted and is NEVER re-downloaded automatically.
-     */
     fun deleteTinyVocaModel(): Boolean {
         return try {
             unloadFromMemory("deleted")
             _downloadProgress.value = null
-            val tempFile = File(appContext.filesDir, "models/tiny_voca.tmp")
-            if (tempFile.exists()) tempFile.delete()
-            val deleted = if (modelFile.exists()) modelFile.delete() else true
+            val dir = modelFile.parentFile ?: File(appContext.filesDir, "models")
+            File(dir, "tiny_voca.tmp").delete()
+            File(dir, "tiny_voca_lexicon.tmp").delete()
+            val deletedModel = if (modelFile.exists()) modelFile.delete() else true
+            if (lexiconFile.exists()) lexiconFile.delete()
             checkModelStatus()
             Log.i(TAG, "TinyVoca model manually deleted by user. Auto-download is strictly disabled.")
-            deleted
+            deletedModel
         } catch (e: Exception) {
             Log.e(TAG, "Error deleting TinyVoca model: ${e.message}", e)
             false
@@ -446,8 +422,7 @@ class TinyVocaManager internal constructor(
     }
 
     /**
-     * Read text aloud using the configured voice ("F2" / "M2") and speed multiplier (1.0x, 1.25x, 1.5x).
-     * Lazily initializes the ONNX session and TTS engine on first explicit invocation.
+     * Reads [text] (raw displayed Markdown or plain text) aloud with sample-exact word highlighting.
      */
     fun speak(
         text: String,
@@ -460,8 +435,8 @@ class TinyVocaManager internal constructor(
             runCatching { Log.w(TAG, "TinyVoca model is not downloaded. Speak disabled.") }
             return
         }
-        val clean = cleanTextForSpeech(text)
-        if (clean.isBlank()) return
+        val prepared = SpeechTextMapper.map(text)
+        if (prepared.sentences.isEmpty()) return
 
         if (_isSpeaking.value && id != null && _currentSpeakingId.value == id) {
             stop()
@@ -476,19 +451,14 @@ class TinyVocaManager internal constructor(
             val initialized = ensureInitializedOnDemand()
             _initializingTargetId.value = null
             if (!initialized) {
-                _isSpeaking.value = false
-                _currentSpeakingId.value = null
-                _currentHighlight.value = null
+                resetSpeakingState()
                 scheduleIdleUnload()
                 return@launch
             }
-            speakInternal(clean, id, voice, speed)
+            speakPreparedInternal(prepared, id, voice, speed)
         }
     }
 
-    /**
-     * Suspending speech helper for sequential voice mode or tests.
-     */
     suspend fun speakOnDemand(
         text: String,
         id: String? = null,
@@ -497,8 +467,8 @@ class TinyVocaManager internal constructor(
     ): Boolean {
         checkModelStatus()
         if (!_isModelDownloaded.value) return false
-        val clean = cleanTextForSpeech(text)
-        if (clean.isBlank()) return false
+        val prepared = SpeechTextMapper.map(text)
+        if (prepared.sentences.isEmpty()) return false
         _initializingTargetId.value = id
         val initialized = try {
             ensureInitializedOnDemand()
@@ -506,12 +476,12 @@ class TinyVocaManager internal constructor(
             _initializingTargetId.value = null
         }
         if (!initialized) return false
-        return speakInternal(clean, id, voice, speed)
+        return speakPreparedInternal(prepared, id, voice, speed)
     }
 
     /**
-     * Queues a single cleaned sentence onto the active TTS queue (`QUEUE_ADD`) without cutting off
-     * previous sentences, initializing TinyVoca lazily on the first sentence if needed.
+     * Queues a single sentence sequentially onto the active playback stream without interrupting
+     * prior sentences (used by Hands-Free Voice Mode).
      */
     suspend fun enqueueSentence(
         sentence: String,
@@ -522,8 +492,8 @@ class TinyVocaManager internal constructor(
     ): Boolean {
         checkModelStatus()
         if (!_isModelDownloaded.value) return false
-        val clean = cleanTextForSpeech(sentence)
-        if (clean.isBlank()) return false
+        val prepared = SpeechTextMapper.map(sentence)
+        if (prepared.sentences.isEmpty()) return false
         _initializingTargetId.value = utteranceId
         val initialized = try {
             ensureInitializedOnDemand()
@@ -531,141 +501,43 @@ class TinyVocaManager internal constructor(
             _initializingTargetId.value = null
         }
         if (!initialized) return false
+
         queuedQueueEmptyCallback = onQueueEmpty
         pendingQueuedUtterances.add(utteranceId)
-        val ok = speakInternal(clean, utteranceId, voice, speed, queueMode = TextToSpeech.QUEUE_ADD)
-        if (!ok) {
-            pendingQueuedUtterances.remove(utteranceId)
-        }
-        return ok
-    }
-
-    fun hasPendingQueuedAudio(): Boolean = pendingQueuedUtterances.isNotEmpty() || _isSpeaking.value
-
-    /**
-     * Immediately flushes any buffered or actively playing audio (e.g., on voice barge-in)
-     * while keeping the lazy ONNX/TTS engine warm for the next listening turn.
-     */
-    fun flushSpeech() {
-        speakRequestJob?.cancel()
-        speakRequestJob = null
-        _initializingTargetId.value = null
-        pendingQueuedUtterances.clear()
-        queuedQueueEmptyCallback = null
-        spokenTextMap.clear()
-        cachedTokensMap.clear()
-        stopPlaybackOnly()
-    }
-
-    private fun speakInternal(
-        clean: String,
-        id: String?,
-        voice: String,
-        speed: Float,
-        queueMode: Int = TextToSpeech.QUEUE_FLUSH
-    ): Boolean {
-        cancelIdleUnload()
-        _currentSpeakingId.value = id
-        _isSpeaking.value = true
-
-        val speechSpeed = speed.coerceIn(0.5f, 2.5f)
-        val utteranceId = id ?: UUID.randomUUID().toString()
-        spokenTextMap[utteranceId] = clean
 
         if (customSpeaker != null) {
-            val ok = customSpeaker.invoke(clean, utteranceId, voice, speechSpeed)
+            _currentSpeakingId.value = utteranceId
+            _isSpeaking.value = true
+            val ok = customSpeaker.invoke(prepared.cleanText, utteranceId, voice, speed.coerceIn(0.5f, 2.5f))
             if (!ok) {
                 pendingQueuedUtterances.remove(utteranceId)
                 if (pendingQueuedUtterances.isEmpty()) {
-                    _isSpeaking.value = false
-                    _currentSpeakingId.value = null
-                    _currentHighlight.value = null
+                    resetSpeakingState()
                     scheduleIdleUnload()
                 }
             }
             return ok
         }
 
-        val engine = tts
-        if (engine == null || !isTtsInitialized) {
-            runCatching { Log.w(TAG, "TTS engine not ready after on-demand init") }
+        ensureQueueWorkerStarted()
+        val sent = sentenceQueueChannel?.trySend(
+            QueuedSentenceRequest(sentence, utteranceId, voice, speed.coerceIn(0.5f, 2.5f))
+        )?.isSuccess == true
+        if (!sent) {
             pendingQueuedUtterances.remove(utteranceId)
-            if (pendingQueuedUtterances.isEmpty()) {
-                _isSpeaking.value = false
-                _currentSpeakingId.value = null
-                _currentHighlight.value = null
-                scheduleIdleUnload()
-            }
-            return false
         }
-
-        return try {
-            engine.setSpeechRate(speechSpeed)
-            val isFemale = voice.equals("F2", ignoreCase = true)
-            configureVoice(engine, isFemale)
-
-            val params = Bundle()
-            params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-            engine.speak(clean, queueMode, params, utteranceId)
-
-            currentConfiguredSpeed = speechSpeed
-            hasRangeStartFired = false
-            fallbackHighlightJob?.cancel()
-            _currentHighlight.value = null
-            true
-        } catch (e: Exception) {
-            runCatching { Log.e(TAG, "Error in speak(): ${e.message}", e) }
-            _isSpeaking.value = false
-            _currentSpeakingId.value = null
-            _currentHighlight.value = null
-            fallbackHighlightJob?.cancel()
-            scheduleIdleUnload()
-            false
-        }
+        return sent
     }
 
-    private fun configureVoice(engine: TextToSpeech, isFemale: Boolean) {
-        try {
-            if (isFemale) {
-                engine.setPitch(1.15f)
-                val voices = engine.voices.orEmpty()
-                val match = voices.firstOrNull { v ->
-                    (v.name.contains("female", ignoreCase = true) || v.name.contains("en-us-x-sfg", ignoreCase = true) || v.name.contains("f0", ignoreCase = true)) &&
-                        v.locale.language == Locale.US.language
-                }
-                if (match != null) {
-                    engine.voice = match
-                }
-            } else {
-                engine.setPitch(0.85f)
-                val voices = engine.voices.orEmpty()
-                val match = voices.firstOrNull { v ->
-                    (v.name.contains("male", ignoreCase = true) || v.name.contains("en-us-x-iom", ignoreCase = true) || v.name.contains("m0", ignoreCase = true)) &&
-                        v.locale.language == Locale.US.language &&
-                        !v.name.contains("female", ignoreCase = true)
-                }
-                if (match != null) {
-                    engine.voice = match
-                }
-            }
-        } catch (e: Exception) {
-            engine.setPitch(if (isFemale) 1.15f else 0.85f)
-        }
-    }
+    fun hasPendingQueuedAudio(): Boolean = pendingQueuedUtterances.isNotEmpty() || _isSpeaking.value
 
-    private fun stopPlaybackOnly() {
-        fallbackHighlightJob?.cancel()
-        fallbackHighlightJob = null
+    fun flushSpeech() {
+        speakRequestJob?.cancel()
+        speakRequestJob = null
+        _initializingTargetId.value = null
         pendingQueuedUtterances.clear()
         queuedQueueEmptyCallback = null
-        try {
-            tts?.stop()
-        } catch (e: Exception) {
-            runCatching { Log.w(TAG, "Error stopping TTS: ${e.message}") }
-        }
-        _isSpeaking.value = false
-        _currentSpeakingId.value = null
-        _currentHighlight.value = null
+        stopPlaybackOnly()
     }
 
     fun stop() {
@@ -673,17 +545,463 @@ class TinyVocaManager internal constructor(
         speakRequestJob = null
         _initializingTargetId.value = null
         stopPlaybackOnly()
-        if (_isModelResidentInRam.value || isTtsInitialized) {
+        if (_isModelResidentInRam.value) {
             scheduleIdleUnload()
+        }
+    }
+
+    private fun pauseAndFlushActiveTrack() {
+        val track = activeAudioTrack ?: return
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING || track.playState == AudioTrack.PLAYSTATE_PAUSED) {
+                track.pause()
+                track.flush()
+            }
+        }
+    }
+
+    private fun stopPlaybackOnly() {
+        queuePlaybackJob?.cancel()
+        queuePlaybackJob = null
+        sentenceQueueChannel?.close()
+        sentenceQueueChannel = null
+
+        playbackJob?.cancel()
+        playbackJob = null
+
+        pendingQueuedUtterances.clear()
+        queuedQueueEmptyCallback = null
+
+        // Do not call track.release() here while a background IO playback coroutine may still be
+        // exiting AudioTrack.write(); the playback coroutine owns releaseAudioTrackSafely() in its finally.
+        pauseAndFlushActiveTrack()
+        activeAudioTrack = null
+        resetSpeakingState()
+    }
+
+    private fun resetSpeakingState() {
+        _isSpeaking.value = false
+        _currentSpeakingId.value = null
+        _speechHighlightState.value = null
+    }
+
+    private fun speakPreparedInternal(
+        prepared: PreparedSpeechText,
+        id: String?,
+        voice: String,
+        speed: Float
+    ): Boolean {
+        cancelIdleUnload()
+        val messageId = id ?: UUID.randomUUID().toString()
+        val speechSpeed = speed.coerceIn(0.5f, 2.5f)
+        _currentSpeakingId.value = messageId
+        _isSpeaking.value = true
+        _speechHighlightState.value = null
+
+        if (customSpeaker != null) {
+            val ok = customSpeaker.invoke(prepared.cleanText, messageId, voice, speechSpeed)
+            if (!ok) {
+                resetSpeakingState()
+                scheduleIdleUnload()
+            }
+            return ok
+        }
+
+        val session = ortSession
+        val activePhonemizer = phonemizer
+        if (session == null || activePhonemizer == null) {
+            resetSpeakingState()
+            scheduleIdleUnload()
+            return false
+        }
+
+        playbackJob?.cancel()
+        playbackJob = scope.launch(Dispatchers.IO) {
+            runStreamingPlayback(
+                messageId = messageId,
+                prepared = prepared,
+                session = session,
+                activePhonemizer = activePhonemizer,
+                voice = voice,
+                speed = speechSpeed
+            )
+        }
+        return true
+    }
+
+    private fun ensureQueueWorkerStarted() {
+        if (queuePlaybackJob?.isActive == true && sentenceQueueChannel != null) return
+        val channel = Channel<QueuedSentenceRequest>(Channel.UNLIMITED)
+        sentenceQueueChannel = channel
+        queuePlaybackJob = scope.launch(Dispatchers.IO) {
+            var track: AudioTrack? = null
+            val timelineRef = AtomicReference<List<WordSampleSpan>>(emptyList())
+            val totalWrittenSamples = java.util.concurrent.atomic.AtomicLong(0L)
+            val currentMsgIdRef = AtomicReference<String?>(null)
+            var syncJob: Job? = null
+
+            try {
+                for (item in channel) {
+                    cancelIdleUnload()
+                    val session = ortSession ?: continue
+                    val activePhonemizer = phonemizer ?: continue
+                    val prepared = SpeechTextMapper.map(item.text)
+                    val utterances = activePhonemizer.phonemizePrepared(prepared)
+                    if (utterances.isEmpty()) {
+                        pendingQueuedUtterances.remove(item.utteranceId)
+                        continue
+                    }
+
+                    currentMsgIdRef.set(item.utteranceId)
+                    withContext(Dispatchers.Main.immediate) {
+                        _isSpeaking.value = true
+                        _currentSpeakingId.value = item.utteranceId
+                    }
+
+                    for (utt in utterances) {
+                        if (!isActive) break
+                        val synth = synthesizeUtterance(session, utt, item.voice, item.speed)
+                        if (synth.pcm16.isEmpty()) continue
+
+                        if (track == null) {
+                            track = createVoiceAudioTrack()
+                            activeAudioTrack = track
+                            track.play()
+                            syncJob = launchPlaybackSyncMonitor(
+                                track = track,
+                                timelineRef = timelineRef,
+                                totalSamplesProvider = { totalWrittenSamples.get() },
+                                messageIdProvider = { currentMsgIdRef.get().orEmpty() }
+                            )
+                        }
+
+                        val offset = totalWrittenSamples.get()
+                        val spans = SpeechTimelineBuilder.buildUtteranceSpans(
+                            utterance = utt,
+                            durations = synth.durations,
+                            audioSampleCount = synth.sampleCount,
+                            cumulativeSampleOffset = offset
+                        )
+                        if (spans.isNotEmpty()) {
+                            timelineRef.set(timelineRef.get() + spans)
+                        }
+                        writePcmBlocking(track, synth.pcm16)
+                        totalWrittenSamples.addAndGet(synth.sampleCount)
+                    }
+
+                    pendingQueuedUtterances.remove(item.utteranceId)
+                    if (pendingQueuedUtterances.isEmpty()) {
+                        track?.let { activeTrack ->
+                            awaitAudioTrackDrain(activeTrack, totalWrittenSamples.get())
+                        }
+                        syncJob?.cancel()
+                        syncJob = null
+                        track?.let { t -> releaseAudioTrackSafely(t) }
+                        if (activeAudioTrack === track) activeAudioTrack = null
+                        track = null
+                        timelineRef.set(emptyList())
+                        totalWrittenSamples.set(0L)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (pendingQueuedUtterances.isEmpty()) {
+                                resetSpeakingState()
+                                queuedQueueEmptyCallback?.invoke()
+                                scheduleIdleUnload()
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                runCatching { Log.e(TAG, "TinyVoca queued playback error: ${e.message}", e) }
+            } finally {
+                syncJob?.cancel()
+                track?.let { releaseAudioTrackSafely(it) }
+                if (activeAudioTrack === track) activeAudioTrack = null
+                if (!currentCoroutineContext().isActive || pendingQueuedUtterances.isEmpty()) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+                        resetSpeakingState()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runStreamingPlayback(
+        messageId: String,
+        prepared: PreparedSpeechText,
+        session: OrtSession,
+        activePhonemizer: TinyVocaPhonemizer,
+        voice: String,
+        speed: Float
+    ) {
+        val utterances = activePhonemizer.phonemizePrepared(prepared)
+        if (utterances.isEmpty()) {
+            withContext(Dispatchers.Main.immediate) {
+                resetSpeakingState()
+                scheduleIdleUnload()
+            }
+            return
+        }
+
+        val timelineRef = AtomicReference<List<WordSampleSpan>>(emptyList())
+        val totalWrittenSamples = java.util.concurrent.atomic.AtomicLong(0L)
+        var track: AudioTrack? = null
+        var syncJob: Job? = null
+
+        try {
+            for (utterance in utterances) {
+                if (!currentCoroutineContext().isActive) break
+                val synth = synthesizeUtterance(session, utterance, voice, speed)
+                if (synth.pcm16.isEmpty()) continue
+
+                if (track == null) {
+                    track = createVoiceAudioTrack()
+                    activeAudioTrack = track
+                    track.play()
+                    syncJob = scope.launch(Dispatchers.Default) {
+                        monitorPlaybackHeadAndEmitHighlights(
+                            track = track,
+                            messageIdProvider = { messageId },
+                            timelineRef = timelineRef
+                        )
+                    }
+                }
+
+                val sampleOffset = totalWrittenSamples.get()
+                val newSpans = SpeechTimelineBuilder.buildUtteranceSpans(
+                    utterance = utterance,
+                    durations = synth.durations,
+                    audioSampleCount = synth.sampleCount,
+                    cumulativeSampleOffset = sampleOffset
+                )
+                if (newSpans.isNotEmpty()) {
+                    timelineRef.set(timelineRef.get() + newSpans)
+                }
+
+                writePcmBlocking(track, synth.pcm16)
+                totalWrittenSamples.addAndGet(synth.sampleCount)
+            }
+
+            if (track != null && currentCoroutineContext().isActive) {
+                awaitAudioTrackDrain(track, totalWrittenSamples.get())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { Log.e(TAG, "TinyVoca ONNX playback error: ${e.message}", e) }
+        } finally {
+            syncJob?.cancel()
+            track?.let { releaseAudioTrackSafely(it) }
+            if (activeAudioTrack === track) activeAudioTrack = null
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+                if (_currentSpeakingId.value == messageId) {
+                    resetSpeakingState()
+                    scheduleIdleUnload()
+                }
+            }
+        }
+    }
+
+    private suspend fun synthesizeUtterance(
+        session: OrtSession,
+        utterance: PhonemizedUtterance,
+        voice: String,
+        speed: Float
+    ): SynthesizedUtteranceResult = inferenceMutex.withLock {
+        val env = OrtEnvironment.getEnvironment()
+        val tokenLen = utterance.tokenIds.size
+        val voiceIndex = if (voice.equals("M2", ignoreCase = true)) 1L else 0L
+        val availableInputs = session.inputNames
+
+        val tensors = LinkedHashMap<String, OnnxTensor>(6)
+        try {
+            if ("tokens" in availableInputs) {
+                tensors["tokens"] = OnnxTensor.createTensor(
+                    env,
+                    LongBuffer.wrap(utterance.tokenIds),
+                    longArrayOf(1L, tokenLen.toLong())
+                )
+            }
+            if ("stress" in availableInputs) {
+                tensors["stress"] = OnnxTensor.createTensor(
+                    env,
+                    LongBuffer.wrap(utterance.stress),
+                    longArrayOf(1L, tokenLen.toLong())
+                )
+            }
+            if ("voice" in availableInputs) {
+                tensors["voice"] = OnnxTensor.createTensor(
+                    env,
+                    LongBuffer.wrap(longArrayOf(voiceIndex)),
+                    longArrayOf(1L)
+                )
+            }
+            if ("speed" in availableInputs) {
+                tensors["speed"] = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(floatArrayOf(speed)),
+                    longArrayOf(1L)
+                )
+            }
+            if ("pitch_shift" in availableInputs) {
+                tensors["pitch_shift"] = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(floatArrayOf(0f)),
+                    longArrayOf(1L)
+                )
+            }
+            if ("pitch_range" in availableInputs) {
+                tensors["pitch_range"] = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(floatArrayOf(1f)),
+                    longArrayOf(1L)
+                )
+            }
+
+            session.run(tensors).use { results ->
+                val (rawAudio, durations) = extractOutputs(session.outputNames, results)
+                val pcm16 = floatToPeakLimitedPcm16(rawAudio)
+                SynthesizedUtteranceResult(
+                    pcm16 = pcm16,
+                    sampleCount = rawAudio.size.toLong(),
+                    durations = durations
+                )
+            }
+        } finally {
+            for (tensor in tensors.values) {
+                runCatching { tensor.close() }
+            }
+        }
+    }
+
+    private fun launchPlaybackSyncMonitor(
+        track: AudioTrack,
+        timelineRef: AtomicReference<List<WordSampleSpan>>,
+        totalSamplesProvider: () -> Long,
+        messageIdProvider: () -> String
+    ): Job = scope.launch(Dispatchers.Default) {
+        monitorPlaybackHeadAndEmitHighlights(
+            track = track,
+            messageIdProvider = messageIdProvider,
+            timelineRef = timelineRef
+        )
+    }
+
+    private suspend fun monitorPlaybackHeadAndEmitHighlights(
+        track: AudioTrack,
+        messageIdProvider: () -> String,
+        timelineRef: AtomicReference<List<WordSampleSpan>>
+    ) {
+        val timestamp = AudioTimestamp()
+        var lastMonotonicSample = 0L
+        var lastEmitted: SpeechHighlightState? = null
+
+        while (currentCoroutineContext().isActive) {
+            val headFrames = try {
+                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            } catch (_: IllegalStateException) {
+                break
+            }
+
+            val currentSample = resolveLatencyCompensatedSample(
+                track = track,
+                timestamp = timestamp,
+                headFrames = headFrames,
+                previousSample = lastMonotonicSample
+            )
+            lastMonotonicSample = currentSample
+
+            val span = SpeechTimelineBuilder.findWordAtSample(timelineRef.get(), currentSample)
+            val candidate = if (span != null && span.word.hasDisplaySpan) {
+                SpeechHighlightState(
+                    messageId = messageIdProvider(),
+                    activeWordStart = span.word.displayStart,
+                    activeWordEnd = span.word.displayEnd,
+                    activeSentenceRange = span.sentenceRange,
+                    wordIndex = span.word.wordIndex,
+                    word = span.word.word
+                )
+            } else {
+                null
+            }
+
+            if (candidate != lastEmitted) {
+                lastEmitted = candidate
+                _speechHighlightState.value = candidate
+            }
+
+            delay(SYNC_POLL_INTERVAL_MS)
+        }
+    }
+
+    private suspend fun writePcmBlocking(track: AudioTrack, pcm: ShortArray) {
+        var offset = 0
+        val chunkSize = 2048
+        while (offset < pcm.size && currentCoroutineContext().isActive) {
+            val count = minOf(chunkSize, pcm.size - offset)
+            val written = track.write(pcm, offset, count, AudioTrack.WRITE_BLOCKING)
+            if (written < 0) break
+            offset += written
+        }
+    }
+
+    private suspend fun awaitAudioTrackDrain(track: AudioTrack, totalSamples: Long) {
+        if (totalSamples <= 0L) return
+        val maxWaitMs = ((totalSamples * 1000L) / SAMPLE_RATE) + 1_500L
+        val startedMs = android.os.SystemClock.elapsedRealtime()
+        while (currentCoroutineContext().isActive) {
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalSamples)
+            if (head >= totalSamples) break
+            if (android.os.SystemClock.elapsedRealtime() - startedMs > maxWaitMs) break
+            delay(SYNC_POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun createVoiceAudioTrack(): AudioTrack {
+        val minBufBytes = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast((SAMPLE_RATE / 5) * 2)
+
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBufBytes * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }
+
+    private fun releaseAudioTrackSafely(track: AudioTrack) {
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING || track.playState == AudioTrack.PLAYSTATE_PAUSED) {
+                track.pause()
+                track.flush()
+            }
+            track.release()
         }
     }
 
     companion object {
         private const val TAG = "TinyVocaManager"
         const val IDLE_UNLOAD_DELAY_MS = 60_000L
-        private const val TTS_INIT_TIMEOUT_MS = 8_000L
+        const val SAMPLE_RATE = SpeechTimelineBuilder.SAMPLE_RATE
+        const val HOP_SAMPLES = SpeechTimelineBuilder.HOP_SAMPLES
+        private const val SYNC_POLL_INTERVAL_MS = 20L // 50 Hz lock
 
-        val WORD_REGEX = Regex("""[\p{L}\p{N}'-]+""")
+        val WORD_REGEX = SpeechTextMapper.WORD_REGEX
 
         @Volatile
         private var instance: TinyVocaManager? = null
@@ -694,17 +1012,14 @@ class TinyVocaManager internal constructor(
             }
         }
 
-        /**
-         * Releases TinyVoca memory only if an instance was already created, without allocating one.
-         */
         fun releaseIfInitialized(reason: String = "trim_memory") {
             instance?.unloadFromMemory(reason)
         }
 
-        /**
-         * Cleans text by stripping <think>...</think> chains, fenced code blocks,
-         * URLs, display math, markdown bold/italic formatting, and unpronounceable symbols.
-         */
+        suspend fun releaseIfInitializedSafely(reason: String = "trim_memory") {
+            instance?.unloadSafely(reason)
+        }
+
         fun cleanTextForSpeech(raw: String): String {
             var t = raw
             t = t.replace(Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE), "")
@@ -718,66 +1033,76 @@ class TinyVocaManager internal constructor(
             return t
         }
 
-        fun tokenizeSpokenWords(text: String): List<SpokenWordToken> {
-            val matches = WORD_REGEX.findAll(text).toList()
-            return matches.mapIndexed { idx, match ->
-                val start = match.range.first
-                val end = match.range.last + 1
-                val nextStart = if (idx + 1 < matches.size) matches[idx + 1].range.first else text.length
-                val trailing = if (end <= nextStart && end <= text.length) text.substring(end, nextStart) else ""
-                SpokenWordToken(
-                    index = idx,
-                    word = match.value,
-                    charStart = start,
-                    charEnd = end,
-                    hasSentenceEnd = trailing.any { it == '.' || it == '?' || it == '!' },
-                    hasClauseEnd = trailing.any { it == ',' || it == ';' || it == ':' || it == '—' || it == '-' },
-                    hasLineBreak = trailing.contains('\n')
-                )
+        internal fun resolveLatencyCompensatedSample(
+            track: AudioTrack,
+            timestamp: AudioTimestamp,
+            headFrames: Long,
+            previousSample: Long
+        ): Long {
+            val hasTs = runCatching { track.getTimestamp(timestamp) }.getOrDefault(false)
+            val estimated = if (hasTs && timestamp.framePosition >= 0L) {
+                val ageNs = (System.nanoTime() - timestamp.nanoTime).coerceIn(0L, 500_000_000L)
+                val tsSample = timestamp.framePosition + ((ageNs * SAMPLE_RATE) / 1_000_000_000L)
+                tsSample.coerceIn(0L, headFrames)
+            } else {
+                headFrames
+            }
+            return maxOf(previousSample, estimated).coerceAtMost(headFrames)
+        }
+
+        internal fun floatToPeakLimitedPcm16(samples: FloatArray): ShortArray {
+            if (samples.isEmpty()) return ShortArray(0)
+            var peak = 0f
+            for (s in samples) {
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+            val scale = if (peak > 0.99f) 0.99f / peak else 1f
+            return ShortArray(samples.size) { i ->
+                (samples[i] * scale * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
             }
         }
 
-        fun estimateSyllables(word: String): Int {
-            val clean = word.lowercase().filter { it in 'a'..'z' }
-            if (clean.isEmpty()) return 1
+        internal fun extractOutputs(
+            outputNames: Set<String>,
+            results: OrtSession.Result
+        ): Pair<FloatArray, LongArray?> {
+            val audioName = outputNames.firstOrNull { it.equals("audio", ignoreCase = true) }
+                ?: outputNames.firstOrNull()
+                ?: error("TinyVoca ONNX model has no audio output tensor")
+            val durationsName = outputNames.firstOrNull { it.equals("durations", ignoreCase = true) }
 
-            val vowelRegex = Regex("""[aeiouy]+""")
-            var count = vowelRegex.findAll(clean).count()
+            val audioTensor = results.get(audioName).orElse(null) as? OnnxTensor
+                ?: error("Missing audio OnnxTensor for '$audioName'")
+            val audioBuf = audioTensor.floatBuffer
+            val audioArr = FloatArray(audioBuf.remaining())
+            audioBuf.get(audioArr)
 
-            if (clean.endsWith("e") && !clean.endsWith("le") && !clean.endsWith("ee") && count > 1) {
-                count--
+            val durationsArr = durationsName?.let { name ->
+                val durVal: OnnxValue? = results.get(name).orElse(null)
+                val durTensor = durVal as? OnnxTensor ?: return@let null
+                extractDurationsFromTensor(durTensor)
             }
-
-            if (clean.endsWith("ed") && count > 1 && !clean.endsWith("ted") && !clean.endsWith("ded")) {
-                count--
-            }
-
-            if (count <= 0) {
-                count = (clean.length / 2).coerceAtLeast(1)
-            }
-
-            return count.coerceAtLeast(1)
+            return audioArr to durationsArr
         }
 
-        fun calculateTokenDelay(token: SpokenWordToken, speed: Float): Long {
-            val safeSpeed = speed.coerceIn(0.5f, 2.5f)
-            val wordLength = token.word.length.coerceAtLeast(1)
-            val syllables = estimateSyllables(token.word)
-
-            val wordDurationMs = 120L + (syllables * 170L) + (wordLength * 35L)
-
-            val pauseMs = when {
-                token.hasSentenceEnd -> 420L
-                token.hasClauseEnd -> 220L
-                token.hasLineBreak -> 260L
-                else -> 60L
+        internal fun extractDurationsFromTensor(tensor: OnnxTensor): LongArray {
+            tensor.longBuffer?.let { buf ->
+                val arr = LongArray(buf.remaining())
+                buf.get(arr)
+                return arr
             }
-
-            val totalUnscaledMs = wordDurationMs + pauseMs
-            val totalScaledMs = (totalUnscaledMs / safeSpeed).toLong()
-
-            val minDuration = (140L / safeSpeed).toLong()
-            return totalScaledMs.coerceAtLeast(minDuration)
+            tensor.intBuffer?.let { buf ->
+                val arr = IntArray(buf.remaining())
+                buf.get(arr)
+                return LongArray(arr.size) { arr[it].toLong() }
+            }
+            tensor.floatBuffer?.let { buf ->
+                val arr = FloatArray(buf.remaining())
+                buf.get(arr)
+                return LongArray(arr.size) { arr[it].roundToLong() }
+            }
+            return LongArray(0)
         }
     }
 }

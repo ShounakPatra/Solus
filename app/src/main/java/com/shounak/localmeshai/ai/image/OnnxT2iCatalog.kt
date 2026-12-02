@@ -146,6 +146,9 @@ object OnnxT2iCatalog {
 
     fun isT2iEntry(model: ModelInfo): Boolean {
         if (model.id == MINIT2I_MODEL_ID) return true
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)) return false
+        val format = model.bundle?.format ?: model.downloadSpec?.effectiveFormat
+        if (format != null && format != ModelFormat.Onnx) return false
         val task = model.bundle?.capabilities?.task ?: model.downloadSpec?.capabilities?.task
         return task == ModelTask.ImageGeneration
     }

@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
@@ -14,8 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -194,7 +194,7 @@ fun ChatDefaultsSubmenu(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
+                                imageVector = AppIcons.Refresh,
                                 contentDescription = "Reset auto-unload to default",
                                 tint = if (isAutoUnloadModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.size(13.dp)
@@ -754,7 +754,7 @@ private fun ChatDefaultSliderRow(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
+                                imageVector = AppIcons.Refresh,
                                 contentDescription = "Reset $title to default",
                                 tint = if (isModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.size(13.dp)
@@ -1140,7 +1140,7 @@ fun WebSearchSubmenu(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Search,
+                        imageVector = AppIcons.Search,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                         tint = labelColor
@@ -1158,7 +1158,7 @@ fun WebSearchSubmenu(
 
     // Scrollable Search Test Results Dialog with Glass UI
     testResultDialog?.let { res ->
-        Dialog(
+        com.shounak.localmeshai.ui.components.SolusDialog(
             onDismissRequest = { testResultDialog = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
@@ -1201,7 +1201,7 @@ fun WebSearchSubmenu(
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Close,
+                                imageVector = AppIcons.Close,
                                 contentDescription = "Close",
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(18.dp)
@@ -1349,7 +1349,7 @@ private fun ApiKeyEntryBlock(
                     }
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ContentCopy,
+                        imageVector = AppIcons.Copy,
                         contentDescription = "Paste key",
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)

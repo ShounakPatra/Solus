@@ -121,20 +121,36 @@ internal class PortableTextEngine private constructor(private val file: File, pr
             CandleBridge.reset(tokenizer)
             onnxDecoder?.reset()
             fun encode(text: String) = if (promptHasSpecialTokens) CandleBridge.encodeRendered(tokenizer, text) else CandleBridge.encode(tokenizer, text)
-            var promptIds = encode(prompt)
-            var turns = promptTurns
-            val budget = contextTokens - minOf(limit.coerceAtLeast(1), maxOf(1, contextTokens / 4))
-            while (promptIds.size > budget) {
-                val trimmed = PortableHistoryBudget.dropOldestTurn(turns) ?: break
-                turns = trimmed
-                promptIds = encode(renderPrompt(turns, "", promptMemory, promptThinking))
+            val enforced = PortableHistoryBudget.enforce(
+                contextWindow = contextTokens,
+                requestedOutputTokens = limit,
+                messages = promptTurns,
+                prompt = prompt,
+                tokenCounter = { msgs, p ->
+                    val rendered = if (msgs != null) renderPrompt(msgs, "", promptMemory, promptThinking) else p
+                    encode(rendered).size
+                }
+            )
+            val fit = when (enforced) {
+                is PortableHistoryBudget.BudgetResult.ExceedsContextLimit ->
+                    throw ContextCapacityException(contextTokens, enforced.promptTokens, enforced.warningMessage)
+                is PortableHistoryBudget.BudgetResult.Fit -> enforced
             }
-            require(promptIds.size < contextTokens) { "Your message and system instructions exceed the model context ($contextTokens tokens). Shorten them or choose a larger context." }
+            val finalPrompt = if (fit.messages != null) {
+                renderPrompt(fit.messages, "", promptMemory, promptThinking)
+            } else {
+                fit.prompt
+            }
+            val promptIds = encode(finalPrompt)
+            val effectiveLimit = minOf(limit.coerceAtLeast(1), fit.outputReserve)
+            if (promptIds.size + PortableHistoryBudget.MIN_OUTPUT_RESERVE > contextTokens) {
+                throw ContextCapacityException(contextTokens, promptIds.size)
+            }
             // Decoding omits registered special tokens, so stop single-token boundaries before decoding.
             val turnEos = eos + turnStops.mapNotNull { marker ->
                 CandleBridge.encodeRendered(tokenizer, marker).singleOrNull()
             }
-            return PortableTokenLoop.generate(promptIds, contextTokens, limit, turnEos, { stopped },
+            return PortableTokenLoop.generate(promptIds, contextTokens, effectiveLimit, turnEos, { stopped },
                 next = { tokens, step ->
                     val logits = when (format) {
                         ModelFormat.Safetensors -> CandleBridge.forward(tokenizer, if (step == 0) promptIds else intArrayOf(tokens.last()), if (step == 0) 0 else tokens.size - 1)

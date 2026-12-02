@@ -64,7 +64,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
         if (!granted) Toast.makeText(context, "Calendar reading stays disabled without permission.", Toast.LENGTH_SHORT).show()
         permissionForAll = false
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.widthIn(max = 640.dp).fillMaxWidth().fillMaxHeight(0.94f).imePadding().padding(12.dp)
             .glassEffect(hazeState, RoundedCornerShape(24.dp), tintColor = MaterialTheme.colorScheme.surfaceContainer, borderAlpha = 0.4f)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

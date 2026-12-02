@@ -63,19 +63,31 @@ class WhisperOnnxRecognizer(
         }
 
         val threads = RuntimeExecutionPolicy.resolve(context).cpuThreads.coerceIn(1, 4)
-        encoderSession = createOptimizedSession(encoderFile, threads)
-        decoderSession = try {
-            createOptimizedSession(decoderFile, threads)
-        } catch (t: Throwable) {
-            runCatching { encoderSession.close() }
-            throw t
-        }
-        tokenizerHandle = try {
-            CandleBridge.create(modelDir.absolutePath, emptyArray(), 448)
-        } catch (t: Throwable) {
-            runCatching { encoderSession.close() }
-            runCatching { decoderSession.close() }
-            throw t
+        com.shounak.localmeshai.utils.NativeBreadcrumbStore.record(
+            context = context,
+            lastAction = "whisper_stt_init",
+            activeModelName = modelDir.name,
+            modelFormat = "ONNX",
+            activeBackend = "CPU",
+            contextWindow = 448
+        )
+        try {
+            encoderSession = createOptimizedSession(encoderFile, threads)
+            decoderSession = try {
+                createOptimizedSession(decoderFile, threads)
+            } catch (t: Throwable) {
+                runCatching { encoderSession.close() }
+                throw t
+            }
+            tokenizerHandle = try {
+                CandleBridge.create(modelDir.absolutePath, emptyArray(), 448)
+            } catch (t: Throwable) {
+                runCatching { encoderSession.close() }
+                runCatching { decoderSession.close() }
+                throw t
+            }
+        } finally {
+            com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
         }
     }
 
@@ -112,6 +124,14 @@ class WhisperOnnxRecognizer(
         activeCancel.set(cancelFlag)
         val runOptions = OrtSession.RunOptions()
         activeRunOptions.set(runOptions)
+        com.shounak.localmeshai.utils.NativeBreadcrumbStore.record(
+            context = context,
+            lastAction = "whisper_stt",
+            activeModelName = modelDir.name,
+            modelFormat = "ONNX",
+            activeBackend = "CPU",
+            contextWindow = 448
+        )
 
         try {
             val melBins = configJson.optInt("num_mel_bins", 80)
@@ -197,6 +217,7 @@ class WhisperOnnxRecognizer(
             Log.e(TAG, "Whisper ONNX transcription failed: ${t.message}", t)
             throw t
         } finally {
+            com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
             activeCancel.compareAndSet(cancelFlag, null)
             activeRunOptions.compareAndSet(runOptions, null)
             runCatching { runOptions.close() }

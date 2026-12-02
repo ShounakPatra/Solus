@@ -86,6 +86,10 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        buildConfigField("boolean", "NPU_FLAVOR_ENABLED", "true")
+        buildConfigField("boolean", "QNN_SDK_CONFIGURED", "${hasQnnSdk || hasHexagonSdk}")
+        buildConfigField("boolean", "NEUROPILOT_SDK_CONFIGURED", "$hasNeuropilotSdk")
+
         ndk {
             abiFilters.clear()
             abiFilters.add("arm64-v8a")
@@ -93,31 +97,15 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments("-DANDROID_PLATFORM=android-30", "-DANDROID_LD=lld")
+                arguments("-DANDROID_PLATFORM=android-30", "-DANDROID_LD=lld", "-DSOLUS_ENABLE_QNN_NPU=ON")
                 if (kleidiAiSrcDir.isNotEmpty() && file(kleidiAiSrcDir).isDirectory) {
                     arguments("-DSOLUS_KLEIDIAI_SOURCE_DIR=$kleidiAiSrcDir")
                 }
-            }
-        }
-    }
-
-    flavorDimensions += "distribution"
-    productFlavors {
-        create("npu") {
-            dimension = "distribution"
-            isDefault = true
-            buildConfigField("boolean", "NPU_FLAVOR_ENABLED", "true")
-            buildConfigField("boolean", "QNN_SDK_CONFIGURED", "${hasQnnSdk || hasHexagonSdk}")
-            buildConfigField("boolean", "NEUROPILOT_SDK_CONFIGURED", "$hasNeuropilotSdk")
-            externalNativeBuild {
-                cmake {
-                    arguments("-DSOLUS_ENABLE_QNN_NPU=ON")
-                    if (hasHexagonSdk) {
-                        arguments("-DHEXAGON_SDK_ROOT=$hexagonSdkDir")
-                    }
-                    if (hexagonToolsDir.isNotEmpty() && file(hexagonToolsDir).isDirectory) {
-                        arguments("-DHEXAGON_TOOLS_ROOT=$hexagonToolsDir")
-                    }
+                if (hasHexagonSdk) {
+                    arguments("-DHEXAGON_SDK_ROOT=$hexagonSdkDir")
+                }
+                if (hexagonToolsDir.isNotEmpty() && file(hexagonToolsDir).isDirectory) {
+                    arguments("-DHEXAGON_TOOLS_ROOT=$hexagonToolsDir")
                 }
             }
         }
@@ -182,6 +170,26 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            val currentMajor = JavaVersion.current().majorVersion.toIntOrNull() ?: 21
+            if (currentMajor < 25) {
+                val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+                val javaBin = if (isWindows) "bin/java.exe" else "bin/java"
+                val javaHomeDir = providers.environmentVariable("JAVA_HOME").orNull?.let(::File)
+                val javaHomeMajor = javaHomeDir?.let { File(it, "release") }
+                    ?.takeIf { it.isFile }
+                    ?.let { releaseFile ->
+                        Regex("""JAVA_VERSION="(\d+)""").find(releaseFile.readText())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    }
+                val candidate = javaHomeDir
+                    ?.takeIf { (javaHomeMajor ?: 0) >= 25 }
+                    ?.let { File(it, javaBin) }
+                    ?.takeIf { it.isFile }
+                if (candidate != null) {
+                    test.executable = candidate.absolutePath
+                }
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -202,11 +210,20 @@ android {
     packaging {
         resources {
             excludes += listOf(
-                "org/bouncycastle/pqc/**"
+                "org/bouncycastle/pqc/**",
+                "META-INF/*.version",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "DebugProbesKt.bin"
             )
         }
         jniLibs {
             useLegacyPackaging = true
+            pickFirsts += listOf(
+                "**/libc++_shared.so",
+                "**/libtensorflowlite_jni.so",
+                "**/libtensorflowlite_gpu_jni.so"
+            )
             excludes += listOf(
                 "**/x86/**",
                 "**/x86_64/**",
@@ -424,9 +441,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
     implementation(libs.latex.base)
     implementation(libs.latex.parser)
     implementation(libs.latex.renderer)
@@ -439,6 +454,7 @@ dependencies {
     // They were formerly supplied indirectly by the removed transport chain.
     implementation(libs.auto.value.annotations)
     implementation(libs.litert.lm)
+    implementation(libs.litert)
     implementation(libs.tensorflow.lite)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
     implementation(libs.pdfbox.android)
@@ -455,7 +471,6 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)
-    debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
 }
 

@@ -48,5 +48,10 @@ internal object LocalTools {
         CustomSkillCodec.decode(settings.customSkills).filter { it.id in settings.skills }.forEach {
             add(BoundedSkillTool(it.definition().tool(services), isCancelled))
         }
+        if (settings.mcpEnabled && settings.approvedMcpTools.isNotEmpty()) {
+            McpToolRegistry.approvedToolsForConversation(context, settings.approvedMcpTools).forEach { tool ->
+                add(BoundedSkillTool(tool, isCancelled))
+            }
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.ui.components.AppIcons
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -21,12 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +54,8 @@ import com.shounak.localmeshai.ai.ChatInferenceManager
 import com.shounak.localmeshai.ai.LlamaCppEngine
 import com.shounak.localmeshai.features.WorkspaceAccessibilitySection
 import com.shounak.localmeshai.features.WorkspaceBackupSection
+import com.shounak.localmeshai.features.WorkspaceLocalApiServerSection
+import com.shounak.localmeshai.features.WorkspaceMcpClientSection
 import com.shounak.localmeshai.features.WorkspaceProfilesSection
 import com.shounak.localmeshai.features.WorkspaceStorageSection
 import com.shounak.localmeshai.ui.components.defaultPersonas
@@ -237,7 +235,7 @@ fun SettingsDialog(
         SettingsSearchIndex.search(searchQuery)
     }
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = {
             if (isSearchActive) {
                 isSearchActive = false
@@ -251,7 +249,9 @@ fun SettingsDialog(
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
-        )
+        ),
+        hostDimAlpha = 0.28f,
+        transparentWindowBackground = false
     ) {
         val window = (androidx.compose.ui.platform.LocalView.current.parent as?
             androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -303,7 +303,7 @@ fun SettingsDialog(
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = AppIcons.ArrowBack,
                                 contentDescription = "Back to Settings",
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(20.dp)
@@ -351,7 +351,7 @@ fun SettingsDialog(
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = AppIcons.ArrowBack,
                                 contentDescription = "Exit search",
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(20.dp)
@@ -363,12 +363,12 @@ fun SettingsDialog(
                             onValueChange = { searchQuery = it },
                             placeholder = { Text("Search settings, models, memory...", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                                Icon(AppIcons.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
                             },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear search", tint = colors.onSurfaceVariant)
+                                        Icon(AppIcons.Close, contentDescription = "Clear search", tint = colors.onSurfaceVariant)
                                     }
                                 }
                             },
@@ -407,7 +407,7 @@ fun SettingsDialog(
                                 contentPadding = PaddingValues(0.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = AppIcons.ArrowBack,
                                     contentDescription = "Back to main screen",
                                     tint = colors.onSurface,
                                     modifier = Modifier.size(20.dp)
@@ -433,7 +433,7 @@ fun SettingsDialog(
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Search,
+                                imageVector = AppIcons.Search,
                                 contentDescription = "Search settings",
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(20.dp)
@@ -464,7 +464,7 @@ fun SettingsDialog(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
-                                            Icons.Default.SearchOff,
+                                            AppIcons.SearchOff,
                                             contentDescription = null,
                                             tint = colors.onSurfaceVariant.copy(alpha = 0.5f),
                                             modifier = Modifier.size(40.dp)
@@ -534,7 +534,7 @@ fun SettingsDialog(
                                                     )
                                                 }
                                                 Icon(
-                                                    imageVector = Icons.Default.ChevronRight,
+                                                    imageVector = AppIcons.ChevronRight,
                                                     contentDescription = null,
                                                     tint = colors.onSurfaceVariant.copy(alpha = 0.5f),
                                                     modifier = Modifier.size(20.dp)
@@ -608,7 +608,7 @@ fun SettingsDialog(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Default.Memory,
+                                                imageVector = AppIcons.Memory,
                                                 contentDescription = null,
                                                 tint = colors.primary,
                                                 modifier = Modifier.size(24.dp)
@@ -632,7 +632,7 @@ fun SettingsDialog(
                                         )
                                     }
                                     Icon(
-                                        imageVector = Icons.Default.ChevronRight,
+                                        imageVector = AppIcons.ChevronRight,
                                         contentDescription = null,
                                         tint = colors.onSurfaceVariant.copy(alpha = 0.50f),
                                         modifier = Modifier.size(20.dp)
@@ -645,7 +645,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Appearance",
                                     trailingValue = if (settingsData.enableDarkMode) "Dark" else "Light",
-                                    icon = Icons.Default.Palette,
+                                    icon = AppIcons.Palette,
                                     iconTint = Color(0xFFAB47BC),
                                     onClick = { currentSubMenu = SettingsSubMenu.APPEARANCE }
                                 )
@@ -653,7 +653,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Chat defaults",
                                     subtitle = if (settingsData.autoUnloadMinutes > 0) "Auto-unload ${settingsData.autoUnloadMinutes}m" else "Auto-unload Off",
-                                    icon = Icons.Default.Tune,
+                                    icon = AppIcons.Tune,
                                     iconTint = Color(0xFF42A5F5),
                                     onClick = { currentSubMenu = SettingsSubMenu.CHAT_DEFAULTS }
                                 )
@@ -661,7 +661,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Voice & Speech",
                                     subtitle = "TinyVoca neural voice (${settingsData.ttsVoice}), ${settingsData.ttsSpeed}x",
-                                    icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                    icon = AppIcons.Speak,
                                     iconTint = Color(0xFF29B6F6),
                                     onClick = { currentSubMenu = SettingsSubMenu.VOICE }
                                 )
@@ -669,7 +669,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Personas",
                                     trailingValue = defaultPersonas.firstOrNull { it.id == settingsData.selectedPersonaId }?.title?.substringAfter(" ") ?: "Default",
-                                    icon = Icons.Default.Person,
+                                    icon = AppIcons.Person,
                                     iconTint = Color(0xFFFFA726),
                                     onClick = { currentSubMenu = SettingsSubMenu.PERSONAS }
                                 )
@@ -677,7 +677,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Memory",
                                     trailingValue = if (settingsData.enablePersistentMemory) "$activeMemoryCount active" else "Off",
-                                    icon = Icons.Default.Psychology,
+                                    icon = AppIcons.Psychology,
                                     iconTint = Color(0xFFEC407A),
                                     onClick = { currentSubMenu = SettingsSubMenu.MEMORY }
                                 )
@@ -685,7 +685,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Accessibility",
                                     subtitle = "Reduce motion, touch targets",
-                                    icon = Icons.Default.Accessibility,
+                                    icon = AppIcons.Accessibility,
                                     iconTint = Color(0xFF26A69A),
                                     onClick = { currentSubMenu = SettingsSubMenu.ACCESSIBILITY }
                                 )
@@ -696,7 +696,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Agent and tools",
                                     trailingValue = if (settingsData.enableToolCalling) "On" else "Off",
-                                    icon = Icons.Default.SmartToy,
+                                    icon = AppIcons.SmartToy,
                                     iconTint = Color(0xFF66BB6A),
                                     onClick = { currentSubMenu = SettingsSubMenu.AGENT_TOOLS }
                                 )
@@ -704,7 +704,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Web search",
                                     trailingValue = if (settingsData.enableWebSearch) "On" else "Off",
-                                    icon = Icons.Default.Language,
+                                    icon = AppIcons.Language,
                                     iconTint = Color(0xFFA684FF),
                                     onClick = { currentSubMenu = SettingsSubMenu.WEB_SEARCH }
                                 )
@@ -712,7 +712,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Knowledge Base (RAG)",
                                     trailingValue = if (settingsData.enableRag) "$ragDocCount docs" else "Off",
-                                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                                    icon = AppIcons.MenuBook,
                                     iconTint = Color(0xFF29B6F6),
                                     onClick = { currentSubMenu = SettingsSubMenu.RAG }
                                 )
@@ -721,7 +721,7 @@ fun SettingsDialog(
                                     title = "Workflows",
                                     subtitle = "Multi-step autonomous agent pipelines",
                                     trailingValue = "Upcoming",
-                                    icon = Icons.Default.AccountTree,
+                                    icon = AppIcons.AccountTree,
                                     iconTint = Color(0xFFAB47BC),
                                     onClick = { currentSubMenu = SettingsSubMenu.WORKFLOWS }
                                 )
@@ -729,7 +729,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Telemetry & Thermal Guard",
                                     trailingValue = if (settingsData.enableTelemetryBar) "On" else "Off",
-                                    icon = Icons.Default.Speed,
+                                    icon = AppIcons.Speed,
                                     iconTint = Color(0xFFFF7043),
                                     onClick = { currentSubMenu = SettingsSubMenu.TELEMETRY }
                                 )
@@ -740,15 +740,20 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "On device engine",
                                     trailingValue = settingsData.llamaBackendPreference,
-                                    icon = Icons.Default.Memory,
+                                    icon = AppIcons.Memory,
                                     iconTint = Color(0xFF9CCC65),
                                     onClick = { currentSubMenu = SettingsSubMenu.ENGINE }
                                 )
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
+                                val localApiState by com.shounak.localmeshai.services.LocalApiServerController.state.collectAsState()
                                 SettingsNavRow(
                                     title = "Providers",
-                                    trailingValue = if (settingsData.huggingFaceToken.isNotEmpty()) "Configured" else "Not set",
-                                    icon = Icons.Default.VpnKey,
+                                    trailingValue = when {
+                                        localApiState.isRunning -> "API Live :${localApiState.port}"
+                                        settingsData.huggingFaceToken.isNotEmpty() -> "Configured"
+                                        else -> "Not set"
+                                    },
+                                    icon = AppIcons.VpnKey,
                                     iconTint = Color(0xFFFFCA28),
                                     onClick = { currentSubMenu = SettingsSubMenu.PROVIDERS }
                                 )
@@ -756,7 +761,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Model profiles",
                                     trailingValue = "${mainViewModel.availableModels.size} models",
-                                    icon = Icons.Default.SettingsSuggest,
+                                    icon = AppIcons.SettingsSuggest,
                                     iconTint = Color(0xFF5C6BC0),
                                     onClick = { currentSubMenu = SettingsSubMenu.MODEL_PROFILES }
                                 )
@@ -764,7 +769,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Storage and downloads",
                                     trailingValue = "Usage & cache",
-                                    icon = Icons.Default.Storage,
+                                    icon = AppIcons.Storage,
                                     iconTint = Color(0xFF78909C),
                                     onClick = { currentSubMenu = SettingsSubMenu.STORAGE }
                                 )
@@ -775,7 +780,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Backup and import",
                                     trailingValue = "Export / restore",
-                                    icon = Icons.Default.CloudUpload,
+                                    icon = AppIcons.CloudUpload,
                                     iconTint = Color(0xFF26C6DA),
                                     onClick = { currentSubMenu = SettingsSubMenu.BACKUP }
                                 )
@@ -783,7 +788,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Privacy & Architecture",
                                     trailingValue = "100% offline",
-                                    icon = Icons.Default.Shield,
+                                    icon = AppIcons.Shield,
                                     iconTint = Color(0xFF81C784),
                                     onClick = { currentSubMenu = SettingsSubMenu.PRIVACY }
                                 )
@@ -794,7 +799,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "Troubleshooting",
                                     trailingValue = if (crashReports.isEmpty()) "Operational ✓" else "${crashReports.size} reports",
-                                    icon = Icons.Default.BugReport,
+                                    icon = AppIcons.Bug,
                                     iconTint = if (crashReports.isEmpty()) Color(0xFF66BB6A) else Color(0xFFEF5350),
                                     onClick = { currentSubMenu = SettingsSubMenu.TROUBLESHOOTING }
                                 )
@@ -802,7 +807,7 @@ fun SettingsDialog(
                                 SettingsNavRow(
                                     title = "About Solus",
                                     trailingValue = BuildConfig.VERSION_NAME,
-                                    icon = Icons.Default.Info,
+                                    icon = AppIcons.Info,
                                     iconTint = colors.primary,
                                     onClick = { currentSubMenu = SettingsSubMenu.ABOUT }
                                 )
@@ -927,7 +932,7 @@ fun SettingsDialog(
                                                                 tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
                                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                                             ) {
-                                                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                                Icon(AppIcons.Copy, contentDescription = null, modifier = Modifier.size(12.dp))
                                                                 Spacer(modifier = Modifier.width(4.dp))
                                                                 Text("Copy", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp))
                                                             }
@@ -960,7 +965,7 @@ fun SettingsDialog(
                                             shape = RoundedCornerShape(12.dp),
                                             tintColor = colors.primary.copy(alpha = 0.20f)
                                         ) {
-                                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                            Icon(AppIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Configure Model Profiles", style = MaterialTheme.typography.labelMedium, color = colors.primary, fontWeight = FontWeight.SemiBold)
                                         }
@@ -1034,7 +1039,7 @@ fun SettingsDialog(
                                                         shape = RoundedCornerShape(12.dp),
                                                         tintColor = colors.primary.copy(alpha = 0.20f)
                                                     ) {
-                                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                                        Icon(AppIcons.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text("Manage Saved Memories", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
                                                     }
@@ -1060,6 +1065,7 @@ fun SettingsDialog(
                                             Text("Manage tool skills")
                                         }
                                     }
+                                    WorkspaceMcpClientSection(hazeState = hazeState)
                                 }
 
                                 SettingsSubMenu.WORKFLOWS -> {
@@ -1097,7 +1103,7 @@ fun SettingsDialog(
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Default.AccountTree,
+                                                            imageVector = AppIcons.AccountTree,
                                                             contentDescription = null,
                                                             tint = Color(0xFFCE93D8),
                                                             modifier = Modifier.size(24.dp)
@@ -1163,28 +1169,28 @@ fun SettingsDialog(
                                                 )
 
                                                 AboutFeatureItem(
-                                                    icon = Icons.Default.LinearScale,
+                                                    icon = AppIcons.LinearScale,
                                                     title = "Chained Model Execution",
                                                     description = "Pipe inputs and outputs across multiple on-device models — such as extracting structured data with Gemma 4, then elaborating with a deep reasoning model.",
                                                     accentColor = workflowPurple
                                                 )
 
                                                 AboutFeatureItem(
-                                                    icon = Icons.Default.FolderOpen,
+                                                    icon = AppIcons.FolderOpen,
                                                     title = "Batch Document Automations",
                                                     description = "Ingest entire directories of PDFs or notes to summarize, classify, cross-reference, and index into your local Knowledge Base.",
                                                     accentColor = workflowPurple
                                                 )
 
                                                 AboutFeatureItem(
-                                                    icon = Icons.Default.AutoMode,
+                                                    icon = AppIcons.AutoMode,
                                                     title = "Multi-Tool Agent Pipelines",
                                                     description = "Orchestrate multi-step tasks with Python/JSON recipes, automatic web research validation, calculator routines, and persistent memory updates.",
                                                     accentColor = workflowPurple
                                                 )
 
                                                 AboutFeatureItem(
-                                                    icon = Icons.Default.Schedule,
+                                                    icon = AppIcons.Schedule,
                                                     title = "Scheduled & Conditional Triggers",
                                                     description = "Run maintenance, memory consolidation, or news aggregation workflows automatically on schedule or when charging.",
                                                     accentColor = workflowPurple
@@ -1212,7 +1218,7 @@ fun SettingsDialog(
                                                     tintColor = workflowPurple.copy(alpha = 0.20f)
                                                 ) {
                                                     Icon(
-                                                        Icons.Default.AddComment,
+                                                        AppIcons.AddComment,
                                                         contentDescription = null,
                                                         modifier = Modifier.size(18.dp),
                                                         tint = lightPurple
@@ -1285,6 +1291,17 @@ fun SettingsDialog(
 
                                         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
 
+                                        SettingsSwitchRow(
+                                            title = "VLM-Enhanced PDF Figures",
+                                            subtitle = "Visually inspect top retrieved PDF figures when a Vision model is active (falls back to captions on text models).",
+                                            checked = settingsData.enableVlmEnhancedRag,
+                                            onCheckedChange = { isEnabled ->
+                                                appSettings.updateSettings { it.copy(enableVlmEnhancedRag = isEnabled) }
+                                            }
+                                        )
+
+                                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1348,7 +1365,7 @@ fun SettingsDialog(
                                                 shape = RoundedCornerShape(12.dp),
                                                 tintColor = colors.primary.copy(alpha = 0.20f)
                                             ) {
-                                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                                Icon(AppIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
                                                     text = "Manage Knowledge Base",
@@ -1378,7 +1395,7 @@ fun SettingsDialog(
                                                     shape = RoundedCornerShape(12.dp),
                                                     tintColor = colors.error.copy(alpha = 0.16f)
                                                 ) {
-                                                    Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                                                    Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text("Clear RAG Knowledge Base", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.error)
                                                 }
@@ -1466,7 +1483,7 @@ fun SettingsDialog(
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Icon(
-                                                    imageVector = if (isModelInstalled) Icons.Default.CheckCircle else Icons.Default.Search,
+                                                    imageVector = if (isModelInstalled) AppIcons.CheckCircle else AppIcons.Search,
                                                     contentDescription = null,
                                                     tint = if (isModelInstalled) colors.primary else colors.onSurfaceVariant,
                                                     modifier = Modifier.size(20.dp)
@@ -1500,7 +1517,7 @@ fun SettingsDialog(
                                                     tintColor = colors.primary.copy(alpha = 0.20f),
                                                     modifier = Modifier.border(0.8.dp, colors.primary.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
                                                 ) {
-                                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.primary)
+                                                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.primary)
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text("Download", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
                                                 }
@@ -1513,7 +1530,7 @@ fun SettingsDialog(
                                                     tintColor = colors.error.copy(alpha = 0.15f),
                                                     modifier = Modifier.border(0.8.dp, colors.error.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                                                 ) {
-                                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.error)
+                                                    Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.error)
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text("Delete", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.error)
                                                 }
@@ -1567,9 +1584,11 @@ fun SettingsDialog(
                                                     ?: if (LlamaCppEngine.isVulkanAvailable()) "GPU Supported" else "CPU Only"
                                             }
                                         }
+                                        val npuStateRevision by com.shounak.localmeshai.utils.InitCrashGuard.npuStateRevision.collectAsState()
                                         val npuSnapshot by produceState<com.shounak.localmeshai.ai.NpuCapabilitySnapshot?>(
                                             initialValue = null,
-                                            key1 = activeModel?.id
+                                            key1 = activeModel?.id,
+                                            key2 = npuStateRevision
                                         ) {
                                             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                                 com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(context, activeModel?.id)
@@ -1601,7 +1620,7 @@ fun SettingsDialog(
                                         ) {
                                             listOf(
                                                 "AUTO" to "Auto (NPU/GPU/CPU)",
-                                                "NPU" to "NPU (${npuSnapshot?.primaryBadgeLabel ?: "QNN / NeuroPilot"})",
+                                                "NPU" to (npuSnapshot?.primaryBadgeLabel ?: "Hardware NPU"),
                                                 "VULKAN" to "GPU (Vulkan / LiteRT)",
                                                 "CPU" to "CPU (Safe)"
                                             ).forEach { (backendPref, label) ->
@@ -1616,7 +1635,7 @@ fun SettingsDialog(
                                                             appSettings.updateSettings { it.copy(llamaBackendPreference = backendPref) }
                                                         }
                                                     },
-                                                    label = { Text(label, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) },
+                                                    label = { Text(label, maxLines = 2, softWrap = true, style = MaterialTheme.typography.labelSmall) },
                                                     shape = RoundedCornerShape(12.dp),
                                                     colors = FilterChipDefaults.filterChipColors(
                                                         selectedContainerColor = colors.primary.copy(alpha = 0.28f),
@@ -1642,6 +1661,12 @@ fun SettingsDialog(
                                                 text = "NPU unavailable: ${formatNpuCap.reason}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.onSurfaceVariant.copy(alpha = 0.72f)
+                                            )
+                                        } else if (isNpuOptionEnabled && !npuSnapshot?.npuWarningMessage.isNullOrBlank()) {
+                                            Text(
+                                                text = npuSnapshot!!.npuWarningMessage!!,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFF59E0B)
                                             )
                                         } else if (isNpuOptionEnabled && formatNpuCap != null && !formatNpuCap.supported) {
                                             Text(
@@ -1702,17 +1727,17 @@ fun SettingsDialog(
                                             modifier = Modifier.fillMaxWidth(),
                                             singleLine = true,
                                             label = { Text("Hugging Face Read Token") },
-                                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                            leadingIcon = { Icon(AppIcons.Lock, contentDescription = null) },
                                             trailingIcon = {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     if (hfTokenDraft.isNotEmpty()) {
                                                         IconButton(onClick = { hfTokenDraft = ""; showLastChar = false }) {
-                                                            Icon(Icons.Default.Clear, contentDescription = "Clear token", tint = colors.onSurfaceVariant)
+                                                            Icon(AppIcons.Close, contentDescription = "Clear token", tint = colors.onSurfaceVariant)
                                                         }
                                                     }
                                                     IconButton(onClick = { isTokenVisible = !isTokenVisible }) {
                                                         Icon(
-                                                            imageVector = if (isTokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                            imageVector = if (isTokenVisible) AppIcons.VisibilityOff else AppIcons.Visibility,
                                                             contentDescription = if (isTokenVisible) "Hide token" else "Show token",
                                                             tint = if (isTokenVisible) colors.primary else colors.onSurfaceVariant
                                                         )
@@ -1744,7 +1769,7 @@ fun SettingsDialog(
                                                 shape = RoundedCornerShape(12.dp),
                                                 tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f)
                                             ) {
-                                                Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                                                Icon(AppIcons.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("How to create token", maxLines = 1, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                             }
@@ -1761,12 +1786,13 @@ fun SettingsDialog(
                                                 shape = RoundedCornerShape(12.dp),
                                                 tintColor = if (saveEnabled) colors.primary.copy(alpha = 0.25f) else colors.surfaceContainerHighest.copy(alpha = 0.20f)
                                             ) {
-                                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (saveEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f))
+                                                Icon(AppIcons.Save, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (saveEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f))
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Save Token", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (saveEnabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f))
                                             }
                                         }
                                     }
+                                    WorkspaceLocalApiServerSection(hazeState = hazeState)
                                 }
 
                                 SettingsSubMenu.MODEL_PROFILES -> {
@@ -1805,7 +1831,7 @@ fun SettingsDialog(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Shield, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                                                    Icon(AppIcons.Shield, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
                                                     Text("Zero Cloud Processing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
                                                 }
                                                 Text(
@@ -1830,7 +1856,7 @@ fun SettingsDialog(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                                                    Icon(AppIcons.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
                                                     Text("Isolated Local Sandboxing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
                                                 }
                                                 Text(
@@ -1855,7 +1881,7 @@ fun SettingsDialog(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Icon(Icons.Default.WifiOff, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                                                    Icon(AppIcons.WifiOff, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
                                                     Text("True Offline Freedom", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
                                                 }
                                                 Text(
@@ -1904,7 +1930,7 @@ fun SettingsDialog(
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Icon(
-                                                            imageVector = if (crashReports.isEmpty()) Icons.Default.CheckCircle else Icons.Default.BugReport,
+                                                            imageVector = if (crashReports.isEmpty()) AppIcons.CheckCircle else AppIcons.Bug,
                                                             contentDescription = null,
                                                             tint = if (crashReports.isEmpty()) colors.primary else colors.error,
                                                             modifier = Modifier.size(24.dp)
@@ -1947,7 +1973,7 @@ fun SettingsDialog(
                                                         shape = RoundedCornerShape(12.dp),
                                                         tintColor = colors.error.copy(alpha = 0.22f)
                                                     ) {
-                                                        Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
+                                                        Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
                                                             "Send Latest Crash to Repo",
@@ -1967,7 +1993,7 @@ fun SettingsDialog(
                                                         shape = RoundedCornerShape(12.dp),
                                                         tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f)
                                                     ) {
-                                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                                                        Icon(AppIcons.Visibility, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
                                                             "View Saved Crash Reports (${crashReports.size})",
@@ -1993,7 +2019,7 @@ fun SettingsDialog(
                                                         shape = RoundedCornerShape(12.dp),
                                                         tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f)
                                                     ) {
-                                                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                                                        Icon(com.shounak.localmeshai.ui.components.AppIcons.OpenExternal, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
                                                             "Report Bug / Issue to Repo",
@@ -2030,7 +2056,7 @@ fun SettingsDialog(
                                                     .size(76.dp)
                                                     .glassEffect(
                                                         hazeState = hazeState,
-                                                        shape = RoundedCornerShape(22.dp),
+                                                        shape = CircleShape,
                                                         blurRadius = 24.dp,
                                                         tintColor = colors.surfaceContainerHigh.copy(alpha = 0.50f),
                                                         borderAlpha = 0.40f
@@ -2038,8 +2064,9 @@ fun SettingsDialog(
                                                     .border(
                                                         1.2.dp,
                                                         colors.outlineVariant.copy(alpha = 0.45f),
-                                                        RoundedCornerShape(22.dp)
-                                                    ),
+                                                        CircleShape
+                                                    )
+                                                    .clip(CircleShape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Image(
@@ -2047,7 +2074,7 @@ fun SettingsDialog(
                                                     contentDescription = "Solus Logo",
                                                     modifier = Modifier
                                                         .size(54.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clip(CircleShape)
                                                 )
                                             }
 
@@ -2132,7 +2159,7 @@ fun SettingsDialog(
                                         ) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
                                                 AboutRowAction(
-                                                    icon = Icons.Default.AutoAwesome,
+                                                    icon = AppIcons.AutoAwesome,
                                                     title = "What is new",
                                                     onClick = {
                                                         activeAboutDialog = Pair(
@@ -2148,7 +2175,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.AutoMirrored.Filled.Article,
+                                                    icon = AppIcons.Article,
                                                     title = "Licenses",
                                                     onClick = {
                                                         activeAboutDialog = Pair(
@@ -2166,7 +2193,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Language,
+                                                    icon = AppIcons.Language,
                                                     title = "Website",
                                                     subtitle = "Opens github.com/ShounakPatra/Solus in your browser",
                                                     onClick = {
@@ -2176,7 +2203,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Code,
+                                                    icon = AppIcons.Code,
                                                     title = "Source code",
                                                     subtitle = "Opens github.com in your browser",
                                                     onClick = {
@@ -2215,7 +2242,7 @@ fun SettingsDialog(
                                         ) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Psychology,
+                                                    icon = AppIcons.Psychology,
                                                     title = "Llama-3.1-8B-Refined-Codex-5.5",
                                                     subtitle = "Fine-tuned coding & reasoning LLM on Hugging Face",
                                                     onClick = {
@@ -2228,7 +2255,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.SmartToy,
+                                                    icon = AppIcons.SmartToy,
                                                     title = "Hugging Face Profile",
                                                     subtitle = "Explore models & datasets at huggingface.co/shounakpatra",
                                                     onClick = {
@@ -2270,7 +2297,7 @@ fun SettingsDialog(
                                         ) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Email,
+                                                    icon = AppIcons.Email,
                                                     title = "Contact support",
                                                     subtitle = "shounakpatra68@gmail.com",
                                                     showChevron = true,
@@ -2288,7 +2315,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.ContentCopy,
+                                                    icon = AppIcons.Copy,
                                                     title = "Copy address",
                                                     subtitle = "For any mail app or messenger",
                                                     showChevron = false,
@@ -2301,7 +2328,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Shield,
+                                                    icon = AppIcons.Shield,
                                                     title = "Privacy policy",
                                                     subtitle = "100% on-device & private: no data leaves device",
                                                     onClick = {
@@ -2317,7 +2344,7 @@ fun SettingsDialog(
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = Icons.Default.Gavel,
+                                                    icon = AppIcons.Gavel,
                                                     title = "Terms of use",
                                                     subtitle = "Apache 2.0 Open Source License",
                                                     onClick = {
@@ -2396,7 +2423,7 @@ fun SettingsDialog(
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text("Checking for updates…", style = MaterialTheme.typography.labelMedium, color = colors.primary)
                                                     } else {
-                                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                                        Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text("Check for Updates Now", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
                                                     }
@@ -2429,7 +2456,7 @@ fun SettingsDialog(
                                                                         shape = RoundedCornerShape(10.dp),
                                                                         tintColor = colors.primary.copy(alpha = 0.35f)
                                                                     ) {
-                                                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                                        Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                                                         Spacer(modifier = Modifier.width(6.dp))
                                                                         Text("Download")
                                                                     }
@@ -2586,7 +2613,7 @@ fun SettingsNavRow(
 
         Spacer(modifier = Modifier.width(4.dp))
         Icon(
-            imageVector = Icons.Default.ChevronRight,
+            imageVector = AppIcons.ChevronRight,
             contentDescription = null,
             tint = colors.onSurfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier.size(20.dp)
@@ -2731,7 +2758,7 @@ private fun CrashReportsDialog(
     val activeReport = selectedReport?.takeIf { it in reports } ?: reports.firstOrNull()
     val colors = MaterialTheme.colorScheme
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -2764,7 +2791,7 @@ private fun CrashReportsDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.BugReport, contentDescription = null, tint = colors.error)
+                        Icon(AppIcons.Bug, contentDescription = null, tint = colors.error)
                         Text(
                             "Crash Reports (${reports.size})",
                             style = MaterialTheme.typography.titleLarge,
@@ -2780,7 +2807,7 @@ private fun CrashReportsDialog(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            Icons.Default.Clear,
+                            AppIcons.Close,
                             contentDescription = "Close",
                             modifier = Modifier.size(18.dp),
                             tint = colors.onSurfaceVariant
@@ -2813,7 +2840,7 @@ private fun CrashReportsDialog(
                                     onClick = { selectedReport = report },
                                     label = { Text("#${index + 1} • ${report.formattedDate.takeLast(8)}") },
                                     leadingIcon = if (report.isNativeCrash) {
-                                        { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        { Icon(AppIcons.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                     } else null
                                 )
                             }
@@ -2890,7 +2917,7 @@ private fun CrashReportsDialog(
                                 tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                                Icon(AppIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Copy", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                             }
@@ -2909,7 +2936,7 @@ private fun CrashReportsDialog(
                                 tintColor = colors.error.copy(alpha = 0.14f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                                Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Delete", style = MaterialTheme.typography.labelMedium, color = colors.error)
                             }
@@ -2925,10 +2952,26 @@ private fun CrashReportsDialog(
                                 tintColor = colors.primary.copy(alpha = 0.22f),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) {
-                                Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Send to Repo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
                             }
+                        }
+
+                        LiquidGlassButton(
+                            onClick = { CrashReportManager.shareCrashReport(context, report) },
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.50f), RoundedCornerShape(12.dp)),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(AppIcons.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save / Share Full Crash Log (.txt)", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                         }
                     }
                 }
@@ -2948,7 +2991,7 @@ private fun CrashReportsDialog(
                         tintColor = colors.error.copy(alpha = 0.22f),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
-                        Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                        Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Clear All Crash Reports", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.error)
                     }
@@ -3012,7 +3055,7 @@ private fun AboutRowAction(
         }
         if (showChevron) {
             Icon(
-                imageVector = Icons.Default.ChevronRight,
+                imageVector = AppIcons.ChevronRight,
                 contentDescription = null,
                 tint = colors.onSurfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier.size(20.dp)
@@ -3080,7 +3123,7 @@ private fun AboutInfoDialog(
     val colors = MaterialTheme.colorScheme
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
 
-    Dialog(
+    com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -3121,7 +3164,7 @@ private fun AboutInfoDialog(
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Clear,
+                            imageVector = AppIcons.Close,
                             contentDescription = "Close",
                             modifier = Modifier.size(16.dp),
                             tint = colors.onSurfaceVariant

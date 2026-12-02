@@ -20,11 +20,15 @@ import kotlin.math.sqrt
  * Inspects graph inputs dynamically to support both Silero VAD v5 (`state` + 64-sample context)
  * and v4 (`h` + `c`) seamlessly from local app-private storage.
  */
-class SileroVadDetector(private val modelFile: File) : AutoCloseable {
+class SileroVadDetector(
+    private val modelFile: File,
+    private val context: android.content.Context? = null
+) : AutoCloseable {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     private val sessionLock = Any()
     private val closed = AtomicBoolean(false)
+    private val vadBreadcrumbRecorded = AtomicBoolean(false)
     private val usesCombinedState: Boolean
     private var stateBuffer: FloatArray
     private var hBuffer = FloatArray(2 * 1 * 64)
@@ -38,10 +42,18 @@ class SileroVadDetector(private val modelFile: File) : AutoCloseable {
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
-        session = try {
-            env.createSession(modelFile.absolutePath, opts)
-        } finally {
-            runCatching { opts.close() }
+        session = com.shounak.localmeshai.utils.NativeBreadcrumbStore.withBreadcrumb(
+            context = context,
+            lastAction = "silero_vad_init",
+            activeModelName = modelFile.nameWithoutExtension,
+            modelFormat = "ONNX",
+            activeBackend = "CPU"
+        ) {
+            try {
+                env.createSession(modelFile.absolutePath, opts)
+            } finally {
+                runCatching { opts.close() }
+            }
         }
         usesCombinedState = session.inputNames.any { it.equals("state", ignoreCase = true) }
         val stateDim = ((session.inputInfo["state"]?.info as? TensorInfo)?.shape?.getOrNull(2)?.toInt())
@@ -54,6 +66,9 @@ class SileroVadDetector(private val modelFile: File) : AutoCloseable {
         hBuffer.fill(0f)
         cBuffer.fill(0f)
         contextTail.fill(0f)
+        if (vadBreadcrumbRecorded.compareAndSet(true, false)) {
+            com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
+        }
     }
 
     /**
@@ -63,6 +78,15 @@ class SileroVadDetector(private val modelFile: File) : AutoCloseable {
         require(frame512.size == FRAME_SAMPLES) { "Silero VAD requires $FRAME_SAMPLES samples per frame" }
         synchronized(sessionLock) {
             if (closed.get()) return 0f
+            if (vadBreadcrumbRecorded.compareAndSet(false, true)) {
+                com.shounak.localmeshai.utils.NativeBreadcrumbStore.record(
+                    context = context,
+                    lastAction = "silero_vad",
+                    activeModelName = modelFile.nameWithoutExtension,
+                    modelFormat = "ONNX",
+                    activeBackend = "CPU"
+                )
+            }
             val owned = ArrayList<OnnxTensor>(4)
             try {
             val audioInput = if (usesCombinedState) {
@@ -147,6 +171,9 @@ class SileroVadDetector(private val modelFile: File) : AutoCloseable {
         if (!closed.compareAndSet(false, true)) return
         synchronized(sessionLock) {
             runCatching { session.close() }
+            if (vadBreadcrumbRecorded.compareAndSet(true, false)) {
+                com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
+            }
         }
     }
 

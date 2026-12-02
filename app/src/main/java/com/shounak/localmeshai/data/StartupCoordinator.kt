@@ -56,6 +56,10 @@ class StartupCoordinator private constructor(
                         "Model '$crashedModel' crashed during native initialization on ${com.shounak.localmeshai.utils.DeviceUtils.currentDeviceChipLabel()}."
                     )
                 }
+            } else {
+                runCatching {
+                    com.shounak.localmeshai.utils.CrashReportManager.checkAndRecordHistoricalProcessExit(context)
+                }
             }
             crashGuardDeferred.complete(crashedModel)
         }

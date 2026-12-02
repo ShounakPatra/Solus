@@ -89,7 +89,10 @@ data class VisionChatSession(
     val documentName: String? = null,
     val documentId: String? = null,
     val imagePath: String? = null,
-    val messages: List<VisionChatMessage> = emptyList()
+    val messages: List<VisionChatMessage> = emptyList(),
+    val backendPreference: String? = null,
+    val attachedWorkspaceIds: List<String> = emptyList(),
+    val sourceSessionId: String? = null
 )
 
 data class VisionChatMessage(
@@ -188,6 +191,42 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     private val sessionPersistenceChannel = kotlinx.coroutines.channels.Channel<List<VisionChatSession>>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val appSettings = AppSettings.getInstance(application)
     private val ragManager = RagManager.getInstance(application)
+    val workspaceManager: com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager =
+        com.shounak.localmeshai.rag.workspace.PersistentWorkspaceManager.getInstance(application)
+    private val _attachedWorkspaceIds = MutableStateFlow<List<String>>(emptyList())
+    val attachedWorkspaceIds = _attachedWorkspaceIds.asStateFlow()
+    private val _workspaceWarning = MutableStateFlow<String?>(null)
+    val workspaceWarning = _workspaceWarning.asStateFlow()
+
+    fun dismissWorkspaceWarning() { _workspaceWarning.value = null }
+
+    fun toggleWorkspaceAttachment(workspaceId: String) {
+        val cleanId = workspaceId.trim()
+        if (cleanId.isEmpty()) return
+        val current = _attachedWorkspaceIds.value
+        val next = if (cleanId in current) current - cleanId else (current + cleanId).distinct()
+        _attachedWorkspaceIds.value = next
+        syncAttachedWorkspacesIntoActiveSession(next)
+    }
+
+    fun detachWorkspace(workspaceId: String) {
+        val next = _attachedWorkspaceIds.value - workspaceId
+        _attachedWorkspaceIds.value = next
+        syncAttachedWorkspacesIntoActiveSession(next)
+    }
+
+    private fun syncAttachedWorkspacesIntoActiveSession(ids: List<String>) {
+        if (_temporaryChat.value) return
+        val sessionId = _currentSessionId.value ?: return
+        val idx = imageChatSessions.indexOfFirst { it.id == sessionId }
+        if (idx >= 0) {
+            val prev = imageChatSessions[idx]
+            if (prev.attachedWorkspaceIds != ids) {
+                imageChatSessions[idx] = prev.copy(attachedWorkspaceIds = ids)
+                persistSessions()
+            }
+        }
+    }
     var currentSessionDocumentId: String? = null
         private set
 
@@ -559,10 +598,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             }
         ) {
             withContext(Dispatchers.Main.immediate) { releaseModel(clearCoordinator = false) }
-            val joinOk = withTimeoutOrNull(10_000L) {
-                releaseJob?.join()
-                true
-            } ?: false
+            val joinOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob, timeoutMs = 20_000L)
             if (!joinOk) {
                 com.shounak.localmeshai.ai.ShutdownResult.TimedOut
             } else {
@@ -617,6 +653,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { newPref ->
+                    val sid = _currentSessionId.value
+                    if (sid != null && !_temporaryChat.value) {
+                        val sIdx = imageChatSessions.indexOfFirst { it.id == sid }
+                        if (sIdx >= 0 && imageChatSessions[sIdx].backendPreference != newPref) {
+                            imageChatSessions[sIdx] = imageChatSessions[sIdx].copy(backendPreference = newPref)
+                            persistSessions()
+                        }
+                    }
                     val path = currentModelPath
                     if (path != null && _isModelReady.value) {
                         Log.i("VisionViewModel", "Backend preference changed to $newPref, reloading vision model: $path")
@@ -824,14 +868,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _answer.value = ""
 
         initJob = viewModelScope.launch(Dispatchers.IO) {
-            val shutdownOk = runCatching {
-                kotlinx.coroutines.withTimeout(10_000L) {
-                    releaseJob?.join()
-                }
-            }.isSuccess
+            val shutdownOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob)
             if (!shutdownOk) {
-                _error.value = "Previous model runtime shutdown timed out or failed"
+                val timeoutMsg = "Previous model runtime shutdown timed out"
+                _error.value = timeoutMsg
                 _isInitializing.value = false
+                _sessionState.value = InferenceSessionState.Failed(
+                    modelId = modelId,
+                    reason = com.shounak.localmeshai.ai.ModelLoadFailureReason.InitializationFailure(timeoutMsg)
+                )
                 return@launch
             }
             try {
@@ -1509,6 +1554,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     else com.shounak.localmeshai.rag.ChatDocumentScope.ids(historySnapshot.map { it.isUser to it.ragDocumentId })
                 val effectiveDocId = (targetDocId ?: currentSessionDocumentId)?.takeIf { it in chatDocumentIds }
                 val shouldQueryRag = appSettings.settings.value.enableRag && promptFileText.isBlank() && basePrompt.isNotBlank() && chatDocumentIds.isNotEmpty()
+                var retrievedRagMatches: List<com.shounak.localmeshai.rag.store.RagSearchResult> = emptyList()
+                var retrievedWsCitations: List<com.shounak.localmeshai.models.state.WorkspaceCitation> = emptyList()
                 if (shouldQueryRag) {
                     val ragStart = com.shounak.localmeshai.ai.TtftLog.now()
                     val ragSettings = appSettings.settings.value
@@ -1524,7 +1571,19 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         "docs=${chatDocumentIds.size} matches=${retrieval.matches.size}")
                     if (retrieval.unavailableReason != null) ragAugmentedContext = ragManager.buildAugmentedPrompt(basePrompt, retrieval)
                     if (retrieval.hasContext) {
-                        currentRagPassages = retrieval.matches.map { com.shounak.localmeshai.features.RagPassage(it.chunk.documentId, it.chunk.documentName, it.chunk.chunkIndex, it.chunk.text) }
+                        retrievedRagMatches = retrieval.matches
+                        currentRagPassages = retrieval.matches.map {
+                            com.shounak.localmeshai.features.RagPassage(
+                                documentId = it.chunk.documentId,
+                                documentName = it.chunk.documentName,
+                                chunkIndex = it.chunk.chunkIndex,
+                                text = it.chunk.text,
+                                sectionHeading = it.chunk.sectionHeading,
+                                blockType = it.chunk.blockType,
+                                pageIdx = it.chunk.pageIdx,
+                                mediaPath = it.chunk.mediaPath
+                            )
+                        }
                         currentRagSources = retrieval.sourceNames
                         currentRagChunkCount = retrieval.matches.size
                         currentRagTopMatchPct = (retrieval.topMatchScore * 100f).toInt()
@@ -1536,6 +1595,43 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
+                val attachedWsIds = _attachedWorkspaceIds.value
+                if (promptFileText.isBlank() && basePrompt.isNotBlank() && attachedWsIds.isNotEmpty()) {
+                    val ragSettings = appSettings.settings.value
+                    val wsResult = workspaceManager.queryWorkspaces(
+                        workspaceIds = attachedWsIds,
+                        query = basePrompt,
+                        topK = ragSettings.ragTopK.coerceAtLeast(3),
+                        minScore = ragSettings.ragMinSimilarity
+                    )
+                    if (wsResult.warnings.isNotEmpty()) {
+                        _workspaceWarning.value = wsResult.warnings.joinToString("\n")
+                    }
+                    if (wsResult.citations.isNotEmpty()) {
+                        retrievedWsCitations = wsResult.citations
+                        ragAugmentedContext = if (wsResult.contextBlock.isNotBlank()) {
+                            "${wsResult.contextBlock}\n\nUser Question: ${ragAugmentedContext ?: basePrompt}"
+                        } else ragAugmentedContext
+                        currentRagPassages = (currentRagPassages + wsResult.passages).distinctBy { "${it.documentId}:${it.chunkIndex}" }
+                        currentRagSources = (currentRagSources + wsResult.citations.map { "${it.workspaceName}: ${it.documentName}" }).distinct()
+                        currentRagChunkCount += wsResult.citations.size
+                        currentRagTopMatchPct = maxOf(currentRagTopMatchPct, wsResult.citations.maxOf { it.scorePercent })
+                    }
+                }
+                val vlmSettings = appSettings.settings.value
+                val visionCapable = (inferenceManager.runtimeCapabilities?.capabilities?.supportsVision == true) ||
+                    (currentBundle?.capabilities?.supportsVision == true)
+                val routedRag = com.shounak.localmeshai.rag.VlmRagQueryRouter.route(
+                    prompt = ragAugmentedContext ?: basePrompt,
+                    ragMatches = retrievedRagMatches,
+                    workspaceCitations = retrievedWsCitations,
+                    modelSupportsVision = visionCapable,
+                    enableVlmEnhancedRag = vlmSettings.enableVlmEnhancedRag
+                )
+                if (ragAugmentedContext != null || routedRag.usedVisualAttachments) {
+                    ragAugmentedContext = routedRag.effectivePrompt
+                }
+                val extraRagFigureFiles = routedRag.attachedFigureFiles
 
                 val memoryContext = (if (!_temporaryChat.value && _isPersistentMemoryActive.value) {
                     memoryManager.formatMemoryContext(query = basePrompt)
@@ -1626,6 +1722,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         timing.endQueue()
                         if (myGen != analysisGeneration || reqModelEpoch != currentModelEpoch) return@withLock null
                         val needsVision = effectiveBitmap != null || persistentImageFile != null || resolved.imageFileToUse != null || resolved.bitmapToUse != null ||
+                            extraRagFigureFiles.isNotEmpty() ||
                             historySnapshot.any { it.imagePath != null || it.bitmap != null }
                         val needsAudio = persistentAudioFile != null || audioUri != null ||
                             historySnapshot.any { it.audioPath != null }
@@ -1716,7 +1813,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                             },
                             messages = fullLlamaMessages,
                             multiTurnImageFiles = llamaMultimodalHistory.imageFiles,
-                            multiTurnAudioFiles = llamaMultimodalHistory.audioFiles
+                            multiTurnAudioFiles = llamaMultimodalHistory.audioFiles,
+                            extraImageFiles = extraRagFigureFiles
                         ) { partial ->
                             timing.recordChunk(partial)
                             latestResponse.set(partial)
@@ -1903,15 +2001,17 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } catch (exception: Exception) {
                     _error.value = exception.message ?: "Image question failed."
-                    runCatching {
-                        CrashReportManager.recordModelCrash(
-                            context = getApplication(),
-                            modelId = currentModelPath?.substringAfterLast('/') ?: "vision_model",
-                            modelName = currentModelPath?.substringAfterLast('/') ?: "Vision Model",
-                            errorMessage = exception.message ?: "Vision analysis failed",
-                            throwable = exception,
-                            runtimeInfo = "Vision Session: $activeSessionId"
-                        )
+                    if (!com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(exception, exception.message)) {
+                        runCatching {
+                            CrashReportManager.recordModelCrash(
+                                context = getApplication(),
+                                modelId = currentModelPath?.substringAfterLast('/') ?: "vision_model",
+                                modelName = currentModelPath?.substringAfterLast('/') ?: "Vision Model",
+                                errorMessage = exception.message ?: "Vision analysis failed",
+                                throwable = exception,
+                                runtimeInfo = "Vision Session: $activeSessionId"
+                            )
+                        }
                     }
                     withContext(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@withContext
@@ -2123,6 +2223,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         messages.clear()
         pendingRagDocumentId = null
         currentSessionDocumentId = null
+        _attachedWorkspaceIds.value = emptyList()
+        _workspaceWarning.value = null
+        if (appSettings.settings.value.llamaBackendPreference != "AUTO") {
+            appSettings.updateSettings { it.copy(llamaBackendPreference = "AUTO") }
+        }
     }
 
     private fun getSessionBitmapFile(sessionId: String): File {
@@ -2158,9 +2263,17 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!conversationPrivacy.openSavedChat(busy = false, discardTemporary = ::startNewChat)) return null
         retryDecodeJob?.cancel()
+        val restoredBackendPref = session.backendPreference
+            ?.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
+            ?: "AUTO"
+        if (appSettings.settings.value.llamaBackendPreference != restoredBackendPref) {
+            appSettings.updateSettings { it.copy(llamaBackendPreference = restoredBackendPref) }
+        }
         // A library pick belongs to the chat it was made in.
         pendingRagDocumentId = null
         _currentSessionId.value = session.id
+        _attachedWorkspaceIds.value = session.attachedWorkspaceIds
+        _workspaceWarning.value = null
         resetRuntimeConversationBeforeNextAsk = true
         lastAttachedFileName = session.documentName
         currentSessionDocumentId = session.documentId
@@ -2374,7 +2487,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = audioDurationMs,
             documentName = documentName,
             documentId = sessionDocId,
-            messages = messages.toList()
+            messages = messages.toList(),
+            backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
+                activeBackendLabel = _activeBackend.value,
+                configuredPreference = appSettings.settings.value.llamaBackendPreference
+            ),
+            attachedWorkspaceIds = _attachedWorkspaceIds.value
         )
         if (currentSessionDocumentId == null && sessionDocId != null) {
             currentSessionDocumentId = sessionDocId
@@ -2454,7 +2572,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = if (audioDurationMs > 0L) audioDurationMs else (anyUserWithAudio?.audioDurationMs ?: previous?.audioDurationMs ?: 0L),
             documentName = documentName ?: anyUserWithDoc?.documentName ?: previous?.documentName,
             documentId = sessionDocId,
-            messages = messages.toList()
+            messages = messages.toList(),
+            backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
+                activeBackendLabel = _activeBackend.value,
+                configuredPreference = appSettings.settings.value.llamaBackendPreference,
+                previousPreference = previous?.backendPreference
+            ),
+            attachedWorkspaceIds = _attachedWorkspaceIds.value,
+            sourceSessionId = previous?.sourceSessionId
         )
         if (currentSessionDocumentId == null && sessionDocId != null) {
             currentSessionDocumentId = sessionDocId
@@ -2937,10 +3062,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         releaseJob = ModelRuntimeCoordinator.shutdownScope.launch {
             priorReleaseJob?.join()
             if (jobToCancel != null && jobToCancel.isActive) {
-                runCatching {
-                    kotlinx.coroutines.withTimeout(5_000L) {
-                        jobToCancel.join()
-                    }
+                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    jobToCancel.join()
                 }
             }
             currentModelEpoch++

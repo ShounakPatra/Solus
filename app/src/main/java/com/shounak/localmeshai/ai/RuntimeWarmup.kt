@@ -29,8 +29,12 @@ internal object RuntimeWarmup {
     fun liteRt(engine: Engine, publish: (Conversation?) -> Unit): Long {
         val start = SystemClock.elapsedRealtime()
         // Two generated tokens force a decode step after the token produced from prefill logits.
-        engine.createConversation(ConversationConfig(maxOutputToken = 2, thinkingConfig = ThinkingConfig(enableThinking = false),
-            extraContext = mapOf("enable_thinking" to false))).use { conversation ->
+        val warmupConfig = ConversationConfig(
+            maxOutputToken = 2,
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+            extraContext = mapOf("enable_thinking" to false)
+        )
+        createLiteRtConversationSafely(engine, warmupConfig, tag = "RuntimeWarmup").use { conversation ->
             publish(conversation)
             val expired = AtomicBoolean(false)
             val deadline = cancellationDeadline { expired.set(true); runCatching { conversation.cancelProcess() } }

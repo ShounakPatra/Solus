@@ -11,9 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -121,7 +118,7 @@ fun SpecializedModelsMenuCard(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = AppIcons.AutoAwesome,
                                 contentDescription = null,
                                 tint = colors.primary,
                                 modifier = Modifier.size(20.dp)
@@ -150,7 +147,7 @@ fun SpecializedModelsMenuCard(
                     Spacer(modifier = Modifier.width(8.dp))
 
                     Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
+                        imageVector = AppIcons.ExpandMore,
                         contentDescription = if (isExpanded) "Collapse" else "Expand",
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier

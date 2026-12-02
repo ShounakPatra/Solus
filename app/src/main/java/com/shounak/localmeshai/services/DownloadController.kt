@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -458,13 +459,11 @@ class DownloadController(
                 }
 
                 // Await inference shutdown before deleting published files
-                val shutdownOk = runCatching {
-                    inferenceShutdownAwaiter?.let { awaiter ->
-                        withTimeout(10_000L) {
-                            awaiter.invoke(modelId)
-                        }
-                    } ?: true
-                }.getOrDefault(false)
+                val shutdownOk = inferenceShutdownAwaiter?.let { awaiter ->
+                    withTimeoutOrNull(20_000L) {
+                        awaiter.invoke(modelId)
+                    } ?: false
+                } ?: true
 
                 if (!shutdownOk) {
                     throw IllegalStateException("Cannot remove model $modelId: inference shutdown stalled or failed")

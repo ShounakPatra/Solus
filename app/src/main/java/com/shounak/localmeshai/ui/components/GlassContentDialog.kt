@@ -45,7 +45,7 @@ internal fun GlassContentDialog(
     confirmButton: @Composable () -> Unit,
     dismissButton: @Composable () -> Unit = {}
 ) {
-    Dialog(onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    SolusDialog(onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxWidth().imePadding().padding(16.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
             Column(
                 Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = maxHeight * 0.92f)
