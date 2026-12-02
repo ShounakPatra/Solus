@@ -463,7 +463,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation("com.google.zxing:core:3.5.4")
 
-    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.31.1")
+    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
     testImplementation(libs.junit)
     testImplementation(libs.json)
     testImplementation(libs.mockwebserver)
