@@ -53,22 +53,24 @@ set(GGML_NATIVE OFF CACHE BOOL "Disable host-probed flags during cross-compilati
 
 # Accelerator & CPU optimization options
 option(SOLUS_ENABLE_QNN_NPU "Enable Qualcomm Hexagon/QNN NPU backend in llama.cpp when Hexagon SDK is configured" OFF)
-option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build all ARMv8 CPU backend variants with runtime hardware feature dispatch" ON)
+option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build ARMv8 CPU backend variants with runtime hardware feature dispatch" ON)
+set(SOLUS_ARM_MINIMAL_CPU_VARIANTS ON CACHE BOOL "Build only baseline armv8.0_1 and armv8.2_2 dotprod+fp16 variants on Android" FORCE)
 set(SOLUS_KLEIDIAI_SOURCE_DIR "" CACHE PATH "Optional offline KleidiAI source path to avoid network fetches")
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     if (SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS)
-        # Dynamic backend loading allows shipping baseline ARMv8-A alongside ARMv8.2+ variants
-        # selected at runtime via getauxval(AT_HWCAP) instead of crashing ARMv8.0/8.1 devices with SIGILL.
+        # Dynamic backend loading ships baseline armv8.0_1 + dotprod/fp16 armv8.2_2 variants
+        # selected at runtime via getauxval(AT_HWCAP) so ARMv8.0/8.1 devices never hit SIGILL
+        # while modern SoCs keep full dotprod + fp16 throughput without 7-variant bloat.
         set(GGML_CPU_ARM_ARCH "" CACHE STRING "Disabled when GGML_CPU_ALL_VARIANTS is ON" FORCE)
         set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared libs for dynamic ggml backends" FORCE)
         set(GGML_BACKEND_DL ON CACHE BOOL "Enable dynamic backend loading for CPU feature dispatch" FORCE)
-        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "Build all ARMv8 CPU feature variants" FORCE)
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "Build ARMv8 CPU feature variants" FORCE)
     else()
         set(GGML_BACKEND_DL OFF CACHE BOOL "Disable dynamic backend loading" FORCE)
         set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "Disable multi-variant CPU backends" FORCE)
         set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static llama libs" FORCE)
-        if (NOT GGML_CPU_ARM_ARCH)
+        if (NOT GGML_CPU_ARM_ARCH OR GGML_CPU_ARM_ARCH MATCHES "armv8\\.2-a")
             set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "Baseline ARMv8-A architecture" FORCE)
         endif()
     endif()
@@ -126,13 +128,15 @@ set(Vulkan_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include" CAC
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include")
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/spirv-headers/include")
 
-# Add optimizations and release mode definitions for Release configurations only so Debug remains debuggable
+# Add optimizations and section dead-stripping for Release / RelWithDebInfo; keep assertions enabled in RelWithDebInfo (Debug)
 add_compile_options(
-    $<$<CONFIG:Release>:-O3>
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
     $<$<CONFIG:Release>:-DNDEBUG>
-    $<$<CONFIG:Release>:-ffunction-sections>
-    $<$<CONFIG:Release>:-fdata-sections>
+    $<$<CONFIG:RelWithDebInfo>:-UNDEBUG>
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-ffunction-sections>
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-fdata-sections>
 )
+add_link_options($<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-Wl,--gc-sections>)
 
 # Interprocedural Optimization (LTO) for Release and RelWithDebInfo configurations
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")

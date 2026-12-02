@@ -2,6 +2,14 @@ package com.shounak.localmeshai.ai.voice
 
 import android.app.Application
 import com.shounak.localmeshai.ai.RequestTerminalStatus
+import com.shounak.localmeshai.ai.tts.PhonemizedUtterance
+import com.shounak.localmeshai.ai.tts.PhonemizedWordRange
+import com.shounak.localmeshai.ai.tts.PlaybackUtteranceSegment
+import com.shounak.localmeshai.ai.tts.PreparedSpeechText
+import com.shounak.localmeshai.ai.tts.SpeechTextMapper
+import com.shounak.localmeshai.ai.tts.SpeechTimelineBuilder
+import com.shounak.localmeshai.ai.tts.TinyVocaManager
+import com.shounak.localmeshai.models.state.VoiceModePhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -138,7 +146,134 @@ class VoiceControllerAndDecoderTest {
             listOf("First sentence arrives.", "Second sentence follows.", "Third tail!"),
             dispatched
         )
-        assertEquals("First sentence arrives. Second sentence follows. Third tail!", controller.uiState.value.streamingAssistantText)
+        // Raw LLM tokens ahead of hardware TinyVoca playback must never leak into the Voice caption box.
+        assertEquals("", controller.uiState.value.spokenDisplayText)
+        assertEquals("", controller.uiState.value.streamingAssistantText)
+        assertEquals(VoiceModePhase.Thinking, controller.uiState.value.phase)
+
+        controller.destroy()
+    }
+
+    @Test
+    fun `audio-paced captions follow WordSampleSpan playbackHeadPosition and freeze cleanly on interrupt`() = runBlocking {
+        val ctx = testContextWithTempFiles()
+        val dispatchedItems = mutableListOf<QueuedVoiceSpeechItem>()
+        var abortedCount = 0
+        lateinit var controller: VoiceConversationController
+        controller = VoiceConversationController(
+            appContext = ctx,
+            hasChatModelReadyOrSelected = { true },
+            sendTranscriptToChat = {
+                controller.onStreamingAnswerSnapshot("req-sync", "First sentence arrives. ")
+                controller.onStreamingAnswerSnapshot(
+                    "req-sync",
+                    "First sentence arrives. Second sentence plays longer now. Third unspoken tail!"
+                )
+                controller.onLlmTurnFinished(
+                    requestId = "req-sync",
+                    status = RequestTerminalStatus.Completed,
+                    finalAnswerText = "First sentence arrives. Second sentence plays longer now. Third unspoken tail!",
+                    errorMessage = null
+                )
+                "req-sync"
+            },
+            abortActiveChatTurn = { abortedCount++ },
+            ttsVoiceProvider = { "F2" },
+            ttsSpeedProvider = { 1.0f },
+            hfTokenProvider = { null },
+            sendDispatcher = Dispatchers.Unconfined
+        )
+        controller.setSessionOpenForTest(true)
+        controller.setSpeechDispatcherForTest { item ->
+            synchronized(dispatchedItems) { dispatchedItems.add(item) }
+        }
+
+        assertTrue(controller.submitCleanTranscriptForTurn("tell me a story"))
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (synchronized(dispatchedItems) { dispatchedItems.size } < 3 && System.currentTimeMillis() < deadline) {
+            delay(10L)
+        }
+
+        val items = synchronized(dispatchedItems) { dispatchedItems.toList() }
+        assertEquals(3, items.size)
+
+        // Before TinyVoca starts speaking, caption stays blank in Thinking phase (unspoken tokens hidden)
+        assertEquals(VoiceModePhase.Thinking, controller.uiState.value.phase)
+        assertEquals("", controller.uiState.value.spokenDisplayText)
+
+        // Build real WordSampleSpans via SpeechTextMapper + SpeechTimelineBuilder for utterance 1 & 2
+        fun buildTestUtterance(prep: PreparedSpeechText): PhonemizedUtterance {
+            val tokenCount = prep.words.size * 4
+            val wordRanges = prep.words.mapIndexed { idx, w ->
+                PhonemizedWordRange(word = w, phonemeStart = idx * 4, phonemeEnd = (idx + 1) * 4)
+            }
+            return PhonemizedUtterance(
+                tokenIds = LongArray(tokenCount) { 1L },
+                stress = LongArray(tokenCount),
+                wordRanges = wordRanges,
+                sentenceDisplayStart = 0,
+                sentenceDisplayEnd = prep.displayText.length
+            )
+        }
+        val u1Utt = buildTestUtterance(SpeechTextMapper.map(items[0].displayText))
+        val u2Utt = buildTestUtterance(SpeechTextMapper.map(items[1].displayText))
+
+        val u1Samples = 12_000L
+        val u2Samples = 24_000L
+        val timeline = SpeechTimelineBuilder.buildUtteranceSpans(
+            utterance = u1Utt,
+            durations = null,
+            audioSampleCount = u1Samples,
+            cumulativeSampleOffset = 0L,
+            utteranceId = items[0].utteranceId
+        ) + SpeechTimelineBuilder.buildUtteranceSpans(
+            utterance = u2Utt,
+            durations = null,
+            audioSampleCount = u2Samples,
+            cumulativeSampleOffset = u1Samples,
+            utteranceId = items[1].utteranceId
+        )
+        val segments = listOf(
+            PlaybackUtteranceSegment(0L, u1Samples, items[0].utteranceId),
+            PlaybackUtteranceSegment(u1Samples, u1Samples + u2Samples, items[1].utteranceId)
+        )
+
+        // Word 0 of utterance 1 reached by playbackHeadPosition
+        val hl1 = TinyVocaManager.resolvePlaybackHighlightState(
+            timeline = timeline,
+            segments = segments,
+            currentSample = 1_000L,
+            fallbackMessageId = items[0].utteranceId
+        ).second!!
+        controller.onTtsWordHighlightForSync(hl1)
+        assertEquals(VoiceModePhase.Speaking, controller.uiState.value.phase)
+        assertEquals("First", controller.uiState.value.spokenDisplayText)
+        assertEquals("First sentence arrives.", controller.uiState.value.activeSentenceText)
+        assertEquals(0 until 5, controller.uiState.value.activeWordRange)
+
+        // Utterance 1 finishes -> full first sentence committed cleanly
+        controller.onTtsUtteranceCompletedForSync(items[0].utteranceId)
+        assertEquals("First sentence arrives.", controller.uiState.value.spokenDisplayText)
+        assertEquals(IntRange.EMPTY, controller.uiState.value.activeWordRange)
+
+        // Utterance 2 advances partway (second word "sentence")
+        val u2Word2Span = timeline.filter { it.utteranceId == items[1].utteranceId }[1]
+        val hl2 = TinyVocaManager.resolvePlaybackHighlightState(
+            timeline = timeline,
+            segments = segments,
+            currentSample = u2Word2Span.startSample + 10L,
+            fallbackMessageId = items[1].utteranceId
+        ).second!!
+        controller.onTtsWordHighlightForSync(hl2)
+        assertEquals("First sentence arrives. Second sentence", controller.uiState.value.spokenDisplayText)
+
+        // Interrupt / Barge-in cuts off mid-sentence 2 -> freezes at last reached word with '…'
+        controller.manualBargeInOrInterrupt()
+        assertEquals(VoiceModePhase.Listening, controller.uiState.value.phase)
+        assertEquals("First sentence arrives. Second sentence…", controller.uiState.value.spokenDisplayText)
+        assertEquals(IntRange.EMPTY, controller.uiState.value.activeWordRange)
+        assertEquals("", controller.uiState.value.activeSentenceText)
+        assertEquals(1, abortedCount)
 
         controller.destroy()
     }

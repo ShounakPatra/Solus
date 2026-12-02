@@ -1,26 +1,46 @@
 package com.shounak.localmeshai.ai.voice
 
 /**
+ * Represents one chunk flushed for sequential TTS synthesis:
+ * - [displayText]: clean text shown in the Voice caption overlay (no added synthetic punctuation).
+ * - [ttsText]: prosody-safe text passed to TinyVoca phonemizer so early clause chunks without
+ *   terminal punctuation do not clip their final word.
+ */
+data class EmittedSpeechChunk(
+    val displayText: String,
+    val ttsText: String
+)
+
+/**
  * Incrementally splits streaming assistant LLM output into clean spoken sentences for
  * low-latency TTS queuing in Hands-Free Voice Mode.
  *
  * Strips `<think>...</think>` blocks, fenced code blocks, Markdown formatting, and URLs,
- * and avoids splitting mid-decimal (`3.14`), ellipsis (`...`), or common abbreviations (`Dr.`).
+ * avoids splitting mid-decimal (`3.14`), ellipsis (`...`), or common abbreviations (`Dr.`),
+ * and optionally flushes the very first chunk of each assistant turn on an early clause or
+ * word boundary (~5+ words with clause punctuation or ~9 words without punctuation) for fast TTS start.
  */
-class SentenceSpeechChunker {
+class SentenceSpeechChunker(
+    private val earlyFirstChunkFlush: Boolean = true
+) {
     private val rawAccumulated = StringBuilder()
     private var emittedCursor = 0
+    private var hasEmittedFirstChunk = false
 
     fun reset() {
         rawAccumulated.setLength(0)
         emittedCursor = 0
+        hasEmittedFirstChunk = false
     }
 
     /**
      * Replaces or appends the latest full streaming answer snapshot (matching [ChatViewModel]'s
      * cumulative `answerText` updates) and returns zero or more complete spoken sentences ready to queue.
      */
-    fun updateSnapshot(fullAnswerText: String): List<String> {
+    fun updateSnapshot(fullAnswerText: String): List<String> =
+        updateSnapshotChunks(fullAnswerText).map { it.displayText }
+
+    fun updateSnapshotChunks(fullAnswerText: String): List<EmittedSpeechChunk> {
         if (fullAnswerText.length >= rawAccumulated.length && fullAnswerText.startsWith(rawAccumulated)) {
             rawAccumulated.append(fullAnswerText, rawAccumulated.length, fullAnswerText.length)
         } else {
@@ -28,29 +48,39 @@ class SentenceSpeechChunker {
             rawAccumulated.append(fullAnswerText)
             emittedCursor = emittedCursor.coerceAtMost(rawAccumulated.length)
         }
-        return extractReadySentences()
+        return extractReadyChunks()
     }
 
     /**
      * Appends an incremental delta token and returns any completed spoken sentences.
      */
-    fun appendDelta(delta: String): List<String> {
+    fun appendDelta(delta: String): List<String> =
+        appendDeltaChunks(delta).map { it.displayText }
+
+    fun appendDeltaChunks(delta: String): List<EmittedSpeechChunk> {
         if (delta.isEmpty()) return emptyList()
         rawAccumulated.append(delta)
-        return extractReadySentences()
+        return extractReadyChunks()
     }
 
     /**
      * Flushes any remaining partial tail once the LLM response finishes streaming.
      */
-    fun flushRemainder(): String? {
+    fun flushRemainder(): String? = flushRemainderChunk()?.displayText
+
+    fun flushRemainderChunk(): EmittedSpeechChunk? {
         if (emittedCursor >= rawAccumulated.length) return null
         val tail = rawAccumulated.substring(emittedCursor)
         emittedCursor = rawAccumulated.length
-        return sanitizeForSpeech(tail).takeIf { it.isNotBlank() }
+        val cleaned = sanitizeForSpeech(tail).takeIf { it.isNotBlank() } ?: return null
+        hasEmittedFirstChunk = true
+        return EmittedSpeechChunk(
+            displayText = cleaned,
+            ttsText = formatChunkForTts(cleaned)
+        )
     }
 
-    private fun extractReadySentences(): List<String> {
+    private fun extractReadyChunks(): List<EmittedSpeechChunk> {
         val text = rawAccumulated.toString()
         if (emittedCursor >= text.length) return emptyList()
 
@@ -60,7 +90,7 @@ class SentenceSpeechChunker {
         val effectiveEnd = if (unclosedThinkStart > closedThinkEnd) unclosedThinkStart else text.length
         if (effectiveEnd <= emittedCursor) return emptyList()
 
-        val ready = ArrayList<String>(2)
+        val ready = ArrayList<EmittedSpeechChunk>(2)
         var scan = emittedCursor
         var insideFence = countFencesBefore(text, scan) % 2 == 1
 
@@ -91,7 +121,43 @@ class SentenceSpeechChunker {
                         scan = i + 1
                         emittedCursor = scan
                         if (cleaned.isNotBlank()) {
-                            ready.add(cleaned)
+                            hasEmittedFirstChunk = true
+                            ready.add(
+                                EmittedSpeechChunk(
+                                    displayText = cleaned,
+                                    ttsText = formatChunkForTts(cleaned)
+                                )
+                            )
+                        }
+                    }
+                } else if (earlyFirstChunkFlush && !hasEmittedFirstChunk) {
+                    if (isEarlyClauseBoundary(text, scan, i)) {
+                        val candidateRaw = text.substring(scan, i + 1)
+                        val cleaned = sanitizeForSpeech(candidateRaw)
+                        if (countWords(cleaned) >= MIN_FIRST_CHUNK_CLAUSE_WORDS) {
+                            scan = i + 1
+                            emittedCursor = scan
+                            hasEmittedFirstChunk = true
+                            ready.add(
+                                EmittedSpeechChunk(
+                                    displayText = cleaned,
+                                    ttsText = formatChunkForTts(cleaned)
+                                )
+                            )
+                        }
+                    } else if (ch.isWhitespace() && !hasOpenInlineConstruct(text, scan, i)) {
+                        val candidateRaw = text.substring(scan, i)
+                        val cleaned = sanitizeForSpeech(candidateRaw)
+                        if (countWords(cleaned) >= FIRST_CHUNK_WORD_LIMIT) {
+                            scan = i + 1
+                            emittedCursor = scan
+                            hasEmittedFirstChunk = true
+                            ready.add(
+                                EmittedSpeechChunk(
+                                    displayText = cleaned,
+                                    ttsText = formatChunkForTts(cleaned)
+                                )
+                            )
                         }
                     }
                 }
@@ -99,6 +165,34 @@ class SentenceSpeechChunker {
             i++
         }
         return ready
+    }
+
+    private fun isEarlyClauseBoundary(text: String, scan: Int, idx: Int): Boolean {
+        val ch = text[idx]
+        if (ch != ',' && ch != ';' && ch != ':' && ch != '\u2014') return false
+        if (hasOpenInlineConstruct(text, scan, idx)) return false
+        val prev = text.getOrNull(idx - 1)
+        val next = text.getOrNull(idx + 1) ?: return false
+        // Avoid splitting formatted numbers like "1,000" or times like "12:30" or URLs like "https://..."
+        if ((ch == ',' || ch == ':') && prev?.isDigit() == true && next.isDigit()) return false
+        if (ch == ':' && next == '/') return false
+        return next.isWhitespace() || next == '"' || next == '\'' || next == ')'
+    }
+
+    private fun hasOpenInlineConstruct(text: String, start: Int, endExclusive: Int): Boolean {
+        var openBrackets = 0
+        var openParens = 0
+        var backtickOpen = false
+        for (k in start until endExclusive) {
+            when (text[k]) {
+                '[' -> openBrackets++
+                ']' -> if (openBrackets > 0) openBrackets--
+                '(' -> openParens++
+                ')' -> if (openParens > 0) openParens--
+                '`' -> backtickOpen = !backtickOpen
+            }
+        }
+        return openBrackets > 0 || openParens > 0 || backtickOpen
     }
 
     private fun countFencesBefore(text: String, limit: Int): Int {
@@ -142,7 +236,30 @@ class SentenceSpeechChunker {
     }
 
     companion object {
+        const val MIN_FIRST_CHUNK_CLAUSE_WORDS = 5
+        const val FIRST_CHUNK_WORD_LIMIT = 9
         private val ABBREVIATIONS = setOf("dr", "mr", "mrs", "ms", "prof", "sr", "jr", "vs", "etc", "eg", "ie", "e.g", "i.e")
+        private val WORD_REGEX = Regex("""[\p{L}\p{N}'-]+""")
+
+        fun countWords(text: String): Int {
+            if (text.isBlank()) return 0
+            return WORD_REGEX.findAll(text).count()
+        }
+
+        /**
+         * Ensures early-flushed chunks sent to TinyVoca end with clean terminal/prosodic punctuation
+         * so the phonemizer does not clip the final word, without altering displayed caption text.
+         */
+        fun formatChunkForTts(displayText: String): String {
+            val trimmed = displayText.trim()
+            if (trimmed.isEmpty()) return ""
+            val last = trimmed.last()
+            return if (last == '.' || last == '!' || last == '?' || last == ',' || last == ';' || last == ':' || last == '\u2026') {
+                trimmed
+            } else {
+                "$trimmed,"
+            }
+        }
 
         fun sanitizeForSpeech(raw: String): String {
             var t = raw

@@ -29,13 +29,16 @@ class LocalMeshAIApplication : Application() {
         // Attach process-level lifecycle observer for background/reopen cleanup without rotation churn
         val coordinator = CacheCleanupCoordinator.getInstance(this)
         coordinator.attachProcessLifecycle()
+
+        // Prewarm TinyVoca ONNX TTS a few seconds after startup on a background IO coroutine
+        // so cold-start latency is unaffected and failures never crash startup.
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.getInstance(applicationContext).scheduleWarmupAfterAppStart()
     }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            com.shounak.localmeshai.ai.tts.TinyVocaManager.releaseIfInitialized("onTrimMemory($level)")
             CacheCleanupCoordinator.getInstance(this).requestCleanup(CleanupReason.BackgroundClose)
         }
         // Keep the active T2I ONNX session loaded across app switches/UI_HIDDEN so it only auto-unloads

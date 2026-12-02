@@ -141,6 +141,11 @@ android {
             if (debugKeystoreFile.isFile) {
                 signingConfig = signingConfigs.findByName("debugConfig")
             }
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+                }
+            }
         }
         release {
             if (isReleaseSmoke && debugKeystoreFile.isFile) {
@@ -456,14 +461,14 @@ dependencies {
     implementation(libs.litert.lm)
     implementation(libs.litert)
     implementation(libs.tensorflow.lite)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation(libs.pdfbox.android)
     implementation(libs.haze)
     implementation(libs.haze.materials)
     implementation(libs.okhttp)
     implementation("com.google.zxing:core:3.5.4")
 
-    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.31.1")
+    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
     testImplementation(libs.junit)
     testImplementation(libs.json)
     testImplementation(libs.mockwebserver)

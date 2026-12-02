@@ -1,16 +1,22 @@
 package com.shounak.localmeshai.ai.tts
 
+import android.app.Application
 import androidx.compose.ui.graphics.Color
 import com.shounak.localmeshai.ui.components.applyAuroraSpeechHighlight
 import com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText
 import com.shounak.localmeshai.ui.components.formatMarkdownSegmentWithOffsetMap
 import com.shounak.localmeshai.utils.ModelAnswerFormatter
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class TinyVocaManagerTest {
 
@@ -403,5 +409,66 @@ class TinyVocaManagerTest {
         val firstSlice = raw.substring(firstRange.first, firstRange.last + 1)
         assertTrue("Expected end of first segment to include 'here.' but got '$firstSlice'", firstSlice.endsWith("here."))
         assertEquals("After code works.", raw.substring(lastRange.first, lastRange.last + 1))
+    }
+
+    private fun testContextAndFakeModel(): Pair<Application, File> {
+        val tempDir = Files.createTempDirectory("solus_tinyvoca_test").toFile().apply { deleteOnExit() }
+        val modelFile = File(tempDir, "tiny_voca.onnx").apply {
+            outputStream().use { out ->
+                val chunk = ByteArray(64 * 1024)
+                repeat(17) { out.write(chunk) } // > 1 MB threshold for checkModelStatus()
+            }
+            deleteOnExit()
+        }
+        val app = object : Application() {
+            override fun getApplicationContext() = this
+            override fun getFilesDir(): File = tempDir
+        }
+        return app to modelFile
+    }
+
+    @Test
+    fun testTinyVocaStaysInitialized_afterSpeechAndStop() = runBlocking {
+        val (app, modelFile) = testContextAndFakeModel()
+        val unloaded = AtomicBoolean(false)
+        val initCalls = AtomicInteger(0)
+
+        assertEquals(0L, TinyVocaManager.IDLE_UNLOAD_DELAY_MS)
+        val manager = TinyVocaManager(
+            appContext = app,
+            modelFileOverride = modelFile,
+            customInitializer = {
+                initCalls.incrementAndGet()
+                true
+            },
+            customUnloader = { unloaded.set(true) },
+            customSpeaker = { _, _, _, _ -> true }
+        )
+
+        val job = manager.scheduleWarmupAfterAppStart(delayMs = 50L)
+        job?.join()
+
+        assertTrue("TinyVoca must be resident in RAM after startup warmup", manager.isModelResidentInRam.value)
+        assertEquals(1, initCalls.get())
+
+        manager.stop()
+        assertFalse("Stopping speech must not unload TinyVoca from RAM", unloaded.get())
+        assertTrue("TinyVoca must remain initialized after stop()", manager.isModelResidentInRam.value)
+    }
+
+    @Test
+    fun testTinyVocaWarmup_neverCrashesWhenInitializerThrowsError() = runBlocking {
+        val (app, modelFile) = testContextAndFakeModel()
+        val manager = TinyVocaManager(
+            appContext = app,
+            modelFileOverride = modelFile,
+            customInitializer = { throw UnsatisfiedLinkError("simulated native link error") }
+        )
+
+        val job = manager.scheduleWarmupAfterAppStart(delayMs = 20L)
+        job?.join()
+
+        assertFalse(manager.isModelResidentInRam.value)
+        assertFalse(manager.isInitializing.value)
     }
 }

@@ -20,8 +20,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -35,6 +38,7 @@ import java.io.FileOutputStream
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -97,6 +101,9 @@ class TinyVocaManager internal constructor(
     private val _speechHighlightState = MutableStateFlow<SpeechHighlightState?>(null)
     val speechHighlightState: StateFlow<SpeechHighlightState?> = _speechHighlightState.asStateFlow()
 
+    private val _completedUtteranceIds = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val completedUtteranceIds: SharedFlow<String> = _completedUtteranceIds.asSharedFlow()
+
     private val _isInitializing = MutableStateFlow(false)
     val isInitializing: StateFlow<Boolean> = _isInitializing.asStateFlow()
 
@@ -119,6 +126,8 @@ class TinyVocaManager internal constructor(
     private var speakRequestJob: Job? = null
     private var playbackJob: Job? = null
     private var idleUnloadJob: Job? = null
+    private var startupWarmupJob: Job? = null
+    private val startupWarmupScheduled = AtomicBoolean(false)
     @Volatile private var activeAudioTrack: AudioTrack? = null
 
     val modelFile: File
@@ -196,12 +205,37 @@ class TinyVocaManager internal constructor(
                 _isModelResidentInRam.value = ready
                 ready
             }
-        } catch (e: Exception) {
-            runCatching { Log.w(TAG, "Could not load TinyVoca ONNX model on demand: ${e.message}") }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { Log.w(TAG, "Could not load TinyVoca ONNX model: ${t.message}") }
             false
         } finally {
             _isInitializing.value = false
         }
+    }
+
+    /**
+     * Schedules a single non-blocking background initialization [delayMs] after app startup
+     * so cold-start latency is unaffected and any native/OOM failure never crashes the app.
+     */
+    fun scheduleWarmupAfterAppStart(delayMs: Long = STARTUP_PREWARM_DELAY_MS): Job? {
+        if (!startupWarmupScheduled.compareAndSet(false, true)) return startupWarmupJob
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                checkModelStatus()
+                if (_isModelDownloaded.value) {
+                    ensureInitializedOnDemand()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { Log.w(TAG, "TinyVoca background warmup failed safely: ${t.message}") }
+            }
+        }
+        startupWarmupJob = job
+        return job
     }
 
     private fun cancelIdleUnload() {
@@ -345,8 +379,9 @@ class TinyVocaManager internal constructor(
 
                 checkModelStatus()
                 _downloadProgress.value = null
+                runCatching { ensureInitializedOnDemand() }
                 withContext(Dispatchers.Main) { onComplete?.invoke() }
-                Log.i(TAG, "TinyVoca ONNX model downloaded successfully (lazy load enabled).")
+                Log.i(TAG, "TinyVoca ONNX model downloaded and initialized.")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to download TinyVoca: ${e.message}", e)
                 tempModel.delete()
@@ -405,6 +440,9 @@ class TinyVocaManager internal constructor(
 
     fun deleteTinyVocaModel(): Boolean {
         return try {
+            startupWarmupJob?.cancel()
+            startupWarmupJob = null
+            startupWarmupScheduled.set(false)
             unloadFromMemory("deleted")
             _downloadProgress.value = null
             val dir = modelFile.parentFile ?: File(appContext.filesDir, "models")
@@ -711,6 +749,13 @@ class TinyVocaManager internal constructor(
                         track?.let { activeTrack ->
                             awaitAudioTrackDrain(activeTrack, totalWrittenSamples.get())
                         }
+                        if (currentCoroutineContext().isActive) {
+                            for (seg in segmentsRef.get()) {
+                                if (seg.utteranceId.isNotBlank()) {
+                                    _completedUtteranceIds.tryEmit(seg.utteranceId)
+                                }
+                            }
+                        }
                         syncJob?.cancel()
                         syncJob = null
                         track?.let { t -> releaseAudioTrackSafely(t) }
@@ -917,6 +962,7 @@ class TinyVocaManager internal constructor(
         val timestamp = AudioTimestamp()
         var lastMonotonicSample = 0L
         var lastEmitted: SpeechHighlightState? = null
+        val emittedCompletedIds = HashSet<String>()
 
         while (currentCoroutineContext().isActive) {
             val headFrames = try {
@@ -933,9 +979,19 @@ class TinyVocaManager internal constructor(
             )
             lastMonotonicSample = currentSample
 
+            val currentSegments = segmentsRef.get()
+            for (seg in currentSegments) {
+                if (seg.utteranceId.isNotBlank() &&
+                    currentSample >= seg.endSample &&
+                    emittedCompletedIds.add(seg.utteranceId)
+                ) {
+                    _completedUtteranceIds.tryEmit(seg.utteranceId)
+                }
+            }
+
             val resolved = resolvePlaybackHighlightState(
                 timeline = timelineRef.get(),
-                segments = segmentsRef.get(),
+                segments = currentSegments,
                 currentSample = currentSample,
                 fallbackMessageId = messageIdProvider()
             )
@@ -1015,7 +1071,8 @@ class TinyVocaManager internal constructor(
 
     companion object {
         private const val TAG = "TinyVocaManager"
-        const val IDLE_UNLOAD_DELAY_MS = 60_000L
+        const val IDLE_UNLOAD_DELAY_MS = 0L
+        const val STARTUP_PREWARM_DELAY_MS = 4_000L
         const val SAMPLE_RATE = SpeechTimelineBuilder.SAMPLE_RATE
         const val HOP_SAMPLES = SpeechTimelineBuilder.HOP_SAMPLES
         private const val SYNC_POLL_INTERVAL_MS = 20L // 50 Hz lock

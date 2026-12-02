@@ -213,6 +213,17 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_GITHUB_RELEASES, false)) {
+            intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_GITHUB_RELEASES)
+            runCatching {
+                startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        android.net.Uri.parse(com.shounak.localmeshai.utils.AppUpdateManager.GITHUB_RELEASES_URL)
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+            }
+        }
         if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT, false)) {
             // Do not trust unverified incoming intent extras for download URLs or version data.
             // Trigger independent verification against the official repository release API.

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.media.AudioRecord
 import android.util.Log
 import com.shounak.localmeshai.ai.RequestTerminalStatus
+import com.shounak.localmeshai.ai.tts.SpeechHighlightState
 import com.shounak.localmeshai.ai.tts.TinyVocaManager
 import com.shounak.localmeshai.models.state.VoiceAssetReadiness
 import com.shounak.localmeshai.models.state.VoiceModePhase
@@ -89,7 +90,8 @@ internal suspend fun pumpPcmFrames(
 internal data class QueuedVoiceSpeechItem(
     val sentence: String,
     val utteranceId: String,
-    val requestId: String
+    val requestId: String,
+    val displayText: String = sentence
 )
 
 /**
@@ -161,7 +163,8 @@ class VoiceConversationController(
 
     private val vadTurnState = VadTurnStateMachine()
     private val vadLock = Any()
-    private val sentenceChunker = SentenceSpeechChunker()
+    private val sentenceChunker = SentenceSpeechChunker(earlyFirstChunkFlush = true)
+    private val captionTracker = AudioPacedVoiceCaptionTracker()
     private var speechDispatcherOverride: (suspend (QueuedVoiceSpeechItem) -> Unit)? = null
     private val speechQueue = SerializedVoiceSpeechQueue(controllerScope) { item ->
         dispatchQueuedSpeechItem(item)
@@ -178,6 +181,7 @@ class VoiceConversationController(
     @Volatile private var activeVoiceRequestId: String? = null
     @Volatile private var pendingDispatchProvisionalId: String? = null
     @Volatile private var isLlmStreamingForVoice = false
+    @Volatile private var internalRawAnswerBuffer: String = ""
     private val sessionOpen = AtomicBoolean(false)
 
     init {
@@ -194,6 +198,20 @@ class VoiceConversationController(
                         }
                     }
                 }
+        }
+        controllerScope.launch {
+            TinyVocaManager.getInstance(appContext).speechHighlightState.collect { highlight ->
+                if (highlight != null && sessionOpen.get()) {
+                    onTtsWordHighlightForSync(highlight)
+                }
+            }
+        }
+        controllerScope.launch {
+            TinyVocaManager.getInstance(appContext).completedUtteranceIds.collect { utteranceId ->
+                if (utteranceId.isNotBlank() && sessionOpen.get()) {
+                    onTtsUtteranceCompletedForSync(utteranceId)
+                }
+            }
         }
     }
 
@@ -329,13 +347,13 @@ class VoiceConversationController(
                 runCatching { activeTurn?.join() }
                 runCatching { activeCapture?.join() }
                 releaseCaptureResourcesLocked()
-                runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+                runCatching { TinyVocaManager.getInstance(appContext).stop() }
             }
         } else {
             val prevCleanup = cleanupJob
             cleanupJob = cleanupScope.launch {
                 runCatching { prevCleanup?.join() }
-                runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+                runCatching { TinyVocaManager.getInstance(appContext).stop() }
             }
         }
 
@@ -346,6 +364,10 @@ class VoiceConversationController(
                     isOpen = true,
                     phase = VoiceModePhase.Idle,
                     micLevel = 0f,
+                    spokenDisplayText = "",
+                    activeSentenceText = "",
+                    activeWordRange = IntRange.EMPTY,
+                    streamingAssistantText = "",
                     activeSpeechChunk = "",
                     errorMessage = null
                 )
@@ -479,6 +501,8 @@ class VoiceConversationController(
         val provisionalId = "voice_pending_${UUID.randomUUID()}"
         sentenceChunker.reset()
         speechQueue.reset()
+        captionTracker.reset()
+        internalRawAnswerBuffer = ""
         isLlmStreamingForVoice = true
         pendingDispatchProvisionalId = provisionalId
         activeVoiceRequestId = provisionalId
@@ -486,7 +510,11 @@ class VoiceConversationController(
             it.copy(
                 phase = VoiceModePhase.Thinking,
                 lastUserTranscript = cleanTranscript,
+                spokenDisplayText = "",
+                activeSentenceText = "",
+                activeWordRange = IntRange.EMPTY,
                 streamingAssistantText = "",
+                activeSpeechChunk = "",
                 turnCount = it.turnCount + 1
             )
         }
@@ -567,12 +595,12 @@ class VoiceConversationController(
                     return@launch
                 }
 
-                // Lazily initialize TinyVoca ONLY when Voice Mode actively starts after LLM is ready.
+                // Ensure TinyVoca is initialized when Voice Mode actively starts after LLM is ready.
                 val tts = TinyVocaManager.getInstance(appContext)
                 tts.ensureInitializedOnDemand()
                 if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
                     if (sessionOpen.get() && !isLlmInitialized()) {
-                        TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm")
+                        tts.stop()
                         _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
                     }
                     return@launch
@@ -696,7 +724,7 @@ class VoiceConversationController(
                     }
                 }
                 if (sessionOpen.get() && !isLlmInitialized() && _uiState.value.phase != VoiceModePhase.MissingAssets) {
-                    runCatching { TinyVocaManager.releaseIfInitializedSafely("voice_waiting_for_llm") }
+                    runCatching { TinyVocaManager.getInstance(appContext).stop() }
                     _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
                 }
             } catch (t: Throwable) {
@@ -729,29 +757,36 @@ class VoiceConversationController(
 
     private fun triggerBargeIn() {
         Log.i(TAG, "Voice barge-in triggered by user speech")
+        val hadMorePendingOrStreaming = isLlmStreamingForVoice || captionTracker.hasUncompletedUtterances()
         activeVoiceRequestId = null
         pendingDispatchProvisionalId = null
         isLlmStreamingForVoice = false
+        internalRawAnswerBuffer = ""
         turnJob?.cancel()
         turnJob = null
         whisperRecognizer?.cancelActive()
         speechQueue.reset()
         sentenceChunker.reset()
         TinyVocaManager.getInstance(appContext).flushSpeech()
+        val frozen = captionTracker.interruptAndFreeze(hasMorePendingOrStreaming = hadMorePendingOrStreaming)
         controllerScope.launch(sendDispatcher) {
             runCatching { abortActiveChatTurn() }
         }
         _uiState.update {
             it.copy(
                 phase = VoiceModePhase.Listening,
+                spokenDisplayText = frozen.spokenDisplayText,
+                activeSentenceText = "",
+                activeWordRange = IntRange.EMPTY,
                 activeSpeechChunk = "",
-                streamingAssistantText = ""
+                streamingAssistantText = frozen.spokenDisplayText
             )
         }
     }
 
     internal fun setSessionOpenForTest(open: Boolean) {
         sessionOpen.set(open)
+        _uiState.update { it.copy(isOpen = open) }
     }
 
     private fun handleCommittedSpeech(samples: FloatArray) {
@@ -759,9 +794,14 @@ class VoiceConversationController(
         val recognizer = whisperRecognizer ?: return
         turnJob?.cancel()
         turnJob = controllerScope.launch {
+            captionTracker.reset()
+            internalRawAnswerBuffer = ""
             _uiState.update {
                 it.copy(
                     phase = VoiceModePhase.Transcribing,
+                    spokenDisplayText = "",
+                    activeSentenceText = "",
+                    activeWordRange = IntRange.EMPTY,
                     streamingAssistantText = "",
                     activeSpeechChunk = ""
                 )
@@ -809,12 +849,13 @@ class VoiceConversationController(
 
     override fun onStreamingAnswerSnapshot(requestId: String, fullAnswerText: String) {
         if (!sessionOpen.get() || !isMatchingOrAdoptingRequest(requestId)) return
-        _uiState.update { it.copy(streamingAssistantText = fullAnswerText) }
-        val completedSentences = synchronized(sentenceChunker) {
-            sentenceChunker.updateSnapshot(fullAnswerText)
+        // Keep the full raw LLM stream internal so unspoken future tokens never flash in the Voice overlay.
+        internalRawAnswerBuffer = fullAnswerText
+        val completedChunks = synchronized(sentenceChunker) {
+            sentenceChunker.updateSnapshotChunks(fullAnswerText)
         }
-        if (completedSentences.isNotEmpty()) {
-            queueSentencesForSpeech(completedSentences, requestId)
+        if (completedChunks.isNotEmpty()) {
+            queueChunksForSpeech(completedChunks, requestId)
         }
     }
 
@@ -826,12 +867,17 @@ class VoiceConversationController(
     ) {
         if (!sessionOpen.get() || !isMatchingOrAdoptingRequest(requestId)) return
         isLlmStreamingForVoice = false
+        internalRawAnswerBuffer = finalAnswerText
 
         if (status == RequestTerminalStatus.Failed && finalAnswerText.isBlank()) {
             activeVoiceRequestId = null
+            captionTracker.reset()
             _uiState.update {
                 it.copy(
                     phase = VoiceModePhase.Listening,
+                    activeSentenceText = "",
+                    activeWordRange = IntRange.EMPTY,
+                    activeSpeechChunk = "",
                     errorMessage = errorMessage ?: "Assistant reply failed."
                 )
             }
@@ -843,38 +889,81 @@ class VoiceConversationController(
             return
         }
 
-        val tailSentences = synchronized(sentenceChunker) {
-            val extra = sentenceChunker.updateSnapshot(finalAnswerText)
-            val tail = sentenceChunker.flushRemainder()
+        val tailChunks = synchronized(sentenceChunker) {
+            val extra = sentenceChunker.updateSnapshotChunks(finalAnswerText)
+            val tail = sentenceChunker.flushRemainderChunk()
             if (tail != null) extra + tail else extra
         }
-        if (finalAnswerText.isNotBlank()) {
-            _uiState.update { it.copy(streamingAssistantText = finalAnswerText) }
-        }
 
-        if (tailSentences.isNotEmpty()) {
-            queueSentencesForSpeech(tailSentences, requestId)
+        if (tailChunks.isNotEmpty()) {
+            queueChunksForSpeech(tailChunks, requestId)
         } else if (speechDispatcherOverride == null) {
             controllerScope.launch {
                 delay(120L)
                 val tts = TinyVocaManager.getInstance(appContext)
                 if (sessionOpen.get() && !isLlmStreamingForVoice && !tts.hasPendingQueuedAudio()) {
                     activeVoiceRequestId = null
-                    _uiState.update { it.copy(phase = VoiceModePhase.Listening, activeSpeechChunk = "") }
+                    _uiState.update {
+                        it.copy(
+                            phase = VoiceModePhase.Listening,
+                            activeSentenceText = "",
+                            activeWordRange = IntRange.EMPTY,
+                            activeSpeechChunk = ""
+                        )
+                    }
                 }
             }
         }
     }
 
-    private fun queueSentencesForSpeech(sentences: List<String>, requestId: String) {
-        if (!sessionOpen.get() || sentences.isEmpty()) return
-        for (sentence in sentences) {
+    internal fun onTtsWordHighlightForSync(highlight: SpeechHighlightState) {
+        if (!sessionOpen.get()) return
+        val snapshot = captionTracker.onWordHighlight(highlight) ?: return
+        _uiState.update {
+            if (!sessionOpen.get()) return@update it
+            val nextPhase = if (it.phase == VoiceModePhase.Thinking || it.phase == VoiceModePhase.Listening) {
+                VoiceModePhase.Speaking
+            } else {
+                it.phase
+            }
+            it.copy(
+                phase = nextPhase,
+                spokenDisplayText = snapshot.spokenDisplayText,
+                activeSentenceText = snapshot.activeSentenceText,
+                activeWordRange = snapshot.activeWordRange,
+                activeSpeechChunk = snapshot.activeSpeechChunk,
+                streamingAssistantText = snapshot.spokenDisplayText
+            )
+        }
+    }
+
+    internal fun onTtsUtteranceCompletedForSync(utteranceId: String) {
+        if (!sessionOpen.get()) return
+        val snapshot = captionTracker.onUtteranceCompleted(utteranceId) ?: return
+        _uiState.update {
+            if (!sessionOpen.get()) return@update it
+            it.copy(
+                spokenDisplayText = snapshot.spokenDisplayText,
+                activeSentenceText = snapshot.activeSentenceText,
+                activeWordRange = snapshot.activeWordRange,
+                activeSpeechChunk = snapshot.activeSpeechChunk,
+                streamingAssistantText = snapshot.spokenDisplayText
+            )
+        }
+    }
+
+    private fun queueChunksForSpeech(chunks: List<EmittedSpeechChunk>, requestId: String) {
+        if (!sessionOpen.get() || chunks.isEmpty()) return
+        for (chunk in chunks) {
             if (activeVoiceRequestId != requestId) break
+            val utteranceId = "voice_${UUID.randomUUID()}"
+            captionTracker.enqueueUtterance(utteranceId, chunk.displayText)
             speechQueue.enqueue(
                 QueuedVoiceSpeechItem(
-                    sentence = sentence,
-                    utteranceId = "voice_${UUID.randomUUID()}",
-                    requestId = requestId
+                    sentence = chunk.ttsText,
+                    utteranceId = utteranceId,
+                    requestId = requestId,
+                    displayText = chunk.displayText
                 )
             )
         }
@@ -882,35 +971,46 @@ class VoiceConversationController(
 
     private suspend fun dispatchQueuedSpeechItem(item: QueuedVoiceSpeechItem) {
         if (!sessionOpen.get() || activeVoiceRequestId != item.requestId) return
-        _uiState.update {
-            it.copy(
-                phase = VoiceModePhase.Speaking,
-                activeSpeechChunk = item.sentence
-            )
-        }
         val override = speechDispatcherOverride
         if (override != null) {
             override.invoke(item)
             return
         }
         val tts = TinyVocaManager.getInstance(appContext)
-        tts.enqueueSentence(
+        val accepted = tts.enqueueSentence(
             sentence = item.sentence,
             utteranceId = item.utteranceId,
             voice = ttsVoiceProvider(),
             speed = ttsSpeedProvider(),
             onQueueEmpty = {
+                onTtsUtteranceCompletedForSync(item.utteranceId)
                 if (sessionOpen.get() && !isLlmStreamingForVoice) {
                     activeVoiceRequestId = null
                     _uiState.update {
                         it.copy(
                             phase = VoiceModePhase.Listening,
+                            activeSentenceText = "",
+                            activeWordRange = IntRange.EMPTY,
                             activeSpeechChunk = ""
                         )
                     }
                 }
             }
         )
+        if (!accepted) {
+            onTtsUtteranceCompletedForSync(item.utteranceId)
+            if (sessionOpen.get() && !isLlmStreamingForVoice && !tts.hasPendingQueuedAudio()) {
+                activeVoiceRequestId = null
+                _uiState.update {
+                    it.copy(
+                        phase = VoiceModePhase.Listening,
+                        activeSentenceText = "",
+                        activeWordRange = IntRange.EMPTY,
+                        activeSpeechChunk = ""
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun releaseCaptureResourcesLocked() {
@@ -935,6 +1035,8 @@ class VoiceConversationController(
         activeVoiceRequestId = null
         pendingDispatchProvisionalId = null
         isLlmStreamingForVoice = false
+        internalRawAnswerBuffer = ""
+        captionTracker.reset()
 
         val dlJob = downloadJob
         downloadJob = null

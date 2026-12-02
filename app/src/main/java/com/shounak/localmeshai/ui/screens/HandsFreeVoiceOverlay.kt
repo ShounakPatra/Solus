@@ -425,7 +425,7 @@ fun HandsFreeVoiceOverlay(
                                 subtitleScrollState.animateScrollTo(subtitleScrollState.maxValue)
                             }
                         }
-                        LaunchedEffect(state.streamingAssistantText, state.errorMessage) {
+                        LaunchedEffect(state.spokenDisplayText, state.activeWordRange, state.errorMessage) {
                             if (autoFollowSubtitleBottom && !subtitleScrollState.isScrollInProgress) {
                                 subtitleScrollState.animateScrollTo(subtitleScrollState.maxValue)
                             }
@@ -492,9 +492,41 @@ fun HandsFreeVoiceOverlay(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (state.streamingAssistantText.isNotBlank()) {
+                                val displayCaption = state.spokenDisplayText.ifBlank { state.streamingAssistantText }
+                                if (displayCaption.isNotBlank()) {
+                                    val annotatedCaption = remember(
+                                        displayCaption,
+                                        state.activeWordRange,
+                                        colors.onSurface,
+                                        colors.onSurfaceVariant
+                                    ) {
+                                        androidx.compose.ui.text.buildAnnotatedString {
+                                            append(displayCaption)
+                                            val wr = state.activeWordRange
+                                            if (!wr.isEmpty() && wr.first in 0 until displayCaption.length) {
+                                                val safeEnd = (wr.last + 1).coerceAtMost(displayCaption.length)
+                                                if (safeEnd > wr.first) {
+                                                    addStyle(
+                                                        style = androidx.compose.ui.text.SpanStyle(
+                                                            color = Color.White,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            background = Color(0xFF38BDF8).copy(alpha = 0.28f)
+                                                        ),
+                                                        start = wr.first,
+                                                        end = safeEnd
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = state.streamingAssistantText,
+                                        text = annotatedCaption,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface.copy(alpha = 0.90f)
+                                    )
+                                } else if (state.phase == VoiceModePhase.Thinking) {
+                                    Text(
+                                        text = "Preparing spoken reply…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant
                                     )

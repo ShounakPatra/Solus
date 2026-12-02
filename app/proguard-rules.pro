@@ -64,3 +64,13 @@
 # ORT's native library resolves Java classes and members by their original names.
 # https://onnxruntime.ai/docs/build/android.html
 -keep class ai.onnxruntime.** { *; }
+
+# Room generated Database_Impl subclasses (e.g. androidx.work.impl.WorkDatabase_Impl)
+# are instantiated via Class.forName(...).getDeclaredConstructor().newInstance().
+# R8 full mode strips zero-arg constructors without an explicit member keep rule.
+-keep class * extends androidx.room.RoomDatabase {
+    void <init>();
+}
+
+# Keep Rust RAG JNI wrapper and reflection-resolved wire/error types
+-keep class rustanything.** { *; }

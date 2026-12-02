@@ -65,9 +65,11 @@ class AppUpdateManagerTest {
     @Test
     fun repositoryConstantsPointToSolus() {
         assertEquals("https://github.com/ShounakPatra/Solus", AppUpdateManager.GITHUB_REPO_URL)
+        assertEquals("https://github.com/ShounakPatra/Solus/releases", AppUpdateManager.GITHUB_RELEASES_URL)
         assertEquals("app_updates_high", AppUpdateManager.UPDATE_CHANNEL_ID)
         assertEquals(9001, AppUpdateManager.UPDATE_NOTIFICATION_ID)
         assertEquals("extra_open_settings_about", AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT)
+        assertEquals("extra_open_github_releases", AppUpdateManager.EXTRA_OPEN_GITHUB_RELEASES)
         assertEquals("extra_update_version", AppUpdateManager.EXTRA_UPDATE_VERSION)
         assertEquals("extra_update_notes", AppUpdateManager.EXTRA_UPDATE_NOTES)
         assertEquals("extra_update_html_url", AppUpdateManager.EXTRA_UPDATE_HTML_URL)

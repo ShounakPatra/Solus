@@ -1060,7 +1060,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         inferenceManager.cancelGeneration()
                     },
                     onBeforeRecoveryRetry = { _, _, _ ->
-                        com.shounak.localmeshai.ai.tts.TinyVocaManager.releaseIfInitialized("model_load_oom_recovery")
                         AppCacheCleaner.clearAppCache(getApplication())
                     }
                 ) { effectiveIdentity, operationId, operationControlId, updateProgress ->
@@ -1190,7 +1189,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 scope = viewModelScope,
                 cancellationAction = { inferenceManager.cancelGeneration() },
                 onBeforeRecoveryRetry = { _, _, _ ->
-                    com.shounak.localmeshai.ai.tts.TinyVocaManager.releaseIfInitialized("model_load_oom_recovery")
                     AppCacheCleaner.clearAppCache(getApplication())
                 }
             ) { effectiveIdentity, operationId, operationControlId, updateProgress ->

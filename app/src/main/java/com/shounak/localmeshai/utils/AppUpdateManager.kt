@@ -8,7 +8,6 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -32,6 +31,7 @@ object AppUpdateManager {
     private const val RELEASES_API_URL =
         "https://api.github.com/repos/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/latest"
     const val GITHUB_REPO_URL = "https://github.com/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME"
+    const val GITHUB_RELEASES_URL = "$GITHUB_REPO_URL/releases"
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -381,6 +381,7 @@ object AppUpdateManager {
     const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 hours
     const val UPDATE_CHECK_FLEX_MS = 30 * 60 * 1000L // 30 minutes flex
     const val EXTRA_OPEN_SETTINGS_ABOUT = "extra_open_settings_about"
+    const val EXTRA_OPEN_GITHUB_RELEASES = "extra_open_github_releases"
     const val EXTRA_UPDATE_VERSION = "extra_update_version"
     const val EXTRA_UPDATE_NOTES = "extra_update_notes"
     const val EXTRA_UPDATE_HTML_URL = "extra_update_html_url"
@@ -489,9 +490,10 @@ object AppUpdateManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val targetUrl = updateInfo.htmlUrl.ifBlank { GITHUB_REPO_URL }
-        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val viewIntent = Intent(context, com.shounak.localmeshai.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SETTINGS_ABOUT, true)
+            putExtra(EXTRA_OPEN_GITHUB_RELEASES, true)
         }
         val viewPendingIntent = PendingIntent.getActivity(
             context,
