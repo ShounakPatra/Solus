@@ -161,6 +161,11 @@ On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](tools/prep
 
 **If Solus is useful to you, consider giving the repo a ⭐ — it helps more people discover private, 100% free offline AI on Android.**
 
-Licensed under [Apache 2.0](LICENSE) · Built by [Shounak Patra](https://github.com/ShounakPatra)
+### Contact & Maintainer
+
+Built & maintained by **[Shounak Patra](https://github.com/ShounakPatra)**  
+📧 Contact / Collaborations: [shounakpatra68@gmail.com](mailto:shounakpatra68@gmail.com) · 🐛 Bugs & Feature Requests: [GitHub Issues](https://github.com/ShounakPatra/Solus/issues)
+
+Licensed under [Apache 2.0](LICENSE)
 
 </div>
