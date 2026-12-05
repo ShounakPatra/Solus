@@ -8,7 +8,7 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.0.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.0.7 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/releases/latest" title="Download Solus from GitHub">
@@ -67,7 +67,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## How Solus compares
 
-| Feature | **Solus v7.0.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
+| Feature | **Solus v7.0.7** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |
