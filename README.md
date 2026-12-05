@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/releases/latest" title="Download Solus from GitHub">
-    <img src="https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.0" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+    <img src="https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.7" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
@@ -21,7 +21,7 @@
 <sub>Get Solus from <a href="https://github.com/ShounakPatra/Solus/releases/latest">GitHub Releases</a>.</sub>
 
 [![Android CI](https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg)](https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml)
-![Version 7.0.0](https://img.shields.io/badge/version-7.0.0-0EA5E9)
+![Version 7.0.7](https://img.shields.io/badge/version-7.0.7-0EA5E9)
 ![Android 11 or newer](https://img.shields.io/badge/Android-11%2B-3DDC84)
 ![Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-A970FF)
 [![Total downloads](https://img.shields.io/github/downloads/ShounakPatra/Solus/total?label=Total%20downloads&color=14B8A6)](https://github.com/ShounakPatra/Solus/releases)
@@ -90,7 +90,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).
    - Tap **+ → Files (RAG)** to query PDFs and DOCX files offline.
-   - Enable the **Local API Server** in Settings to connect external tools over `127.0.0.1` or LAN.
+   - Enable the **Local API Server** in Settings to connect external tools over `127.0.7.1` or LAN.
 
 <sub>Existing installs update in place without losing chats (back up important chats first under **Settings → Backup and import**). Model weights are stored separately and excluded from workspace backups.</sub>
 
