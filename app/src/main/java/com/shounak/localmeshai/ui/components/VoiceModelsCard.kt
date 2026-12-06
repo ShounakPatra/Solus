@@ -115,14 +115,14 @@ fun VoiceModelsCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "DictionLabs/silero-vad-onnx + Xenova/whisper-tiny.en • ~45 MB",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

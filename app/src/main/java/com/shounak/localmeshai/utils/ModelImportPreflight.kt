@@ -89,9 +89,14 @@ internal object ModelImportPreflight {
                 } finally { call.cancel() }
             }
         }
+        val isMiniT2iSpec = format == ModelFormat.Onnx && (
+            spec.modelId == com.shounak.localmeshai.ai.image.OnnxT2iCatalog.MINIT2I_MODEL_ID ||
+                primary.fileName.substringAfterLast('/').equals("minit2i.onnx", ignoreCase = true)
+            )
         val config = if (tflite?.config != null && artifacts["config.json"]?.optional != false) tflite.config
+            else if (isMiniT2iSpec) JSONObject()
             else json("config.json") ?: tflite?.config ?: JSONObject()
-        val pipeline = json("model_index.json")
+        val pipeline = if (isMiniT2iSpec) null else json("model_index.json")
         if (format == ModelFormat.Safetensors && pipeline == null &&
             spec.artifacts.count { it.fileName.endsWith(".safetensors") } > 1) {
             val index = artifacts.keys.firstOrNull { it.endsWith(".safetensors.index.json") }
@@ -102,6 +107,35 @@ internal object ModelImportPreflight {
             weights.keys().forEach { key ->
                 val name = PortableBundlePath.normalize(weights.getString(key))
                 require(name in available) { "Missing files: safetensors weight shard $name" }
+            }
+        }
+        var preProbedOnnx: OnnxExportInspector.Export? = null
+        if (format == ModelFormat.Onnx && pipeline == null && (isMiniT2iSpec || config.length() == 0)) {
+            if (isMiniT2iSpec || exists("vocab.json") || exists("tokenizer.json")) {
+                remote.read(0, 8)
+                require(remote.length > 8) { "The source must report an ONNX graph size for metadata inspection" }
+                val inspected = OnnxExportInspector.inspectSignatures(remote.length, remote::read)
+                preProbedOnnx = inspected
+                val singleGraphT2iSpec = OnnxBundleValidation.matchSingleGraphT2i(
+                    inputs = inspected.inputs.map { OnnxTensorInfo(it.name, it.type.toInt(), it.dimensions) },
+                    outputs = inspected.outputs.map { OnnxTensorInfo(it.name, it.type.toInt(), it.dimensions) }
+                ) ?: if (isMiniT2iSpec) com.shounak.localmeshai.ai.image.OnnxT2iCatalog.defaultMiniT2iGraphSpec() else null
+                if (singleGraphT2iSpec != null) {
+                    require(exists("vocab.json") || exists("tokenizer.json")) {
+                        "Missing files: single-graph ONNX image generation requires vocab.json or tokenizer.json. Full model download has not started."
+                    }
+                    inspected.external.forEach { name ->
+                        val directory = primary.fileName.substringBeforeLast('/', "")
+                        val relative = if (directory.isBlank()) name else "$directory/$name"
+                        if (relative !in artifacts) {
+                            val url = primary.downloadUrl.toHttpUrl()
+                            artifacts[relative] = com.shounak.localmeshai.models.DownloadArtifactSpec(
+                                url.newBuilder().removePathSegment(url.pathSegments.lastIndex).addPathSegments(name).build().toString(), relative, optional = true)
+                        }
+                        require(exists(relative) || exists(name)) { "Missing files: ONNX external weights $relative must accompany this graph" }
+                    }
+                    return@withContext
+                }
             }
         }
         require(config.length() > 0 || pipeline != null) {
@@ -125,7 +159,7 @@ internal object ModelImportPreflight {
         }
         // Reject unsupported metadata before probing a potentially large remote graph. Start
         // the graph's bounded inspection deadline here, after companion metadata requests.
-        val onnx = if (format == ModelFormat.Onnx) {
+        val onnx = preProbedOnnx ?: if (format == ModelFormat.Onnx) {
             remote.read(0, 8)
             require(remote.length > 8) { "The source must report an ONNX graph size for metadata inspection" }
             OnnxExportInspector.inspectSignatures(remote.length, remote::read)

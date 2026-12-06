@@ -144,7 +144,11 @@ object DeviceUtils {
     fun effectiveContextTokens(format: ModelFormat?, ramGiB: Double, requested: Int, capacity: Int? = null, modelParamsB: Float? = null): Int {
         val runtimeLimit = when (format) {
             ModelFormat.GGUF -> recommendedContextWindowForRam(ramGiB, modelParamsB)
-            ModelFormat.LiteRtLm -> 8192
+            ModelFormat.LiteRtLm -> if (ramGiB < 7.6 && modelParamsB != null && modelParamsB >= 3.0f) {
+                recommendedContextWindowForRam(ramGiB, modelParamsB)
+            } else {
+                8192
+            }
             ModelFormat.MediaPipeTask -> 4096
             else -> Int.MAX_VALUE
         }
@@ -178,6 +182,33 @@ object DeviceUtils {
             description = "", backend = backendLabel, deviceTarget = "", supportsAudioInput = supportsAudioInput,
             localPath = modelFilePath)
         return checkModelSafetyProfile(context, model)
+    }
+
+    fun checkAvailableRamForModel(
+        context: Context,
+        modelPath: String,
+        modelSize: String = "",
+        bundle: com.shounak.localmeshai.models.ModelBundle? = null,
+        format: ModelFormat? = null,
+        isNpuBackend: Boolean = false
+    ): Pair<Boolean, String> {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return true to ""
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        val fileBytes = bundle?.totalSizeBytes?.takeIf { it > 0L }
+            ?: modelPath.takeIf { it.isNotBlank() }?.let { java.io.File(it).takeIf { f -> f.isFile }?.length() }
+                ?.takeIf { it > 0L }
+            ?: ModelMemoryAssessment.parseDeclaredSizeBytes(modelSize)
+            ?: 0L
+        val resolvedFormat = format ?: bundle?.format ?: modelPath.takeIf { it.isNotBlank() }?.let { ModelFormat.fromFileName(it) }
+        return ModelMemoryAssessment.checkAvailableRam(
+            availableBytes = memoryInfo.availMem,
+            lowMemory = memoryInfo.lowMemory,
+            modelBytes = fileBytes,
+            format = resolvedFormat,
+            isNpuBackend = isNpuBackend
+        )
     }
 
     fun canUseGemma4LiteRtCpuFallback(

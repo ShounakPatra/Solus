@@ -28,7 +28,18 @@ sealed interface NativeModelInfoResult {
         val isEmbedding: Boolean,
         val supportsVision: Boolean,
         val supportsAudio: Boolean,
-        val maxContextTokens: Int
+        val maxContextTokens: Int,
+        val supportedBackends: Set<String> = emptySet(),
+        val npuBrand: String? = null,
+        val socName: String? = null,
+        val minRuntimeVersion: String? = null,
+        val supportsThinking: Boolean = false,
+        val supportsFunctionCalling: Boolean = false,
+        val hasSpeculativeDecodingSupport: Boolean = false,
+        val defaultTemperature: Float? = null,
+        val defaultTopK: Int? = null,
+        val defaultTopP: Float? = null,
+        val isDynamicContext: Boolean = false
     ) : NativeModelInfoResult
 
     object Unavailable : NativeModelInfoResult
@@ -49,12 +60,45 @@ class DefaultNativeModelInfoReader : NativeModelInfoReader {
                 val supportsVision = modalities.vision
                 val supportsAudio = modalities.audio
                 val maxTokens = runCatching { modelInfo.maxContextTokens() }.getOrDefault(0)
+                val supportedBackends = runCatching {
+                    modelInfo.supportedBackends(com.google.ai.edge.litertlm.Modality.TEXT)
+                        .map { it.name.uppercase(Locale.US) }
+                        .toSet()
+                }.getOrDefault(emptySet())
+                val npuBrand = runCatching {
+                    modelInfo.npuBrand(com.google.ai.edge.litertlm.Modality.TEXT)
+                        .takeIf { it != com.google.ai.edge.litertlm.NpuBrand.UNKNOWN }
+                        ?.name
+                }.getOrNull()
+                val socName = runCatching {
+                    modelInfo.socName(com.google.ai.edge.litertlm.Modality.TEXT)?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+                val minRuntimeVersion = runCatching {
+                    modelInfo.minRuntimeVersion()?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+                val isDynamicContext = runCatching { modelInfo.isDynamicContext() }.getOrDefault(false)
+                val llm = modelInfo as? com.google.ai.edge.litertlm.ModelInfo.Llm
+                val supportsThinking = runCatching { llm?.supportsThinking() == true }.getOrDefault(false)
+                val supportsFunctionCalling = runCatching { llm?.supportsFunctionCalling() == true }.getOrDefault(false)
+                val hasSpeculativeDecodingSupport = runCatching { llm?.hasSpeculativeDecodingSupport() == true }.getOrDefault(false)
+                val sampler = runCatching { llm?.defaultSamplerParams() }.getOrNull()
 
                 NativeModelInfoResult.Success(
                     isEmbedding = isEmbedding,
                     supportsVision = supportsVision,
                     supportsAudio = supportsAudio,
-                    maxContextTokens = maxTokens
+                    maxContextTokens = maxTokens,
+                    supportedBackends = supportedBackends,
+                    npuBrand = npuBrand,
+                    socName = socName,
+                    minRuntimeVersion = minRuntimeVersion,
+                    supportsThinking = supportsThinking,
+                    supportsFunctionCalling = supportsFunctionCalling,
+                    hasSpeculativeDecodingSupport = hasSpeculativeDecodingSupport,
+                    defaultTemperature = sampler?.temperature?.takeIf { it.isFinite() && it >= 0f },
+                    defaultTopK = sampler?.topK?.takeIf { it > 0 },
+                    defaultTopP = sampler?.topP?.takeIf { it.isFinite() && it > 0f && it <= 1f },
+                    isDynamicContext = isDynamicContext
                 )
             }
         } catch (e: UnsatisfiedLinkError) {
@@ -518,6 +562,10 @@ object NonGgufBundleInspector {
         }
 
         var restriction: com.shounak.localmeshai.models.LoadRestriction? = null
+        var supportedBackends = emptySet<String>()
+        var npuBrand: String? = null
+        var npuSocName: String? = null
+        var hasSpeculativeDecodingSupport = false
         when (val nativeResult = nativeModelInfoReader.inspect(file.absolutePath)) {
             is NativeModelInfoResult.Success -> {
                 if (nativeResult.isEmbedding) {
@@ -535,6 +583,16 @@ object NonGgufBundleInspector {
                 supportsAudio = nativeResult.supportsAudio
                 if (nativeResult.maxContextTokens > 0) {
                     contextLength = nativeResult.maxContextTokens
+                }
+                supportedBackends = nativeResult.supportedBackends
+                npuBrand = nativeResult.npuBrand
+                npuSocName = nativeResult.socName
+                hasSpeculativeDecodingSupport = nativeResult.hasSpeculativeDecodingSupport
+                if (isRuntimeVersionUnsupported(nativeResult.minRuntimeVersion, com.shounak.localmeshai.BuildConfig.LITERT_RUNTIME_VERSION)) {
+                    restriction = com.shounak.localmeshai.models.LoadRestriction(
+                        reason = "Requires LiteRT-LM runtime ${nativeResult.minRuntimeVersion} or newer (app includes ${com.shounak.localmeshai.BuildConfig.LITERT_RUNTIME_VERSION}).",
+                        category = com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility
+                    )
                 }
             }
             is NativeModelInfoResult.Incompatible -> {
@@ -564,7 +622,11 @@ object NonGgufBundleInspector {
             supportsAudio = supportsAudio,
             chatTemplate = chatTemplate,
             reasoningChannels = reasoningChannels,
-            contextLength = contextLength
+            contextLength = contextLength,
+            supportedBackends = supportedBackends,
+            npuBrand = npuBrand,
+            npuSocName = npuSocName,
+            hasSpeculativeDecodingSupport = hasSpeculativeDecodingSupport
         )
 
         return NonGgufBundleInspection(
@@ -803,6 +865,27 @@ object NonGgufBundleInspector {
         val low = readUInt32LE(bytes, offset)
         val high = readUInt32LE(bytes, offset + 4)
         return (low and 0xFFFFFFFFL) or ((high and 0xFFFFFFFFL) shl 32)
+    }
+
+    internal fun isRuntimeVersionUnsupported(minRequired: String?, currentVersion: String): Boolean {
+        val req = parseSemver(minRequired) ?: return false
+        val cur = parseSemver(currentVersion) ?: return false
+        for (i in 0 until 3) {
+            if (cur[i] != req[i]) return cur[i] < req[i]
+        }
+        return false
+    }
+
+    private fun parseSemver(raw: String?): IntArray? {
+        val clean = raw?.trim()?.substringBefore('-')?.substringBefore('+') ?: return null
+        if (clean.isBlank()) return null
+        val parts = clean.split('.')
+        if (parts.isEmpty() || parts.size > 3) return null
+        val nums = IntArray(3)
+        for (i in parts.indices) {
+            nums[i] = parts[i].toIntOrNull() ?: return null
+        }
+        return nums
     }
 
     private fun defaultCapabilities(): ModelCapabilities {

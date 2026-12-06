@@ -42,6 +42,9 @@ internal class PortableTextEngine private constructor(private val file: File, pr
 
     companion object {
         fun open(file: File, format: ModelFormat, requestedContext: Int, cpuThreads: Int = 2): PortableTextEngine {
+            if (format == ModelFormat.Onnx && com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isSingleGraphT2iPath(file.absolutePath)) {
+                throw IllegalStateException("Single-graph MiniT2I image models must run via OnnxImageGenerator, not the ONNX text loader.")
+            }
             val caps = PortableModelBundle.inspect(file, format)
             PortableModelBundle.runtimeRestriction(file, format)?.let { throw IllegalArgumentException(it.reason) }
             val engine = PortableTextEngine(file, format, minOf(caps.contextLength, requestedContext.coerceAtLeast(2)))

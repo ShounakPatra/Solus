@@ -371,8 +371,8 @@ fun WorkspaceMcpClientSection(hazeState: HazeState) {
                 ) {
                     Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.primary)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(endpoint.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(endpoint.url, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(endpoint.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(endpoint.url, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     SettingsSwitch(
                         checked = endpoint.enabled,

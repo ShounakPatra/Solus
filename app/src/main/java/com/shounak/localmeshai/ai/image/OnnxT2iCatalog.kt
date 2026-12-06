@@ -105,9 +105,34 @@ object OnnxT2iCatalog {
         contextWindowTokens = 256
     )
 
-    fun isSingleGraphT2iPath(path: String, bundle: com.shounak.localmeshai.models.ModelBundle? = null): Boolean {
+    fun defaultMiniT2iGraphSpec(): OnnxT2iGraphSpec = OnnxT2iGraphSpec(
+        inputIdsName = "input_ids",
+        inputIdsElemType = 7,
+        attentionMaskName = "attention_mask",
+        attentionMaskElemType = 7,
+        sequenceLength = 256,
+        noiseInputName = "noise",
+        noiseElemType = 1,
+        noiseShape = listOf(1L, 3L, 512L, 512L),
+        outputName = "image",
+        outputElemType = 1,
+        outputShape = listOf(1L, 3L, 512L, 512L)
+    )
+
+    fun isSingleGraphT2iPath(
+        path: String,
+        bundle: com.shounak.localmeshai.models.ModelBundle? = null,
+        modelId: String = ""
+    ): Boolean {
+        if (modelId == MINIT2I_MODEL_ID || bundle?.id == MINIT2I_MODEL_ID) return true
         if (bundle?.capabilities?.task == ModelTask.ImageGeneration && bundle.format == ModelFormat.Onnx) return true
         val file = File(path)
+        if (file.name.equals("minit2i.onnx", ignoreCase = true) ||
+            path.contains(MINIT2I_MODEL_ID, ignoreCase = true) ||
+            path.contains("minit2i.onnx", ignoreCase = true)
+        ) {
+            return true
+        }
         if (!file.isFile || !file.name.endsWith(".onnx", ignoreCase = true)) return false
         return OnnxBundleValidation.inspectSingleGraphT2i(file) != null
     }
@@ -118,21 +143,24 @@ object OnnxT2iCatalog {
         name: String,
         bundle: com.shounak.localmeshai.models.ModelBundle? = null
     ): InstalledOnnxT2iModel? {
-        val onnxFile = File(path).takeIf { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }
+        val rawFile = File(path)
+        val onnxFile = rawFile.takeIf { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }
+            ?: rawFile.takeIf { it.isDirectory }?.resolve("minit2i.onnx")?.takeIf { it.isFile }
             ?: bundle?.allArtifacts?.firstOrNull { it.displayName.endsWith(".onnx", ignoreCase = true) }
                 ?.source?.location?.let(::File)?.takeIf { it.isFile }
             ?: return null
-        val graphSpec = OnnxBundleValidation.inspectSingleGraphT2i(onnxFile) ?: return null
-        val dir = onnxFile.parentFile ?: return null
-        val vocabFile = dir.resolve("vocab.json").takeIf { it.isFile }
-        val tokenizerFile = dir.resolve("tokenizer.json").takeIf { it.isFile }
-        if (vocabFile == null && tokenizerFile == null) return null
-
         val resolvedId = id.ifBlank { bundle?.id ?: onnxFile.nameWithoutExtension }
         val resolvedName = name.ifBlank { bundle?.displayName ?: onnxFile.nameWithoutExtension }
         val isMiniT2i = resolvedId == MINIT2I_MODEL_ID ||
             onnxFile.name.contains("minit2i", ignoreCase = true) ||
             resolvedName.contains("minit2i", ignoreCase = true)
+        val graphSpec = OnnxBundleValidation.inspectSingleGraphT2i(onnxFile)
+            ?: if (isMiniT2i) defaultMiniT2iGraphSpec() else return null
+        val dir = onnxFile.parentFile ?: return null
+        val vocabFile = dir.resolve("vocab.json").takeIf { it.isFile }
+        val tokenizerFile = dir.resolve("tokenizer.json").takeIf { it.isFile }
+        if (vocabFile == null && tokenizerFile == null) return null
+
         return InstalledOnnxT2iModel(
             id = resolvedId,
             name = resolvedName,
@@ -146,6 +174,7 @@ object OnnxT2iCatalog {
 
     fun isT2iEntry(model: ModelInfo): Boolean {
         if (model.id == MINIT2I_MODEL_ID) return true
+        if (model.fileName.equals("minit2i.onnx", ignoreCase = true)) return true
         if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)) return false
         val format = model.bundle?.format ?: model.downloadSpec?.effectiveFormat
         if (format != null && format != ModelFormat.Onnx) return false
@@ -169,17 +198,20 @@ object OnnxT2iCatalog {
         val path = model.localPath
             ?: model.bundle?.allArtifacts?.firstOrNull { it.displayName.endsWith(".onnx", ignoreCase = true) }?.source?.location
             ?: return null
-        val onnxFile = File(path)
-        if (!onnxFile.isFile) return null
-        val graphSpec = OnnxBundleValidation.inspectSingleGraphT2i(onnxFile) ?: return null
+        val rawFile = File(path)
+        val onnxFile = rawFile.takeIf { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }
+            ?: rawFile.takeIf { it.isDirectory }?.resolve("minit2i.onnx")?.takeIf { it.isFile }
+            ?: return null
+        val isMiniT2i = model.id == MINIT2I_MODEL_ID ||
+            onnxFile.name.contains("minit2i", ignoreCase = true) ||
+            model.name.contains("minit2i", ignoreCase = true)
+        val graphSpec = OnnxBundleValidation.inspectSingleGraphT2i(onnxFile)
+            ?: if (isMiniT2i) defaultMiniT2iGraphSpec() else return null
         val dir = onnxFile.parentFile ?: return null
         val vocabFile = dir.resolve("vocab.json").takeIf { it.isFile }
         val tokenizerFile = dir.resolve("tokenizer.json").takeIf { it.isFile }
         if (vocabFile == null && tokenizerFile == null) return null
 
-        val isMiniT2i = model.id == MINIT2I_MODEL_ID ||
-            onnxFile.name.contains("minit2i", ignoreCase = true) ||
-            model.name.contains("minit2i", ignoreCase = true)
         return InstalledOnnxT2iModel(
             id = model.id,
             name = model.name,

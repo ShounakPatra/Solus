@@ -111,4 +111,59 @@ class ModelImportPreflightTest {
         check(ModelFormat.MediaPipeTask, byteArrayOf(0,0,0,0,80,75,3,4))
     }
     @Test fun renamedWebPagesAreRejected() = check(ModelFormat.LiteRtLm, "<html>not a model".toByteArray(), expectedError = "not a LiteRtLm")
+
+    @Test fun singleGraphMiniT2iOnnxBypassesConfigJsonRequirement() = runBlocking {
+        fun num(v: Int): ByteArray {
+            var x = v
+            return java.io.ByteArrayOutputStream().apply {
+                do { val b = x and 127; x = x ushr 7; write(b or if (x > 0) 128 else 0) } while (x > 0)
+            }.toByteArray()
+        }
+        fun fld(id: Int, bytes: ByteArray) = num(id * 8 + 2) + num(bytes.size) + bytes
+        fun scl(id: Int, value: Int) = num(id * 8) + num(value)
+        fun tensorInfo(name: String, elemType: Int, dims: List<Int>): ByteArray {
+            val shape = dims.fold(ByteArray(0)) { acc, d -> acc + fld(1, scl(1, d)) }
+            return fld(1, name.toByteArray()) + fld(2, fld(1, scl(1, elemType) + fld(2, shape)))
+        }
+        val graph = java.io.ByteArrayOutputStream().apply {
+            write(fld(11, tensorInfo("input_ids", 7, listOf(1, 256))))
+            write(fld(11, tensorInfo("attention_mask", 7, listOf(1, 256))))
+            write(fld(11, tensorInfo("noise", 1, listOf(1, 3, 512, 512))))
+            write(fld(12, tensorInfo("image", 1, listOf(1, 3, 512, 512))))
+        }.toByteArray()
+        val onnxBytes = scl(1, 9) + fld(7, graph)
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath.removePrefix("/")
+                if (path == "minit2i.onnx") {
+                    val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(200).setBody(Buffer().write(onnxBytes))
+                    val bounds = range.removePrefix("bytes=").split("-")
+                    val start = bounds[0].toInt()
+                    val end = minOf(bounds[1].toInt(), onnxBytes.lastIndex)
+                    return MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes $start-$end/${onnxBytes.size}")
+                        .setBody(Buffer().write(onnxBytes.copyOfRange(start, end + 1)))
+                }
+                if (path == "vocab.json") {
+                    return MockResponse().setBody(if (request.method == "HEAD") "" else """[["<pad>",0.0]]""")
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val spec = ModelDownloadSpec(
+                modelId = com.shounak.localmeshai.ai.image.OnnxT2iCatalog.MINIT2I_MODEL_ID,
+                artifacts = listOf(
+                    DownloadArtifactSpec(server.url("/minit2i.onnx").toString(), "minit2i.onnx"),
+                    DownloadArtifactSpec(server.url("/vocab.json").toString(), "vocab.json")
+                ),
+                format = ModelFormat.Onnx
+            )
+            ModelImportPreflight.check(spec, null)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

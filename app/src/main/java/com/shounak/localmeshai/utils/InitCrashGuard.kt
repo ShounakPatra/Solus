@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 object InitCrashGuard {
     private const val PREFS_NAME = "init_crash_guard"
     private const val KEY_LAST_CRASH_MESSAGE = "last_crash_message"
+    internal const val KEY_FALLBACK_NOTICE = "last_fallback_notice"
     private val authorizedRetries = mutableSetOf<String>()
     private val _recoveredModels = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val recoveredModels = _recoveredModels.asSharedFlow()
@@ -44,14 +45,57 @@ object InitCrashGuard {
         state(context).clearNpuBlock(modelId)
         _npuStateRevision.value++
     }
+
+    /** Records start of native init on a specific backend ([BACKEND_NPU], [BACKEND_GPU], or [BACKEND_CPU]). */
+    @Synchronized fun markBackendInitStarted(context: Context, modelId: String, backend: String) =
+        state(context).markBackendStarted(modelId, backend)
+
+    @Synchronized fun markBackendInitFailed(context: Context, modelId: String, backend: String) {
+        state(context).markBackendFailed(modelId, backend)
+        if (backend.equals(BACKEND_NPU, ignoreCase = true)) _npuStateRevision.value++
+    }
+
+    @Synchronized fun markBackendInitSucceeded(context: Context, modelId: String, backend: String) {
+        if (state(context).markBackendSucceeded(modelId, backend)) _recoveredModels.tryEmit(modelId)
+        if (backend.equals(BACKEND_NPU, ignoreCase = true)) _npuStateRevision.value++
+    }
+
+    @Synchronized fun isBackendBlacklisted(context: Context, modelId: String, backend: String): Boolean =
+        state(context).isBackendBlacklisted(modelId, backend)
+
+    @Synchronized fun getDemotedBackend(context: Context, modelId: String): String? =
+        state(context).getDemotedBackend(modelId)
+
+    @Synchronized fun recordBackendDemotion(
+        context: Context,
+        modelId: String,
+        failedBackend: String,
+        gpuSafe: Boolean = runCatching { DeviceUtils.supportsLiteRtLmGpu() }.getOrDefault(false),
+        fromNativeCrash: Boolean = false
+    ): String = state(context).recordBackendDemotion(modelId, failedBackend, gpuSafe, fromNativeCrash).also {
+        if (failedBackend.equals(BACKEND_NPU, ignoreCase = true)) _npuStateRevision.value++
+    }
+
+    @Synchronized fun clearBackendFallback(context: Context, modelId: String, backend: String? = null) {
+        state(context).clearBackendFallback(modelId, backend)
+        _npuStateRevision.value++
+    }
+
     /** True when [modelId] is blocked and its recorded crash was (or, for pre-backend markers, may have been) a GPU attempt. */
     @Synchronized fun blockedCrashMayHaveUsedGpu(context: Context, modelId: String) = state(context).blockedCrashMayHaveUsedGpu(modelId)
     const val BACKEND_NPU = "NPU"
     const val BACKEND_GPU = "GPU"
     const val BACKEND_CPU = "CPU"
     @Synchronized fun checkAndRecoverCrash(context: Context): String? {
-        val npuCrashId = state(context).recoverNpuCrash()
-        val id = state(context).recoverCrash() ?: return npuCrashId
+        val exitKind = CrashReportManager.classifyLatestProcessExit(context)
+        if (exitKind == CrashReportManager.ProcessExitKind.NON_CRASH_USER_OR_SYSTEM_EXIT) {
+            state(context).clearInterruptedNonCrashInit()
+            return null
+        }
+        val gpuSafe = runCatching { DeviceUtils.supportsLiteRtLmGpu() }.getOrDefault(false)
+        val npuCrashId = state(context).recoverNpuCrash(gpuSafe = gpuSafe)
+        val backendCrashId = state(context).recoverBackendCrash(gpuSafe = gpuSafe)
+        val id = state(context).recoverCrash() ?: return (backendCrashId ?: npuCrashId)
         val displayId = id.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(128)
         prefs(context).edit().putString(KEY_LAST_CRASH_MESSAGE,
             "The model $displayId crashed during native initialization. It is blocked on this device. You can explicitly choose Try Anyway to retry; successful initialization clears the block.").commit()
@@ -60,6 +104,11 @@ object InitCrashGuard {
     @Synchronized fun consumeLastCrashMessage(context: Context): String? {
         val value = prefs(context).getString(KEY_LAST_CRASH_MESSAGE, null)
         if (value != null) prefs(context).edit().remove(KEY_LAST_CRASH_MESSAGE).apply()
+        return value
+    }
+    @Synchronized fun consumeFallbackNotice(context: Context): String? {
+        val value = prefs(context).getString(KEY_FALLBACK_NOTICE, null)
+        if (value != null) prefs(context).edit().remove(KEY_FALLBACK_NOTICE).apply()
         return value
     }
     fun blockedModelMessage(): String {
@@ -76,6 +125,23 @@ internal class InitCrashState(private val prefs: SharedPreferences, private val 
         const val BLOCKED_NPU_IDS = "blocked_npu_model_ids"
         const val NPU_VERIFIED_IDS = "npu_verified_model_ids"
         const val NPU_WARNING_IDS = "npu_warning_model_ids"
+        const val BACKEND_IN_PROGRESS_ID = "backend_init_in_progress_model_id"
+        const val BACKEND_IN_PROGRESS_TYPE = "backend_init_in_progress_backend"
+        const val BACKEND_BLACKLIST_PREFIX = "backend_blacklist_"
+        const val DEMOTED_BACKEND_PREFIX = "demoted_backend_"
+    }
+    private fun blacklistKey(id: String) = "$BACKEND_BLACKLIST_PREFIX$id"
+    private fun demotedKey(id: String) = "$DEMOTED_BACKEND_PREFIX$id"
+    private fun blacklistedBackends(id: String): MutableSet<String> =
+        if (id.isBlank()) mutableSetOf() else prefs.getStringSet(blacklistKey(id), emptySet()).orEmpty().toMutableSet()
+    fun isBackendBlacklisted(id: String, backend: String): Boolean =
+        id.isNotBlank() && backend.trim().uppercase() in blacklistedBackends(id)
+    fun getDemotedBackend(id: String): String? =
+        if (id.isBlank()) null else prefs.getString(demotedKey(id), null)?.takeIf { it.isNotBlank() }
+    fun consumeFallbackNotice(): String? {
+        val value = prefs.getString(InitCrashGuard.KEY_FALLBACK_NOTICE, null)
+        if (value != null) prefs.edit().remove(InitCrashGuard.KEY_FALLBACK_NOTICE).apply()
+        return value
     }
     private fun verifiedNpu() = prefs.getStringSet(NPU_VERIFIED_IDS, emptySet()).orEmpty().toMutableSet()
     private fun warningNpu() = prefs.getStringSet(NPU_WARNING_IDS, emptySet()).orEmpty().toMutableSet()
@@ -104,18 +170,139 @@ internal class InitCrashState(private val prefs: SharedPreferences, private val 
         if (id.isBlank()) return
         val nextVerified = verifiedNpu().apply { add(id) }
         val nextWarnings = warningNpu().apply { remove(id) }
-        prefs.edit()
+        val nextBlacklist = blacklistedBackends(id).apply { remove(InitCrashGuard.BACKEND_NPU) }
+        val editor = prefs.edit()
             .remove(NPU_IN_PROGRESS_ID)
             .remove(BLOCKED_NPU_IDS)
             .putStringSet(NPU_VERIFIED_IDS, nextVerified)
             .putStringSet(NPU_WARNING_IDS, nextWarnings)
-            .commit()
+            .putStringSet(blacklistKey(id), nextBlacklist)
+        if (getDemotedBackend(id) != null) {
+            editor.remove(demotedKey(id))
+        }
+        editor.commit()
     }
     fun clearNpuBlock(id: String) {
         val nextWarnings = warningNpu().apply { remove(id) }
-        prefs.edit().remove(NPU_IN_PROGRESS_ID).remove(BLOCKED_NPU_IDS).putStringSet(NPU_WARNING_IDS, nextWarnings).commit()
+        val nextBlacklist = blacklistedBackends(id).apply { remove(InitCrashGuard.BACKEND_NPU) }
+        prefs.edit()
+            .remove(NPU_IN_PROGRESS_ID)
+            .remove(BLOCKED_NPU_IDS)
+            .putStringSet(NPU_WARNING_IDS, nextWarnings)
+            .putStringSet(blacklistKey(id), nextBlacklist)
+            .apply()
+        if (getDemotedBackend(id) != null && InitCrashGuard.BACKEND_GPU !in nextBlacklist) {
+            prefs.edit().remove(demotedKey(id)).commit()
+        }
     }
-    fun recoverNpuCrash(): String? {
+    fun recordBackendDemotion(
+        id: String,
+        failedBackend: String,
+        gpuSafe: Boolean,
+        fromNativeCrash: Boolean = false
+    ): String {
+        require(id.isNotBlank())
+        val normalized = failedBackend.trim().uppercase()
+        val blacklist = blacklistedBackends(id)
+        if (normalized == InitCrashGuard.BACKEND_NPU || normalized == InitCrashGuard.BACKEND_GPU) {
+            blacklist.add(normalized)
+        }
+        val demotedTarget = when (normalized) {
+            InitCrashGuard.BACKEND_NPU -> if (gpuSafe && InitCrashGuard.BACKEND_GPU !in blacklist) {
+                InitCrashGuard.BACKEND_GPU
+            } else {
+                InitCrashGuard.BACKEND_CPU
+            }
+            InitCrashGuard.BACKEND_GPU -> InitCrashGuard.BACKEND_CPU
+            else -> InitCrashGuard.BACKEND_CPU
+        }
+        val editor = prefs.edit()
+            .putStringSet(blacklistKey(id), blacklist)
+            .putString(demotedKey(id), demotedTarget)
+        if (fromNativeCrash && (normalized == InitCrashGuard.BACKEND_NPU || normalized == InitCrashGuard.BACKEND_GPU)) {
+            editor.putString(
+                InitCrashGuard.KEY_FALLBACK_NOTICE,
+                "Switched to $demotedTarget backend after previous $normalized initialization crash"
+            )
+        }
+        check(editor.commit()) { "Could not record backend fallback state" }
+        return demotedTarget
+    }
+    fun markBackendStarted(id: String, backend: String) {
+        require(id.isNotBlank())
+        val normalized = backend.trim().uppercase()
+        when (normalized) {
+            InitCrashGuard.BACKEND_NPU -> markNpuStarted(id)
+            InitCrashGuard.BACKEND_GPU -> {
+                check(
+                    prefs.edit()
+                        .putString(BACKEND_IN_PROGRESS_ID, id)
+                        .putString(BACKEND_IN_PROGRESS_TYPE, InitCrashGuard.BACKEND_GPU)
+                        .commit()
+                ) { "Could not record GPU initialization" }
+            }
+            else -> markStarted(id, InitCrashGuard.BACKEND_CPU)
+        }
+    }
+    fun markBackendFailed(id: String, backend: String) {
+        val normalized = backend.trim().uppercase()
+        when (normalized) {
+            InitCrashGuard.BACKEND_NPU -> markNpuFailed(id)
+            InitCrashGuard.BACKEND_GPU -> {
+                if (prefs.getString(BACKEND_IN_PROGRESS_ID, null) == id) {
+                    prefs.edit().remove(BACKEND_IN_PROGRESS_ID).remove(BACKEND_IN_PROGRESS_TYPE).commit()
+                }
+            }
+            else -> markFailed(id)
+        }
+    }
+    fun markBackendSucceeded(id: String, backend: String): Boolean {
+        val normalized = backend.trim().uppercase()
+        return when (normalized) {
+            InitCrashGuard.BACKEND_NPU -> {
+                markNpuSucceeded(id)
+                false
+            }
+            InitCrashGuard.BACKEND_GPU -> {
+                if (prefs.getString(BACKEND_IN_PROGRESS_ID, null) == id) {
+                    val blacklist = blacklistedBackends(id).apply { remove(InitCrashGuard.BACKEND_GPU) }
+                    val editor = prefs.edit()
+                        .remove(BACKEND_IN_PROGRESS_ID)
+                        .remove(BACKEND_IN_PROGRESS_TYPE)
+                        .putStringSet(blacklistKey(id), blacklist)
+                    if (getDemotedBackend(id) == InitCrashGuard.BACKEND_CPU && InitCrashGuard.BACKEND_NPU !in blacklist) {
+                        editor.remove(demotedKey(id))
+                    } else if (getDemotedBackend(id) == InitCrashGuard.BACKEND_CPU) {
+                        editor.putString(demotedKey(id), InitCrashGuard.BACKEND_GPU)
+                    }
+                    editor.commit()
+                }
+                false
+            }
+            else -> markSucceeded(id)
+        }
+    }
+    fun clearBackendFallback(id: String, backend: String? = null) {
+        if (id.isBlank()) return
+        val editor = prefs.edit()
+        if (backend == null) {
+            editor.remove(blacklistKey(id)).remove(demotedKey(id))
+        } else {
+            val normalized = backend.trim().uppercase()
+            val nextBlacklist = blacklistedBackends(id).apply { remove(normalized) }
+            editor.putStringSet(blacklistKey(id), nextBlacklist)
+            val currentDemoted = getDemotedBackend(id)
+            if (nextBlacklist.isEmpty()) {
+                editor.remove(demotedKey(id))
+            } else if (normalized == InitCrashGuard.BACKEND_GPU && currentDemoted == InitCrashGuard.BACKEND_CPU) {
+                editor.putString(demotedKey(id), InitCrashGuard.BACKEND_GPU)
+            } else if (normalized == InitCrashGuard.BACKEND_NPU && InitCrashGuard.BACKEND_GPU !in nextBlacklist) {
+                editor.remove(demotedKey(id))
+            }
+        }
+        editor.commit()
+    }
+    fun recoverNpuCrash(gpuSafe: Boolean = true): String? {
         val id = prefs.getString(NPU_IN_PROGRESS_ID, null) ?: return null
         val nextVerified = verifiedNpu().apply { remove(id) }
         val nextWarnings = warningNpu().apply { add(id) }
@@ -129,6 +316,21 @@ internal class InitCrashState(private val prefs: SharedPreferences, private val 
         ) {
             "Could not record NPU initialization recovery"
         }
+        recordBackendDemotion(id, InitCrashGuard.BACKEND_NPU, gpuSafe = gpuSafe, fromNativeCrash = true)
+        return id
+    }
+    fun recoverBackendCrash(gpuSafe: Boolean = true): String? {
+        val id = prefs.getString(BACKEND_IN_PROGRESS_ID, null) ?: return null
+        val backend = prefs.getString(BACKEND_IN_PROGRESS_TYPE, null) ?: InitCrashGuard.BACKEND_GPU
+        check(
+            prefs.edit()
+                .remove(BACKEND_IN_PROGRESS_ID)
+                .remove(BACKEND_IN_PROGRESS_TYPE)
+                .commit()
+        ) {
+            "Could not clear backend initialization marker"
+        }
+        recordBackendDemotion(id, backend, gpuSafe = gpuSafe, fromNativeCrash = true)
         return id
     }
     private fun blocked() = prefs.getStringSet("blocked_model_ids", emptySet()).orEmpty().toMutableSet()
@@ -166,6 +368,16 @@ internal class InitCrashState(private val prefs: SharedPreferences, private val 
         }
         authorized.remove(id)
         return wasBlocked
+    }
+    fun clearInterruptedNonCrashInit() {
+        authorized.clear()
+        prefs.edit()
+            .remove("init_in_progress_model_id")
+            .remove(IN_PROGRESS_BACKEND)
+            .remove(NPU_IN_PROGRESS_ID)
+            .remove(BACKEND_IN_PROGRESS_ID)
+            .remove(BACKEND_IN_PROGRESS_TYPE)
+            .commit()
     }
     fun recoverCrash(): String? {
         val id = prefs.getString("init_in_progress_model_id", null) ?: return null

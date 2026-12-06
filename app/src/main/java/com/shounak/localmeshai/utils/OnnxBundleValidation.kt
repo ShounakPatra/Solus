@@ -53,6 +53,13 @@ internal object OnnxBundleValidation {
 
     private fun computeSingleGraphT2i(file: File): OnnxT2iGraphSpec? {
         val (inputs, outputs) = runCatching { readGraphIo(file) }.getOrNull() ?: return null
+        return matchSingleGraphT2i(inputs, outputs)
+    }
+
+    internal fun matchSingleGraphT2i(
+        inputs: List<OnnxTensorInfo>,
+        outputs: List<OnnxTensorInfo>
+    ): OnnxT2iGraphSpec? {
         if (inputs.isEmpty() || outputs.isEmpty()) return null
 
         val intInputs = inputs.filter { (it.elemType == ELEM_INT64 || it.elemType == ELEM_INT32) && it.dims.size == 2 }

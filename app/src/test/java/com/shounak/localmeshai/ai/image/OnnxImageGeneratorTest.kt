@@ -113,6 +113,33 @@ class OnnxImageGeneratorTest {
         assertNull(PortableModelBundle.runtimeRestriction(onnxFile, ModelFormat.Onnx, companions))
     }
 
+    @Test
+    fun `minit2i single-graph routing rejects PortableTextEngine and bypasses config_json`() {
+        val dir = tempFolder.newFolder("minit2i_routing")
+        val onnxFile = File(dir, "minit2i.onnx").apply {
+            writeBytes(buildMinimalSingleGraphT2iOnnx())
+        }
+        File(dir, "vocab.json").writeText("""[["<pad>",0.0],["</s>",0.0],["<unk>",0.0],["\u2581hello",-1.0]]""")
+
+        assertTrue(OnnxT2iCatalog.isSingleGraphT2iPath(onnxFile.absolutePath, modelId = OnnxT2iCatalog.MINIT2I_MODEL_ID))
+        val resolved = OnnxT2iCatalog.resolveInstalledFromPath(
+            path = onnxFile.absolutePath,
+            id = OnnxT2iCatalog.MINIT2I_MODEL_ID,
+            name = "MiniT2I B/16 (512×512 Flow)"
+        )
+        assertNotNull(resolved)
+        assertEquals("MiniT2I B/16 (512×512 Flow)", resolved!!.name)
+
+        val failure = try {
+            com.shounak.localmeshai.ai.PortableTextEngine.open(onnxFile, ModelFormat.Onnx, 256)
+            null
+        } catch (t: IllegalStateException) {
+            t
+        }
+        assertNotNull("PortableTextEngine.open must reject single-graph MiniT2I models", failure)
+        assertTrue(failure!!.message.orEmpty().contains("OnnxImageGenerator"))
+    }
+
     private fun buildMinimalSingleGraphT2iOnnx(): ByteArray {
         val inputIds = valueInfo("input_ids", elemType = 7, dims = listOf(1L, 256L))
         val attentionMask = valueInfo("attention_mask", elemType = 7, dims = listOf(1L, 256L))

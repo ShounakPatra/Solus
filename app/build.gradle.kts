@@ -36,6 +36,13 @@ val nativeSourceDigest = MessageDigest.getInstance("SHA-256").apply {
             "**/*.comp", "**/*.spv", "**/*.glsl", "**/*.vert", "**/*.frag",
             "**/CMakeLists.txt", "**/*.cmake", "**/*.map"
         )
+        exclude(
+            "third_party/stable-diffusion.cpp/examples/**",
+            "third_party/stable-diffusion.cpp/tests/**",
+            "third_party/stable-diffusion.cpp/thirdparty/cutlass/**",
+            "third_party/stable-diffusion.cpp/thirdparty/libwebp/**",
+            "third_party/stable-diffusion.cpp/thirdparty/libwebm/**"
+        )
     }.files.sortedBy { it.relativeTo(projectDir).invariantSeparatorsPath }.forEach { source ->
         update(source.relativeTo(projectDir).invariantSeparatorsPath.toByteArray())
         source.inputStream().use { input ->
@@ -79,8 +86,8 @@ android {
         applicationId = "com.shounak.localmeshai"
         minSdk = 30
         targetSdk = 37
-        versionCode = 13
-        versionName = "7.0.0"
+        versionCode = 14
+        versionName = "7.0.7"
         buildConfigField("String", "NATIVE_BUILD_ID", "\"$nativeSourceDigest\"")
         buildConfigField("String", "LITERT_RUNTIME_VERSION", "\"${libs.versions.litertLm.get()}\"")
 
@@ -97,7 +104,7 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments("-DANDROID_PLATFORM=android-30", "-DANDROID_LD=lld", "-DSOLUS_ENABLE_QNN_NPU=ON")
+                arguments("-DANDROID_PLATFORM=android-30", "-DANDROID_LD=lld", "-DSOLUS_ENABLE_QNN_NPU=ON", "-DSOLUS_SD_ENABLE_VULKAN=OFF")
                 if (kleidiAiSrcDir.isNotEmpty() && file(kleidiAiSrcDir).isDirectory) {
                     arguments("-DSOLUS_KLEIDIAI_SOURCE_DIR=$kleidiAiSrcDir")
                 }

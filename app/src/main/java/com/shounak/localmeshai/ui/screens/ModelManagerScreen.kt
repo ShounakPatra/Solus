@@ -248,15 +248,17 @@ internal fun ModelInfo.downloadedSectionSortRank(): Int {
     }
 }
 
-/** In-progress and paused downloads lead; other cards retain their existing order. */
+/** Failed and resumable downloads lead so their Retry/Resume action is always visible first. */
 internal fun orderDownloadedModels(models: List<ModelInfo>, usedAt: Map<String, Long>): List<ModelInfo> {
+    val failed = models.filter { it.status == ModelStatus.Failed }
+        .sortedWith(compareByDescending<ModelInfo> { it.downloadTime() }.thenBy { it.id })
     val downloading = models.filter { it.status == ModelStatus.Downloading || it.status == ModelStatus.Paused }
         .sortedWith(compareByDescending<ModelInfo> { it.downloadStartedAt }.thenBy { it.id })
     val used = models.filter { it.status == ModelStatus.Available && it.id in usedAt }.sortedByDescending { usedAt[it.id] }
     val newestDownload = models.filter { it.status == ModelStatus.Available }
         .maxByOrNull { it.downloadTime() }
         ?.takeIf { it.downloadTime() > (used.firstOrNull()?.let { model -> usedAt[model.id] } ?: 0L) }
-    val promoted = (downloading + listOfNotNull(newestDownload) + used).distinctBy { it.id }
+    val promoted = (failed + downloading + listOfNotNull(newestDownload) + used).distinctBy { it.id }
     val promotedIds = promoted.map { it.id }.toSet()
     return promoted + models.filter { it.id !in promotedIds }.sortedWith(
         compareBy<ModelInfo> { it.downloadedSectionSortRank() }.thenByDescending { it.downloadTime() }.thenBy { it.id }
@@ -403,7 +405,8 @@ fun ModelManagerScreen(
     val filteredModels = filteredSourceModels.filter { it.matches(searchQuery, selectedTier) }
     val isImageGenCatalogEntry: (ModelInfo) -> Boolean = { model ->
         com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ||
-            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ||
+            com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model)
     }
     val generalCatalogModels = filteredModels
 
@@ -2149,7 +2152,7 @@ fun ModelItem(
                         Text(
                             cleanModelName,
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )

@@ -41,6 +41,7 @@ object LocalModelImporter {
         val splitNo: Int = -1,
         val splitCount: Int = -1,
         val isProjector: Boolean = false,
+        val isDiffusion: Boolean = false,
         val hasVision: Boolean = false,
         val hasAudio: Boolean = false,
         val trainContextLength: Int = 0,
@@ -398,11 +399,21 @@ object LocalModelImporter {
 
                     // 5. Sole authoritative native GGUF inspection via /proc/self/fd/<fd>
                     val fdPath = "/proc/self/fd/${pfd.fd}"
-                    val inspection = try {
+                    val nativeInspection = try {
                         LlamaCppEngine.inspectModel(fdPath)
                     } catch (t: Throwable) {
                         Log.w(TAG, "Native GGUF inspection threw exception for $displayName: ${t.message}")
                         null
+                    }
+                    val inspection = if (nativeInspection == null || !nativeInspection.valid) {
+                        val fallback = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                GgufBundleInspector.tryInspectDiffusionHeaderFromStream(stream, sizeBytes)
+                            }
+                        }.getOrNull()
+                        fallback ?: nativeInspection
+                    } else {
+                        nativeInspection
                     }
 
                 // Verify valid, supported, and no error
@@ -438,6 +449,7 @@ object LocalModelImporter {
                 val lowerFile = displayName.lowercase(Locale.ROOT)
                 val isProj = inspection.isProjector || lowerArch == "clip" || lowerArch == "projector" ||
                     lowerFile.contains("mmproj") || lowerFile.contains("projector")
+                val isDiff = !isProj && (inspection.isDiffusion || GgufBundleInspector.isDiffusionArchitecture(inspection.architecture))
 
                 val header = GgufMetadataHeader(
                     validGguf = true,
@@ -446,6 +458,7 @@ object LocalModelImporter {
                     splitNo = inspection.splitNo,
                     splitCount = inspection.splitCount,
                     isProjector = isProj,
+                    isDiffusion = isDiff,
                     hasVision = inspection.clipHasVisionEncoder,
                     hasAudio = inspection.clipHasAudioEncoder,
                     trainContextLength = inspection.trainContextLength,
@@ -471,6 +484,7 @@ object LocalModelImporter {
                     splitNo = item.header.splitNo,
                     splitCount = item.header.splitCount,
                     isProjector = item.header.isProjector,
+                    isDiffusion = item.header.isDiffusion,
                     hasVision = item.header.hasVision,
                     hasAudio = item.header.hasAudio,
                     trainContextLength = item.header.trainContextLength,
@@ -522,14 +536,19 @@ object LocalModelImporter {
 
             val stableId = generateStorageModelId(orderedMain.map { it.uri.toString() })
 
+            val isDiffusion = capabilities.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration
             val bundle = ModelBundle(
                 id = stableId,
                 displayName = primaryName,
                 mainArtifacts = mainArtifacts,
                 projectorArtifact = projectorArtifact,
                 capabilities = capabilities,
-                description = "GGUF model imported from phone storage.",
-                backend = "llama.cpp GGUF",
+                description = if (isDiffusion) {
+                    "Image • ${bundleValidation.backendLabel} imported from phone storage."
+                } else {
+                    "GGUF model imported from phone storage."
+                },
+                backend = bundleValidation.backendLabel,
                 contextLength = bundleValidation.contextLength.takeIf { it > 0 } ?: capabilities.contextLength
             )
 

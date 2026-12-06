@@ -8,6 +8,8 @@
 #include <chrono>
 #include <thread>
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <sstream>
 #include <iomanip>
 #include <map>
@@ -1130,8 +1132,25 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
     bool has_unsupported_tensor_type = false;
     std::string unsupported_type_name = "";
     std::map<std::string, int> quant_counts;
+    bool has_diffusion_tensors = false;
+
+    auto starts_with_cstr = [](const char * s, const char * prefix) -> bool {
+        if (!s || !prefix) return false;
+        size_t len = strlen(prefix);
+        return strncmp(s, prefix, len) == 0;
+    };
 
     for (int64_t i = 0; i < n_tensors; ++i) {
+        const char * tensor_name = gguf_get_tensor_name(ctx, i);
+        if (tensor_name && (
+                starts_with_cstr(tensor_name, "model.diffusion_model.") ||
+                starts_with_cstr(tensor_name, "diffusion_model.") ||
+                starts_with_cstr(tensor_name, "cond_stage_model.") ||
+                starts_with_cstr(tensor_name, "first_stage_model.") ||
+                starts_with_cstr(tensor_name, "double_blocks.") ||
+                starts_with_cstr(tensor_name, "single_blocks."))) {
+            has_diffusion_tensors = true;
+        }
         enum ggml_type tt = gguf_get_tensor_type(ctx, i);
         if (tt >= GGML_TYPE_COUNT || tt < 0) {
             has_unsupported_tensor_type = true;
@@ -1197,13 +1216,33 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
         }
     }
 
-    bool is_supported = (arch_supported || is_projector) && !has_unsupported_tensor_type && !malformed_split;
+    std::string lower_arch = arch;
+    std::transform(lower_arch.begin(), lower_arch.end(), lower_arch.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    const bool has_tokenizer_metadata =
+            gguf_find_key(ctx, "tokenizer.ggml.tokens") >= 0 ||
+            gguf_find_key(ctx, "tokenizer.ggml.model") >= 0;
+    const bool is_diffusion_arch =
+            lower_arch == "sd1" || lower_arch == "sd1.5" || lower_arch == "sd2" ||
+            lower_arch == "sdxl" || lower_arch == "sd3" || lower_arch == "flux" ||
+            lower_arch == "wan" || lower_arch == "chroma" || lower_arch == "qwen_image" ||
+            lower_arch == "z_image" || lower_arch == "stable-diffusion" ||
+            lower_arch == "stable_diffusion" || lower_arch == "diffusion" ||
+            lower_arch == "ldm" || lower_arch == "unet";
+    const bool is_diffusion = !is_projector && !has_tokenizer_metadata &&
+            (has_diffusion_tensors || is_diffusion_arch);
+    if (is_diffusion && arch.empty()) {
+        arch = "stable-diffusion";
+    }
+
+    bool is_supported = (arch_supported || is_projector || is_diffusion) && !has_unsupported_tensor_type && !malformed_split;
     std::string error_msg = "";
     if (malformed_split) {
         error_msg = "Model has malformed or incomplete split metadata (split.no=" + std::to_string(split_no) + ", split.count=" + std::to_string(split_count) + ")";
-    } else if (arch.empty() && !is_projector) {
+    } else if (arch.empty() && !is_projector && !is_diffusion) {
         error_msg = "Model missing general.architecture metadata";
-    } else if (!arch_supported && !is_projector) {
+    } else if (!arch_supported && !is_projector && !is_diffusion) {
         error_msg = "Architecture '" + arch + "' is not supported by llama.cpp runtime";
     } else if (has_unsupported_tensor_type) {
         error_msg = "Model uses unsupported tensor quantization type: " + unsupported_type_name;
@@ -1235,6 +1274,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
          << "\"split_no\":" << split_no << ","
          << "\"split_count\":" << split_count << ","
          << "\"is_projector\":" << (is_projector ? "true" : "false") << ","
+         << "\"is_diffusion\":" << (is_diffusion ? "true" : "false") << ","
          << "\"clip_has_vision_encoder\":" << (clip_has_vision_encoder ? "true" : "false") << ","
          << "\"clip_has_audio_encoder\":" << (clip_has_audio_encoder ? "true" : "false") << ","
          << "\"error\":\"" << escape_json(error_msg) << "\""

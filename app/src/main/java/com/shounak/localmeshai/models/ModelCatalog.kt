@@ -635,6 +635,7 @@ object ModelCatalog {
             contextWindowTokens = 32768
         ),
         com.shounak.localmeshai.ai.image.OnnxT2iCatalog.createCatalogModelInfo(),
+        com.shounak.localmeshai.ai.image.StableDiffusionCatalog.createCatalogModelInfo(),
         com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.createCatalogModelInfo()
     )
 

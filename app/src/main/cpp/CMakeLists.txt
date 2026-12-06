@@ -53,6 +53,7 @@ set(GGML_NATIVE OFF CACHE BOOL "Disable host-probed flags during cross-compilati
 
 # Accelerator & CPU optimization options
 option(SOLUS_ENABLE_QNN_NPU "Enable Qualcomm Hexagon/QNN NPU backend in llama.cpp when Hexagon SDK is configured" OFF)
+option(SOLUS_SD_ENABLE_VULKAN "Enable Vulkan backend in stable-diffusion.cpp (CPU is default for stability)" OFF)
 option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build ARMv8 CPU backend variants with runtime hardware feature dispatch" ON)
 set(SOLUS_ARM_MINIMAL_CPU_VARIANTS ON CACHE BOOL "Build only baseline armv8.0_1 and armv8.2_2 dotprod+fp16 variants on Android" FORCE)
 set(SOLUS_KLEIDIAI_SOURCE_DIR "" CACHE PATH "Optional offline KleidiAI source path to avoid network fetches")
@@ -228,6 +229,112 @@ target_link_libraries(
     ggml
     ${log-lib}
     ${vulkan-lib}
+    ${android-lib}
+)
+
+# Isolated stable-diffusion.cpp native shared library (libsolus_sd.so).
+# Built in a separate ExternalProject so its bundled ggml targets and symbols cannot
+# collide with llama.cpp's ggml targets, and all non-JNI symbols remain hidden.
+include(ExternalProject)
+set(SOLUS_SD_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/sd_external_libs")
+set(SOLUS_SD_STATIC_LIB "${SOLUS_SD_OUT_DIR}/libstable-diffusion.a")
+set(SOLUS_SD_GGML_LIB "${SOLUS_SD_OUT_DIR}/libggml.a")
+set(SOLUS_SD_GGML_BASE_LIB "${SOLUS_SD_OUT_DIR}/libggml-base.a")
+set(SOLUS_SD_GGML_CPU_LIB "${SOLUS_SD_OUT_DIR}/libggml-cpu.a")
+set(SOLUS_SD_THIRDPARTY_LIB "${SOLUS_SD_OUT_DIR}/libsolus_sd_thirdparty.a")
+set(SOLUS_SD_BYPRODUCTS
+    "${SOLUS_SD_STATIC_LIB}"
+    "${SOLUS_SD_GGML_LIB}"
+    "${SOLUS_SD_GGML_BASE_LIB}"
+    "${SOLUS_SD_GGML_CPU_LIB}"
+    "${SOLUS_SD_THIRDPARTY_LIB}"
+)
+set(SOLUS_SD_EXTRA_LIBS)
+if(SOLUS_SD_ENABLE_VULKAN)
+    set(SOLUS_SD_GGML_VULKAN_LIB "${SOLUS_SD_OUT_DIR}/libggml-vulkan.a")
+    list(APPEND SOLUS_SD_BYPRODUCTS "${SOLUS_SD_GGML_VULKAN_LIB}")
+    list(APPEND SOLUS_SD_EXTRA_LIBS "${SOLUS_SD_GGML_VULKAN_LIB}")
+    if(vulkan-lib)
+        list(APPEND SOLUS_SD_EXTRA_LIBS "${vulkan-lib}")
+    endif()
+endif()
+
+set(SOLUS_SD_CMAKE_ARGS
+    "-DCMAKE_BUILD_TYPE=Release"
+    "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+    "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+    "-DANDROID_ABI=${ANDROID_ABI}"
+    "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
+    "-DANDROID_NDK=${ANDROID_NDK}"
+    "-DANDROID_LD=${ANDROID_LD}"
+    "-DSD_CPP_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/third_party/stable-diffusion.cpp"
+    "-DSOLUS_SD_OUT_DIR=${SOLUS_SD_OUT_DIR}"
+    "-DSOLUS_SD_ENABLE_VULKAN=${SOLUS_SD_ENABLE_VULKAN}"
+)
+if(DEFINED ANDROID_STL)
+    list(APPEND SOLUS_SD_CMAKE_ARGS "-DANDROID_STL=${ANDROID_STL}")
+endif()
+
+ExternalProject_Add(
+    solus_sd_external
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sd_external"
+    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/sd_external_build"
+    BUILD_ALWAYS OFF
+    INSTALL_COMMAND ""
+    CMAKE_ARGS ${SOLUS_SD_CMAKE_ARGS}
+    BUILD_BYPRODUCTS ${SOLUS_SD_BYPRODUCTS}
+)
+
+add_library(solus_sd SHARED sd_jni.cpp)
+add_dependencies(solus_sd solus_sd_external)
+
+set_target_properties(
+    solus_sd
+    PROPERTIES
+    INTERPROCEDURAL_OPTIMIZATION OFF
+    CXX_VISIBILITY_PRESET hidden
+    C_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/solus-sd.map"
+)
+
+target_include_directories(
+    solus_sd
+    PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stable-diffusion.cpp/include"
+)
+
+target_compile_options(
+    solus_sd
+    PRIVATE
+    -O3
+    -DNDEBUG
+    -ffunction-sections
+    -fdata-sections
+    -fvisibility=hidden
+    $<$<COMPILE_LANGUAGE:CXX>:-fvisibility-inlines-hidden>
+)
+
+target_link_options(
+    solus_sd
+    PRIVATE
+    "-Wl,--exclude-libs,ALL"
+    "-Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/solus-sd.map"
+    "-Wl,--no-undefined-version"
+    "-Wl,--gc-sections"
+    "-Wl,-z,max-page-size=16384"
+)
+
+target_link_libraries(
+    solus_sd
+    PRIVATE
+    "${SOLUS_SD_STATIC_LIB}"
+    "${SOLUS_SD_GGML_LIB}"
+    "${SOLUS_SD_GGML_CPU_LIB}"
+    "${SOLUS_SD_GGML_BASE_LIB}"
+    "${SOLUS_SD_THIRDPARTY_LIB}"
+    ${SOLUS_SD_EXTRA_LIBS}
+    ${log-lib}
     ${android-lib}
 )
 

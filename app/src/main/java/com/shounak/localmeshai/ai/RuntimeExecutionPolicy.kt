@@ -32,9 +32,16 @@ data class RuntimeExecutionPolicy(
     companion object {
         const val MIN_CPU_THREADS = 1
         const val MAX_CPU_THREADS = 6
+        const val MAX_LITERT_CPU_THREADS = 4
         const val LOW_RAM_THRESHOLD_GB = 4.0
         const val MAX_RECOVERY_ATTEMPTS = 3
         const val MIN_RECOVERY_CONTEXT_TOKENS = 512
+
+        fun liteRtCpuThreads(policy: RuntimeExecutionPolicy): Int =
+            policy.cpuThreads.coerceIn(MIN_CPU_THREADS, MAX_LITERT_CPU_THREADS)
+
+        fun liteRtCpuThreads(context: Context, modelId: String? = null): Int =
+            liteRtCpuThreads(resolve(context, modelId))
 
         /**
          * Pure function resolving thread budget given processors, RAM, and power-save status.
@@ -76,6 +83,7 @@ data class RuntimeExecutionPolicy(
                 if (msg.contains("cancel") ||
                     msg.contains("superseded") ||
                     msg.contains("blocked") ||
+                    msg.contains("critically low") ||
                     msg.contains("not found") ||
                     msg.contains("sha") ||
                     msg.contains("checksum")

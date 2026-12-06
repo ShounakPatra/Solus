@@ -1108,7 +1108,13 @@ private fun VisionModelPicker(
             tintColor = pickerTint,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp)
         ) {
-            Text(selectedName, modifier = Modifier.weight(1f), maxLines = 1)
+            Text(
+                selectedName,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
             Icon(
                 AppIcons.Dropdown,
                 contentDescription = null,
@@ -1118,7 +1124,14 @@ private fun VisionModelPicker(
         GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, hazeState = hazeState) {
             models.forEach { model ->
                 DropdownMenuItem(
-                    text = { Text(model.cleanDisplayName) },
+                    text = {
+                        Text(
+                            model.cleanDisplayName,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     onClick = {
                         expanded = false
                         model.localPath?.let(onSelect)
@@ -1828,8 +1841,17 @@ private fun CodeBlock(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
+                val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
+                val currentMessageId = com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId.current
+                val isFocusedMatch = findHighlight.query.isNotBlank() &&
+                    currentMessageId.isNotEmpty() &&
+                    findHighlight.focusedMessageId == currentMessageId
                 Text(
-                    text = code,
+                    text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
+                        text = code,
+                        query = findHighlight.query,
+                        isFocusedMessage = isFocusedMatch
+                    ),
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = androidx.compose.ui.unit.TextUnit(
@@ -1908,8 +1930,16 @@ private fun ThinkingProcessCard(
         }
         
         if (isExpanded) {
+            val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
+            val isFocusedMatch = findHighlight.query.isNotBlank() &&
+                messageId.isNotEmpty() &&
+                findHighlight.focusedMessageId == messageId
             Text(
-                text = thinkingText,
+                text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
+                    text = thinkingText,
+                    query = findHighlight.query,
+                    isFocusedMessage = isFocusedMatch
+                ),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                 ),
@@ -2347,7 +2377,7 @@ fun VisionChatBubble(
                 )
                 .clip(userShape)
                 .combinedClickable(
-                    onClick = { if (showUserActions) showUserActions = false },
+                    onClick = { showUserActions = !showUserActions },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showUserActions = !showUserActions
@@ -2363,6 +2393,9 @@ fun VisionChatBubble(
         }
 
         Box(modifier = containerModifier) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId provides messageId
+            ) {
             Column(
                 modifier = contentPaddingModifier,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2553,11 +2586,7 @@ fun VisionChatBubble(
                                 }
                             }
                         }
-                        if (isUser) {
-                            renderMessageContent()
-                        } else {
-                            SelectionContainer { renderMessageContent() }
-                        }
+                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)
@@ -2670,6 +2699,7 @@ fun VisionChatBubble(
                         }
                     }
                 }
+            }
             }
 
 

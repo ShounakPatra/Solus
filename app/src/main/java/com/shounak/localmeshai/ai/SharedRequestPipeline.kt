@@ -261,8 +261,20 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
 
     private val imageGenerationModelIds = setOf(
         "onnx_t2i_sd_turbo",
-        "bonsai_image_ternary_4b"
+        "bonsai_image_ternary_4b",
+        com.shounak.localmeshai.ai.image.OnnxT2iCatalog.MINIT2I_MODEL_ID,
+        com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.BONSAI_MODEL_ID,
+        com.shounak.localmeshai.ai.image.StableDiffusionCatalog.DREAMSHAPER_LCM_Q4_MODEL_ID
     )
+
+    private fun isImageGenerationModel(model: ModelInfo): Boolean {
+        return model.id in imageGenerationModelIds ||
+            model.bundle?.capabilities?.task == ModelTask.ImageGeneration ||
+            model.downloadSpec?.capabilities?.task == ModelTask.ImageGeneration ||
+            com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ||
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ||
+            com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model)
+    }
 
     fun attachChatRuntime(
         context: Context,
@@ -288,8 +300,7 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
         val snapshot = availableModelsRef.get()
         if (snapshot.isNotEmpty()) {
             return snapshot.filter { model ->
-                model.id !in imageGenerationModelIds &&
-                    model.bundle?.capabilities?.task != ModelTask.ImageGeneration &&
+                !isImageGenerationModel(model) &&
                     model.bundle?.capabilities?.task != ModelTask.SpeechRecognition &&
                     model.status == ModelStatus.Available &&
                     (model.type == ModelType.Text || model.type == ModelType.Vision) &&
@@ -299,7 +310,7 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
         val ctx = context ?: appContext ?: return emptyList()
         val modelsDir = File(ctx.filesDir, "models")
         return ModelCatalog.defaultModels.filter { model ->
-            model.id !in imageGenerationModelIds &&
+            !isImageGenerationModel(model) &&
                 File(modelsDir, model.fileName).let { it.isFile && it.length() > 0L }
         }.map { model ->
             val diskFile = File(modelsDir, model.fileName)

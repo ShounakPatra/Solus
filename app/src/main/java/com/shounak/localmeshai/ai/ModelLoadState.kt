@@ -125,10 +125,21 @@ sealed class ModelLoadState {
 }
 
 sealed class ShutdownResult {
-    object Success : ShutdownResult()
-    data class Failed(val error: Throwable) : ShutdownResult()
-    object TimedOut : ShutdownResult()
-    object StaleNoOp : ShutdownResult()
+    object Success : ShutdownResult() {
+        override fun toString(): String = "ShutdownResult.Success"
+    }
+    data class Failed(val error: Throwable) : ShutdownResult() {
+        override fun toString(): String {
+            val detail = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+            return "ShutdownResult.Failed($detail)"
+        }
+    }
+    object TimedOut : ShutdownResult() {
+        override fun toString(): String = "ShutdownResult.TimedOut"
+    }
+    object StaleNoOp : ShutdownResult() {
+        override fun toString(): String = "ShutdownResult.StaleNoOp"
+    }
 
     val isSuccess: Boolean get() = this is Success
     val isStaleNoOp: Boolean get() = this is StaleNoOp

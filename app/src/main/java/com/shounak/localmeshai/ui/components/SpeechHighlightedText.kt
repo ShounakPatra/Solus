@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,6 +27,70 @@ internal data class FormattedSegmentWithMap(
 )
 
 private val AURORA_CYAN = Color(0xFF38BDF8)
+
+@Immutable
+data class FindInChatHighlight(
+    val query: String = "",
+    val focusedMessageId: String? = null
+)
+
+val LocalFindInChatHighlight = compositionLocalOf { FindInChatHighlight() }
+val LocalCurrentBubbleMessageId = compositionLocalOf { "" }
+
+/**
+ * Returns every non-overlapping case-insensitive `[start, end)` substring match of [query] in [text].
+ */
+fun findSubstringRangesIgnoreCase(text: String, query: String): List<IntRange> {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty() || text.isEmpty()) return emptyList()
+    val ranges = ArrayList<IntRange>()
+    var index = text.indexOf(cleanQuery, startIndex = 0, ignoreCase = true)
+    while (index >= 0) {
+        val end = (index + cleanQuery.length).coerceAtMost(text.length)
+        ranges.add(index until end)
+        index = text.indexOf(cleanQuery, startIndex = index + cleanQuery.length, ignoreCase = true)
+    }
+    return ranges
+}
+
+fun applyFindInChatHighlights(
+    base: AnnotatedString,
+    query: String,
+    isFocusedMessage: Boolean
+): AnnotatedString {
+    val matches = findSubstringRangesIgnoreCase(base.text, query)
+    if (matches.isEmpty()) return base
+    val bgColor = if (isFocusedMessage) {
+        com.shounak.localmeshai.ui.theme.AccentBlue
+    } else {
+        com.shounak.localmeshai.ui.theme.AccentBlue.copy(alpha = 0.34f)
+    }
+    val fgColor = if (isFocusedMessage) {
+        Color(0xFF002B3B)
+    } else {
+        Color.Unspecified
+    }
+    return buildAnnotatedString {
+        append(base)
+        for (range in matches) {
+            addStyle(
+                style = SpanStyle(
+                    background = bgColor,
+                    color = fgColor,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                start = range.first,
+                end = range.last + 1
+            )
+        }
+    }
+}
+
+fun applyFindInChatHighlights(
+    text: String,
+    query: String,
+    isFocusedMessage: Boolean
+): AnnotatedString = applyFindInChatHighlights(AnnotatedString(text), query, isFocusedMessage)
 
 /**
  * Computes `[start, end)` character offsets within [displayText] for each [ModelAnswerSegment]
@@ -310,17 +376,30 @@ fun HighlightedMessageText(
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
     val reduceMotion = LocalWorkspaceVisuals.current.reduceMotion
+    val findHighlight = LocalFindInChatHighlight.current
+    val currentMessageId = LocalCurrentBubbleMessageId.current
+    val isFocusedMatch = findHighlight.query.isNotBlank() &&
+        currentMessageId.isNotEmpty() &&
+        findHighlight.focusedMessageId == currentMessageId
 
     val formatted = remember(text, linkColor) {
         formatMarkdownSegmentWithOffsetMap(text, linkColor)
     }
 
-    val annotatedText = remember(formatted, segmentRangeInDisplayText, highlightState, reduceMotion) {
+    val speechAnnotated = remember(formatted, segmentRangeInDisplayText, highlightState, reduceMotion) {
         applyAuroraSpeechHighlight(
             formatted = formatted,
             segmentRangeInDisplayText = segmentRangeInDisplayText,
             highlightState = highlightState,
             reduceMotion = reduceMotion
+        )
+    }
+
+    val annotatedText = remember(speechAnnotated, findHighlight.query, isFocusedMatch) {
+        applyFindInChatHighlights(
+            base = speechAnnotated,
+            query = findHighlight.query,
+            isFocusedMessage = isFocusedMatch
         )
     }
 

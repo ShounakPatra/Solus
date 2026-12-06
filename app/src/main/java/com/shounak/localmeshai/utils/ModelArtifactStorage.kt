@@ -322,15 +322,17 @@ class ModelArtifactStorage(val rootDir: File) {
             else -> ModelFormat.GGUF.name
         }
         val bundleFormat = ModelFormat.entries.firstOrNull { it.name.equals(formatStr, ignoreCase = true) } ?: ModelFormat.GGUF
+        val caps = manifest.capabilities ?: ModelCapabilities()
         val backend = when (bundleFormat) {
             ModelFormat.Onnx, ModelFormat.TensorFlowLite, ModelFormat.Safetensors -> bundleFormat.backendLabel
             ModelFormat.LiteRtLm -> "LiteRT-LM GPU"
             ModelFormat.MediaPipeTask -> "MediaPipe LLM CPU-safe"
-            ModelFormat.GGUF -> "llama.cpp GGUF"
+            ModelFormat.GGUF -> if (caps.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration) {
+                com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL
+            } else {
+                "llama.cpp GGUF"
+            }
         }
-
-        // Tensor validation belongs to the background queue; portable runtime policy can change between app versions.
-        val caps = manifest.capabilities ?: ModelCapabilities()
 
         val primaryName = mainArtifacts.firstOrNull()?.displayName?.substringBeforeLast('.')?.replace('-', ' ')?.replace('_', ' ') ?: sanitizedId
 

@@ -90,6 +90,64 @@ internal object ModelMemoryAssessment {
             estimate.requiredGiB, estimate.source, totalRamGiB, budget)
     }
 
+    fun checkAvailableRam(
+        availableBytes: Long,
+        lowMemory: Boolean,
+        modelBytes: Long,
+        format: ModelFormat? = null,
+        isNpuBackend: Boolean = false
+    ): Pair<Boolean, String> {
+        if (availableBytes <= 0L) {
+            return if (lowMemory) {
+                false to "Available RAM is critically low. Close background apps and try again."
+            } else {
+                true to ""
+            }
+        }
+        val requiredBytes = if (modelBytes > 0L) {
+            when {
+                format == ModelFormat.TensorFlowLite -> maxOf((modelBytes * 1.65).toLong(), modelBytes + 900L * 1024L * 1024L)
+                isNpuBackend -> maxOf((modelBytes * 1.32).toLong(), modelBytes + 800L * 1024L * 1024L)
+                else -> maxOf((modelBytes * 1.22).toLong(), modelBytes + 400L * 1024L * 1024L)
+            }
+        } else {
+            0L
+        }
+        if (lowMemory || (requiredBytes > 0L && availableBytes < requiredBytes)) {
+            val availGb = availableBytes / 1_000_000_000.0
+            val reqGb = (requiredBytes.coerceAtLeast(availableBytes)) / 1_000_000_000.0
+            val modelGb = modelBytes / 1_000_000_000.0
+            val suffix = when {
+                format == ModelFormat.TensorFlowLite ->
+                    " Raw .tflite models unpack weights in RAM during startup; prefer GGUF (Q4_K_M) or .litertlm on this device."
+                isNpuBackend ->
+                    " NPU compilation and KV buffers require extra free RAM; close background apps, lower context length, or switch backend to CPU/GGUF."
+                else -> ""
+            }
+            val msg = if (modelBytes > 0L) {
+                String.format(
+                    Locale.US,
+                    "Available RAM is critically low (%.2f GB free; %.2f GB needed to load this %.2f GB model safely). Close background apps and try again.%s",
+                    availGb,
+                    reqGb,
+                    modelGb,
+                    suffix
+                )
+            } else {
+                String.format(
+                    Locale.US,
+                    "Available RAM is critically low (%.2f GB free). Close background apps and try again.%s",
+                    availGb,
+                    suffix
+                )
+            }
+            return false to msg
+        }
+        return true to ""
+    }
+
+    internal fun parseDeclaredSizeBytes(text: String): Long? = sizeBytes(text)?.toLong()
+
     private fun sizeBytes(text: String): Double? {
         val match = Regex("""(?i)^\s*~?(\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|KB|MB|GB)\b""").find(text) ?: return null
         val units = match.groupValues[2].lowercase(Locale.ROOT)

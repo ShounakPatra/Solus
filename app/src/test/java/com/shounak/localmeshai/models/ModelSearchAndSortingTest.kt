@@ -33,10 +33,10 @@ class ModelSearchAndSortingTest {
         val second = createTestModel("second", "Second", ModelStatus.Downloading)
         val ordered = com.shounak.localmeshai.ui.screens.orderDownloadedModels(
             unchanged + first + second, used)
-        assertEquals(listOf("first", "second"), ordered.take(2).map { it.id })
+        assertEquals(listOf("failed", "first", "second"), ordered.take(3).map { it.id })
         assertEquals(
-            com.shounak.localmeshai.ui.screens.orderDownloadedModels(unchanged, used),
-            ordered.drop(2))
+            com.shounak.localmeshai.ui.screens.orderDownloadedModels(unchanged, used).drop(1),
+            ordered.drop(3))
     }
 
     @Test fun pausedDownloadKeepsItsPositionAboveDownloadedModels() {
@@ -60,8 +60,8 @@ class ModelSearchAndSortingTest {
         val usage = mapOf("current" to 200L, "previous" to 100L, "first" to 301L, "second" to 401L)
         fun order(used: Map<String, Long>) =
             com.shounak.localmeshai.ui.screens.orderDownloadedModels(models, used).map { it.id }
-        assertEquals(listOf("second", "first", "current", "previous", "failed"), order(usage))
-        assertEquals(listOf("previous", "second", "first", "current", "failed"),
+        assertEquals(listOf("failed", "second", "first", "current", "previous"), order(usage))
+        assertEquals(listOf("failed", "previous", "second", "first", "current"),
             order(usage + ("previous" to 500L)))
     }
 
@@ -81,7 +81,7 @@ class ModelSearchAndSortingTest {
         val blocked = createTestModel("blocked", "Blocked", ModelStatus.Blocked, 400L)
         val sorted = com.shounak.localmeshai.ui.screens.orderDownloadedModels(
             listOf(blocked, failed, ready), mapOf("ready" to 20L, "failed" to 500L, "blocked" to 600L))
-        assertEquals(listOf("ready", "failed", "blocked"), sorted.map { it.id })
+        assertEquals(listOf("failed", "ready", "blocked"), sorted.map { it.id })
         assertEquals("ready", com.shounak.localmeshai.ui.screens.orderDownloadedModels(
             listOf(blocked, ready), emptyMap()).first().id)
     }
@@ -96,10 +96,10 @@ class ModelSearchAndSortingTest {
         fun order(items: List<ModelInfo>, usage: Map<String, Long>) =
             com.shounak.localmeshai.ui.screens.orderDownloadedModels(items, usage).map { it.id }
         // Unloading does not erase recency; no active selection is needed to restore this order.
-        assertEquals(listOf("current", "previous", "failed", "other"), order(models, used))
+        assertEquals(listOf("failed", "current", "previous", "other"), order(models, used))
         val downloaded = other.copy(downloadedAt = 300L)
-        assertEquals(listOf("other", "current", "previous", "failed"), order(listOf(downloaded, previous, failed, current), used))
-        assertEquals(listOf("previous", "current", "failed", "other"), order(models, used + ("previous" to 400L)))
+        assertEquals(listOf("failed", "other", "current", "previous"), order(listOf(downloaded, previous, failed, current), used))
+        assertEquals(listOf("failed", "previous", "current", "other"), order(models, used + ("previous" to 400L)))
         assertEquals("other", order(listOf(previous, current, other), emptyMap()).first())
         assertFalse(order(listOf(current, other), used).contains("previous"))
     }

@@ -246,7 +246,8 @@ fun WorkspaceAccessibilitySection(hazeState: HazeState) {
 
 @Composable
 private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, onDismiss: () -> Unit) {
-    val preferences = WorkspacePreferences.get(LocalContext.current)
+    val ctx = LocalContext.current
+    val preferences = WorkspacePreferences.get(ctx)
     var selectedId by remember { mutableStateOf(models.first().id) }
     val selected = models.firstOrNull { it.id == selectedId } ?: models.first()
     var menu by remember { mutableStateOf(false) }
@@ -255,9 +256,15 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
     var temperature by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).temperature?.toString().orEmpty()) }
     var topP by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).topP?.toString().orEmpty()) }
     var topK by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).topK?.toString().orEmpty()) }
+    var backendPreference by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).backendPreference) }
     var error by remember { mutableStateOf<String?>(null) }
     val busy by ModelRuntimeCoordinator.isRuntimeBusy.collectAsState()
     val gguf = selected.bundle?.isGguf ?: selected.fileName.endsWith(".gguf", true)
+    val npuSnapshot by produceState<com.shounak.localmeshai.ai.NpuCapabilitySnapshot?>(initialValue = null, key1 = selectedId) {
+        value = withContext(Dispatchers.IO) {
+            com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(ctx, selectedId)
+        }
+    }
     val colors = MaterialTheme.colorScheme
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
 
@@ -389,6 +396,48 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                     colors = fieldColors
                 )
 
+                Text(
+                    text = "Backend override",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+                val demotedBackend = remember(selectedId, backendPreference) {
+                    com.shounak.localmeshai.utils.InitCrashGuard.getDemotedBackend(ctx, selectedId)
+                }
+                if (demotedBackend != null && backendPreference == null) {
+                    Text(
+                        text = "Auto-demoted to $demotedBackend after a previous native initialization crash. Select a backend below to override manually.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                    )
+                }
+                val npuLabel = npuSnapshot?.primaryBadgeLabel ?: "NPU"
+                val npuAvailable = npuSnapshot?.anyNpuSupported == true
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        null to "Global default",
+                        "AUTO" to "Auto",
+                        "NPU" to npuLabel,
+                        "VULKAN" to "GPU",
+                        "CPU" to "CPU (4 threads)"
+                    ).forEach { (prefValue, label) ->
+                        val chipEnabled = if (prefValue == "NPU") npuAvailable else true
+                        val isSelected = backendPreference == prefValue
+                        FilterChip(
+                            selected = isSelected,
+                            enabled = chipEnabled,
+                            onClick = { if (chipEnabled) backendPreference = prefValue },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                }
+
                 if (gguf) {
                     OutlinedTextField(
                         value = temperature,
@@ -452,6 +501,19 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                             try {
                                 fun integer(value: String) = if (value.isBlank()) null else value.toIntOrNull() ?: error("Enter a whole number")
                                 fun decimal(value: String) = if (value.isBlank()) null else value.toFloatOrNull() ?: error("Enter a valid number")
+                                if (backendPreference in setOf("NPU", "VULKAN", "GPU", "AUTO")) {
+                                    com.shounak.localmeshai.utils.InitCrashGuard.clearBackendFallback(
+                                        ctx,
+                                        selectedId,
+                                        if (backendPreference == "VULKAN" || backendPreference == "GPU") {
+                                            com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_GPU
+                                        } else if (backendPreference == "NPU") {
+                                            com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_NPU
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                }
                                 preferences.setProfile(
                                     selectedId,
                                     ModelProfile(
@@ -459,7 +521,8 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                                         integer(context),
                                         if (gguf) decimal(temperature) else null,
                                         if (gguf) decimal(topP) else null,
-                                        if (gguf) integer(topK) else null
+                                        if (gguf) integer(topK) else null,
+                                        backendPreference
                                     )
                                 )
                                 onDismiss()

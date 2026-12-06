@@ -35,12 +35,31 @@ internal object CrashLogSanitizer {
             .replace(IPV4_REGEX, "***.***.***.***")
     }
 
+    private val MODEL_FILE_PATH_EXT_REGEX = Regex("""(?i)\.(?:gguf|onnx|tflite|task|litertlm|safetensors|bin|zip)$""")
+
+    private fun looksLikeFilePathOrUri(value: String): Boolean {
+        if (value.startsWith("/") || value.startsWith("\\")) return true
+        if (value.startsWith("file://", ignoreCase = true) || value.startsWith("content://", ignoreCase = true)) return true
+        if (value.length >= 3 && value[1] == ':' && (value[2] == '\\' || value[2] == '/')) return true
+        if (value.contains('\\')) return true
+        if (!value.contains('/')) return false
+        return MODEL_FILE_PATH_EXT_REGEX.containsMatchIn(value) ||
+            value.contains("/storage/", ignoreCase = true) ||
+            value.contains("/data/", ignoreCase = true) ||
+            value.contains("/sdcard", ignoreCase = true) ||
+            value.contains("/mnt/", ignoreCase = true)
+    }
+
     fun sanitizeModelName(rawName: String?): String {
         if (rawName.isNullOrBlank()) return "Unknown"
-        val base = rawName.trim()
-            .substringAfterLast('/')
-            .substringAfterLast('\\')
-            .trim()
+        val trimmed = rawName.trim()
+        val base = if (looksLikeFilePathOrUri(trimmed)) {
+            trimmed.substringAfterLast('/')
+                .substringAfterLast('\\')
+                .trim()
+        } else {
+            trimmed
+        }
         return sanitize(base).ifBlank { "Unknown" }.take(64)
     }
 }

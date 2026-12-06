@@ -29,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.shounak.localmeshai.utils.CrashReport
 import com.shounak.localmeshai.utils.CrashReportManager
+import com.shounak.localmeshai.utils.ErrorClassifier
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.glassEffect
 import dev.chrisbanes.haze.HazeState
@@ -121,6 +122,10 @@ fun CrashPromptDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val explanation = remember(report.title, report.details) {
+                        ErrorClassifier.explainCrashReport(report.title, report.details)
+                    }
+
                     // Prompt description
                     Text(
                         text = "Solus captured the full crash debug log (logcat) and complete device hardware specs. Would you like to send this full report to our GitHub repo to help fix the issue?",
@@ -145,12 +150,12 @@ fun CrashPromptDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = report.title,
+                                    text = explanation.headline,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.error,
+                                    color = if (explanation.isMostReportedIssue) colors.primary else colors.error,
                                     modifier = Modifier.weight(1f),
-                                    maxLines = 8,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -166,6 +171,54 @@ fun CrashPromptDialog(
                                         color = if (report.isNativeCrash) colors.error else colors.primary
                                     )
                                 }
+                            }
+
+                            explanation.categoryBadge?.let { badgeText ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (explanation.isMostReportedIssue) {
+                                        colors.primary.copy(alpha = 0.14f)
+                                    } else {
+                                        colors.secondaryContainer.copy(alpha = 0.55f)
+                                    }
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (explanation.isMostReportedIssue) colors.primary else colors.onSecondaryContainer
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = explanation.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.surfaceContainerHighest.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "How to fix: ${explanation.recommendation}",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+
+                            if (report.title.isNotBlank() && !report.title.equals(explanation.headline, ignoreCase = true)) {
+                                Text(
+                                    text = "Captured error: ${report.title}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.error.copy(alpha = 0.85f),
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             // Toggle debug details preview
@@ -199,22 +252,16 @@ fun CrashPromptDialog(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = colors.surfaceContainerHighest.copy(alpha = 0.50f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 200.dp)
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Box(
+                                    Text(
+                                        text = report.details,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(10.dp)
-                                    ) {
-                                        Text(
-                                            text = report.details,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = colors.onSurfaceVariant
-                                        )
-                                    }
+                                            .padding(10.dp),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

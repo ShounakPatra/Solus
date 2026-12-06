@@ -69,6 +69,18 @@ internal object RuntimeSpeedTuner {
         else -> InferenceBackend.LITERT_CPU
     }
 
+    fun isGpuVetoed(context: Context, id: String, path: String): Boolean {
+        val prefs = context.getSharedPreferences("runtime_speed", Context.MODE_PRIVATE)
+        return prefs.getBoolean(gpuVetoKey(id, File(path)), false)
+    }
+
+    fun readLiteRtReceiptBackend(context: Context, id: String, path: String, tokens: Int?): String? {
+        val file = File(path)
+        val receipt = key(id, file, liteRtContextTokens(tokens, null), RuntimeExecutionPolicy.resolve(context, id).cpuThreads)
+        val prefs = context.getSharedPreferences("runtime_speed", Context.MODE_PRIVATE)
+        return prefs.getString("litert_$receipt", null)
+    }
+
     fun liteRtBackend(
         context: Context,
         id: String,
@@ -85,7 +97,7 @@ internal object RuntimeSpeedTuner {
             gpuVetoed = prefs.getBoolean(gpuVetoKey(id, file), false),
             gpuProbeBlocked = InitCrashGuard.isModelBlocked(context, "$id:speed:gpu:$receipt"),
             npuSupported = npuSupported,
-            npuBlocked = false
+            npuBlocked = InitCrashGuard.isBackendBlacklisted(context, id, InitCrashGuard.BACKEND_NPU)
         )
     }
 
@@ -105,7 +117,11 @@ internal object RuntimeSpeedTuner {
             val policy = RuntimeExecutionPolicy.resolve(context, model.id)
             check(!policy.isPowerSaveMode) { "Turn off power saving before tuning speed." }
             val maximum = if (policy.isLowRam) 2 else minOf(Runtime.getRuntime().availableProcessors(), 6)
-            val candidates = listOf(2, 4, 6).filter { it <= maximum }.ifEmpty { listOf(1) }
+            val candidates = if (format == ModelFormat.LiteRtLm) {
+                listOf(2, 4).filter { it <= maximum }.ifEmpty { listOf(1) }
+            } else {
+                listOf(2, 4, 6).filter { it <= maximum }.ifEmpty { listOf(1) }
+            }
             val requestedContext = com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(model.id).contextTokens
             val tokens = if (format == ModelFormat.LiteRtLm) liteRtContextTokens(requestedContext, model.effectiveContextWindowTokens)
                 else GgufExecutionProfile.resolve(context, model.name, model.size, requestedContext, "CPU").contextTokens
@@ -122,8 +138,18 @@ internal object RuntimeSpeedTuner {
             val receipt = key(model.id, file, tokens, best.threads)
             var gpuNote = ""
             if (format == ModelFormat.LiteRtLm) {
-                val npuSnapshot = NpuCapabilityDetector.detect(context, model.id)
-                if (npuSnapshot.litertLm.supported) {
+                val routing = LiteRtBackendRouter.resolveForModel(
+                    context = context,
+                    modelId = model.id,
+                    modelPath = file.absolutePath,
+                    detectedFormat = format,
+                    configuredContextWindow = tokens,
+                    globalOrOverridePreference = "AUTO",
+                    capabilities = model.bundle?.capabilities ?: model.downloadSpec?.capabilities,
+                    bundle = model.bundle
+                )
+                val npuSnapshot = routing.npuSnapshot
+                if (routing.canTryNpu) {
                     ensureActive()
                     progress("Validating and timing ${npuSnapshot.primaryBadgeLabel}…")
                     try {
@@ -179,19 +205,21 @@ internal object RuntimeSpeedTuner {
         backendOverride: InferenceBackend? = null
     ): Sample {
         val kind = backendOverride ?: if (gpu) InferenceBackend.LITERT_GPU else InferenceBackend.LITERT_CPU
+        val boundedThreads = threads.coerceIn(RuntimeExecutionPolicy.MIN_CPU_THREADS, RuntimeExecutionPolicy.MAX_LITERT_CPU_THREADS)
         val backend = when (kind) {
             InferenceBackend.LITERT_NPU -> Backend.NPU(context.applicationInfo.nativeLibraryDir.orEmpty())
             InferenceBackend.LITERT_GPU -> Backend.GPU()
-            InferenceBackend.LITERT_CPU, InferenceBackend.MEDIAPIPE -> Backend.CPU(threads)
+            InferenceBackend.LITERT_CPU, InferenceBackend.MEDIAPIPE -> Backend.CPU(boundedThreads)
         }
         val cache = LiteRtRuntimeCache.prepare(context, guardId, kind, file.absolutePath)
         val times = mutableListOf<Double>()
         val answers = mutableListOf<String>()
-        if (kind == InferenceBackend.LITERT_NPU) {
-            InitCrashGuard.markNpuInitStarted(context, guardId)
-        } else {
-            InitCrashGuard.markInitStarted(context, guardId, if (gpu) InitCrashGuard.BACKEND_GPU else InitCrashGuard.BACKEND_CPU)
+        val guardBackend = when (kind) {
+            InferenceBackend.LITERT_NPU -> InitCrashGuard.BACKEND_NPU
+            InferenceBackend.LITERT_GPU -> InitCrashGuard.BACKEND_GPU
+            else -> InitCrashGuard.BACKEND_CPU
         }
+        InitCrashGuard.markBackendInitStarted(context, guardId, guardBackend)
         var succeeded = false
         try {
             Engine(EngineConfig(modelPath = file.absolutePath, backend = backend, maxNumTokens = tokens, cacheDir = cache.absolutePath)).use { engine ->
@@ -221,20 +249,12 @@ internal object RuntimeSpeedTuner {
                     }
                 }
             }
-            if (kind == InferenceBackend.LITERT_NPU) {
-                InitCrashGuard.markNpuInitSucceeded(context, guardId)
-            } else {
-                InitCrashGuard.markInitSucceeded(context, guardId)
-            }
+            InitCrashGuard.markBackendInitSucceeded(context, guardId, guardBackend)
             succeeded = true
             return Sample(threads, times.sorted()[times.size / 2], answers)
         } finally {
             if (!succeeded) {
-                if (kind == InferenceBackend.LITERT_NPU) {
-                    InitCrashGuard.markNpuInitFailed(context, guardId)
-                } else {
-                    InitCrashGuard.markInitFailed(context, guardId)
-                }
+                InitCrashGuard.markBackendInitFailed(context, guardId, guardBackend)
             }
             LiteRtRuntimeCache.release(context, cache)
         }

@@ -47,8 +47,11 @@ internal object PortableModelBundle {
         val pipeline = pipelineFile.takeIf { it.isFile }?.let(::json)
         val tflite = if (expected == ModelFormat.TensorFlowLite) TfliteExportInspector.file(primary) else null
         val configFile = companion("config.json")
-        if (expected == ModelFormat.Onnx && pipeline == null && !configFile.isFile) {
+        val isMiniT2iFile = primary.name.equals("minit2i.onnx", ignoreCase = true) ||
+            logicalName.substringAfterLast('/').equals("minit2i.onnx", ignoreCase = true)
+        if (expected == ModelFormat.Onnx && pipeline == null && (!configFile.isFile || isMiniT2iFile)) {
             val t2iSpec = OnnxBundleValidation.inspectSingleGraphT2i(primary)
+                ?: if (isMiniT2iFile) com.shounak.localmeshai.ai.image.OnnxT2iCatalog.defaultMiniT2iGraphSpec() else null
             if (t2iSpec != null) {
                 OnnxBundleValidation.validate(primary, companions, logicalPath = logicalName)
                 val vocabFile = companion("vocab.json")
@@ -141,8 +144,10 @@ internal object PortableModelBundle {
         fun file(name: String) = companions[name] ?: File(primary.parentFile, name)
         val configFile = file("config.json")
         val pipelineFile = file("model_index.json")
-        if (expected == ModelFormat.Onnx && !pipelineFile.isFile && !configFile.isFile) {
+        val isMiniT2iFile = primary.name.equals("minit2i.onnx", ignoreCase = true)
+        if (expected == ModelFormat.Onnx && !pipelineFile.isFile && (!configFile.isFile || isMiniT2iFile)) {
             val t2iSpec = OnnxBundleValidation.inspectSingleGraphT2i(primary)
+                ?: if (isMiniT2iFile) com.shounak.localmeshai.ai.image.OnnxT2iCatalog.defaultMiniT2iGraphSpec() else null
             if (t2iSpec != null) {
                 if (!file("vocab.json").isFile && !file("tokenizer.json").isFile) {
                     return com.shounak.localmeshai.models.LoadRestriction(
@@ -210,14 +215,33 @@ internal object PortableModelBundle {
             val root = PortableModelProfile.root(file)
             val configFile = File(root, "config.json")
             val pipelineFile = File(root, "model_index.json")
-            if (!configFile.isFile && !pipelineFile.isFile && bundle.format != ModelFormat.TensorFlowLite) return bundle
-            val config = configFile.takeIf { it.isFile }?.let(::json) ?: PortableModelProfile.config(file)
-            val task = PortableModelProfile.task(config, pipelineFile.takeIf { it.isFile }?.let(::json))
+            val isSingleGraphT2i = bundle.format == ModelFormat.Onnx && !pipelineFile.isFile &&
+                (bundle.id == com.shounak.localmeshai.ai.image.OnnxT2iCatalog.MINIT2I_MODEL_ID ||
+                    file.name.equals("minit2i.onnx", ignoreCase = true) ||
+                    OnnxBundleValidation.inspectSingleGraphT2i(file) != null)
+            if (!configFile.isFile && !pipelineFile.isFile && bundle.format != ModelFormat.TensorFlowLite && !isSingleGraphT2i) return bundle
             val companions = bundle.mainArtifacts.mapNotNull { artifact ->
                 val source = artifact.source as? com.shounak.localmeshai.models.ArtifactSource.AppManaged ?: return@mapNotNull null
                 val component = File(source.path)
                 component.relativeTo(root).invariantSeparatorsPath to component
             }.toMap()
+            if (isSingleGraphT2i) {
+                val old = bundle.loadRestriction
+                val restriction = if (old == null || old.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility)
+                    runtimeRestriction(file, bundle.format, companions) else old
+                return bundle.copy(
+                    capabilities = bundle.capabilities.copy(
+                        task = com.shounak.localmeshai.models.ModelTask.ImageGeneration,
+                        chatTemplate = null,
+                        supportsText = false,
+                        supportsVision = false,
+                        supportsAudio = false
+                    ),
+                    loadRestriction = restriction
+                )
+            }
+            val config = configFile.takeIf { it.isFile }?.let(::json) ?: PortableModelProfile.config(file)
+            val task = PortableModelProfile.task(config, pipelineFile.takeIf { it.isFile }?.let(::json))
             val old = bundle.loadRestriction
             val restriction = if (old == null || old.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility)
                 runtimeRestriction(file, bundle.format, companions) else old

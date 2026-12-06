@@ -126,19 +126,19 @@ object ModelRuntimeCoordinator {
     suspend fun <T> withRuntime(owner: ModelRuntimeOwner, block: suspend () -> T): T =
         withContext(Dispatchers.IO) {
             operations.withLock {
-                val (previousReg, callbackToFire) = run {
+                val (previousOwner, previousReg, callbackToFire) = run {
                     val current = synchronized(lock) { activeOwner }
                     if (current != null && current != owner) {
                         val reg = synchronized(lock) { registrations[current] }
-                        Pair(reg, reg?.onReleased to reg?.token)
+                        Triple(current, reg, reg?.onReleased to reg?.token)
                     } else {
-                        Pair(null, null)
+                        Triple(null, null, null)
                     }
                 }
 
                 if (previousReg != null) {
                     previousReg.stop()
-                    val shutdownResult = withTimeoutOrNull(10_000L) {
+                    val shutdownResult = withTimeoutOrNull(25_000L) {
                         try {
                             previousReg.release()
                         } catch (e: Throwable) {
@@ -146,10 +146,19 @@ object ModelRuntimeCoordinator {
                         }
                     } ?: ShutdownResult.TimedOut
 
-                    if (shutdownResult !is ShutdownResult.Success) {
-                        throw IllegalStateException(
-                            "Failed to transition runtime to $owner: releasing previous owner failed with $shutdownResult"
+                    when (shutdownResult) {
+                        is ShutdownResult.Success, is ShutdownResult.StaleNoOp -> Unit
+                        is ShutdownResult.TimedOut -> throw IllegalStateException(
+                            "Timed out unloading the previous ${previousOwner ?: "active"} model before switching to $owner. Please wait a moment or restart Solus and try again."
                         )
+                        is ShutdownResult.Failed -> {
+                            val detail = shutdownResult.error.message?.takeIf { it.isNotBlank() }
+                                ?: shutdownResult.error.javaClass.simpleName
+                            throw IllegalStateException(
+                                "Could not switch from ${previousOwner ?: "previous model"} to $owner: $detail",
+                                shutdownResult.error
+                            )
+                        }
                     }
                 }
 
@@ -346,7 +355,7 @@ object ModelRuntimeCoordinator {
             var aggregateResult: ShutdownResult = ShutdownResult.Success
 
             for ((owner, target) in targets) {
-                val res = withTimeoutOrNull(10_000L) {
+                val res = withTimeoutOrNull(25_000L) {
                     try {
                         target.release()
                     } catch (e: Throwable) {
@@ -354,7 +363,7 @@ object ModelRuntimeCoordinator {
                     }
                 } ?: ShutdownResult.TimedOut
 
-                if (res !is ShutdownResult.Success) {
+                if (res !is ShutdownResult.Success && res !is ShutdownResult.StaleNoOp) {
                     if (aggregateResult is ShutdownResult.Success) {
                         aggregateResult = res
                     }
@@ -374,10 +383,17 @@ object ModelRuntimeCoordinator {
         }
     }
 
-    suspend fun releaseAll(): ShutdownResult = withContext(Dispatchers.IO) {
-        // 1. Signal stop to all registered runtimes outside operationGate
+    suspend fun releaseAll(
+        excludingOwner: ModelRuntimeOwner? = null
+    ): ShutdownResult = withContext(Dispatchers.IO) {
+        // 1. Signal stop to registered runtimes outside operationGate
         val targets = synchronized(lock) {
-            registrations.values.toList()
+            registrations.entries
+                .filter { (owner, _) -> excludingOwner == null || owner != excludingOwner }
+                .map { it.value }
+        }
+        if (targets.isEmpty()) {
+            return@withContext ShutdownResult.Success
         }
         targets.forEach { it.stop() }
 
@@ -387,7 +403,7 @@ object ModelRuntimeCoordinator {
             var aggregateResult: ShutdownResult = ShutdownResult.Success
 
             for (target in targets) {
-                val res = withTimeoutOrNull(10_000L) {
+                val res = withTimeoutOrNull(25_000L) {
                     try {
                         target.release()
                     } catch (e: Throwable) {
@@ -395,7 +411,7 @@ object ModelRuntimeCoordinator {
                     }
                 } ?: ShutdownResult.TimedOut
 
-                if (res !is ShutdownResult.Success) {
+                if (res !is ShutdownResult.Success && res !is ShutdownResult.StaleNoOp) {
                     if (aggregateResult is ShutdownResult.Success) {
                         aggregateResult = res
                     }
@@ -406,8 +422,10 @@ object ModelRuntimeCoordinator {
 
             if (aggregateResult is ShutdownResult.Success) {
                 synchronized(lock) {
-                    activeOwner = null
-                    _isRuntimeBusy.value = false
+                    if (excludingOwner == null || activeOwner != excludingOwner) {
+                        activeOwner = null
+                        _isRuntimeBusy.value = false
+                    }
                 }
             }
 

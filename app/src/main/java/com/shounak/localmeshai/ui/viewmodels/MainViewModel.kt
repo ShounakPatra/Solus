@@ -98,7 +98,7 @@ sealed interface HfResolutionUiState {
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val modelDownloader = ModelDownloader(application)
-    
+
     private val _selectedTextModelPath = MutableStateFlow<String?>(null)
     val selectedTextModelPath = _selectedTextModelPath.asStateFlow()
 
@@ -408,6 +408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val ctx = if (bundleRes.contextLength > 0) bundleRes.contextLength else (model.contextWindowTokens ?: 2048)
                             val updatedBundle = resolvedBundle.copy(
                                 capabilities = c,
+                                backend = bundleRes.backendLabel,
                                 contextLength = ctx
                             )
                             InspectedBundleOutcome(
@@ -415,7 +416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 capabilities = c,
                                 contextLength = ctx,
                                 loadRestriction = resolvedBundle.loadRestriction,
-                                isMultimodal = c.isMediaModel,
+                                isMultimodal = c.supportsVision || c.supportsAudio,
                                 isValid = true
                             )
                         } else {
@@ -916,6 +917,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val inFlightValidations = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val validatedArtifactGenerations = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val adoptedCustomIdsByCatalogId = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
     private val latestSnapshotGenerations = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val inFlightValidationJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val startupRecoveryDeferred = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -1028,6 +1030,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
             }
+            runCatching { com.shounak.localmeshai.data.StartupCoordinator.getInstance(getApplication()).awaitCrashGuardChecked() }
             checkPendingCrashReport()
             refreshCrashReports()
         }
@@ -1238,8 +1241,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 progress = 1f, downloadedBytes = snapshot?.downloadedBytes ?: target.length(),
                 downloadedAt = snapshot?.downloadedAt?.takeIf { it > 0 } ?: target.lastModified())
         }
+        val restoredById = restored.associateBy { it.id }
+        val catalogWithRestored = catalog.map { restoredById[it.id] ?: it }
+        val reconciliation = com.shounak.localmeshai.utils.CatalogImportDeduplicator.reconcileCatalogAndCustom(
+            catalogModels = catalogWithRestored,
+            customModels = custom
+        )
+        adoptedCustomIdsByCatalogId.clear()
+        adoptedCustomIdsByCatalogId.putAll(reconciliation.adoptedCustomIdsByCatalogId)
+        val adoptedCustomIds = reconciliation.adoptedCustomIdsByCatalogId.values.flatten().toSet()
+        val adoptedCatalogUpdates = reconciliation.adoptedCatalogModels.filter {
+            it.id in restoredById || it.id in reconciliation.adoptedCustomIdsByCatalogId
+        }
         withContext(Dispatchers.Main.immediate) {
-            for (model in custom + restored) {
+            if (adoptedCustomIds.isNotEmpty()) {
+                availableModels.removeAll { it.id in adoptedCustomIds }
+            }
+            for (model in reconciliation.unmatchedCustomModels + adoptedCatalogUpdates) {
                 if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isModelDeletionPendingOrCompleted(model.id) ||
                     com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(model.id)) continue
                 val namedModel = withSavedModelName(model)
@@ -1253,7 +1271,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun validateModel(model: ModelInfo, prioritize: Boolean = false): ModelInfo {
         val target = model.bundle?.mainArtifacts?.firstOrNull()?.source?.let {
             (it as? ArtifactSource.AppManaged)?.path?.let(::File)
-        } ?: modelDownloader.getTargetFile(model.id, model.fileName, model.packageType)
+        } ?: model.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+            ?: modelDownloader.getTargetFile(model.id, model.fileName, model.packageType)
         val revision = getArtifactRevision(model, target)
         if (!revision.contains(":opaque:") && !ModelArtifactStorage.isRecoveryRequired(model.id)) {
             verifiedModels["${model.id}:$revision"]?.let { verified ->
@@ -1790,6 +1809,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
                 if (result.isSuccess) {
+                    val adoptedCustomIds = adoptedCustomIdsByCatalogId.remove(model.id).orEmpty()
+                    if (adoptedCustomIds.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            for (adoptedId in adoptedCustomIds) {
+                                runCatching { customModelStore.removeResult(adoptedId) }
+                                runCatching { DownloadStateStore.remove(adoptedId) }
+                                runCatching {
+                                    val adoptedDir = modelDownloader.artifactStorage.getModelDir(adoptedId, create = false)
+                                    if (adoptedDir.exists()) adoptedDir.deleteRecursively()
+                                }
+                                runCatching {
+                                    val adoptedStaging = modelDownloader.artifactStorage.getStagingDir(adoptedId)
+                                    if (adoptedStaging.exists()) adoptedStaging.deleteRecursively()
+                                }
+                            }
+                        }
+                    }
                     unsafeInitOverrideIds.remove(model.id)
                     val shouldRemoveFromStore = model.isCustom || model.isStorageImport || model.id.startsWith("custom_")
                     if (shouldRemoveFromStore) {
@@ -1979,7 +2015,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext Result.failure(IllegalArgumentException("Imported bundle has no main artifacts"))
         }
 
-        val effectiveType = if (bundle.capabilities.isMediaModel) ModelType.Vision else ModelType.Text
+        val effectiveType = if (bundle.capabilities.supportsVision || bundle.capabilities.supportsAudio) ModelType.Vision else ModelType.Text
         val sizeMb = bundle.totalSizeBytes / (1024 * 1024)
         val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
 
@@ -2264,6 +2300,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun handleExistingImportMatch(
+        existing: ModelInfo,
+        sheetSessionId: String
+    ): Result<ModelInfo> {
+        if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(existing.id)) {
+            return Result.failure(IllegalStateException("Model is currently undergoing removal."))
+        }
+        return getSubmissionLock(existing.id).withLock {
+            val latest = availableModels.firstOrNull { it.id == existing.id } ?: existing
+            when (latest.status) {
+                ModelStatus.Available -> {
+                    Result.failure(IllegalStateException("'${latest.cleanDisplayName}' is already available in Model Manager."))
+                }
+                ModelStatus.Downloading -> {
+                    Result.success(latest)
+                }
+                ModelStatus.Paused -> {
+                    withContext(Dispatchers.Main.immediate) {
+                        resumeDownload(latest.id)
+                    }
+                    Result.success(latest)
+                }
+                else -> {
+                    hideModelForSession(sheetSessionId, latest.id, isNewModel = false)
+                    try {
+                        val downloadRes = withContext(Dispatchers.Main.immediate) {
+                            startDownload(latest.id)
+                        }
+                        downloadRes.getOrThrow()
+                        Result.success(latest)
+                    } catch (e: Exception) {
+                        unhideModel(latest.id)
+                        Result.failure(e)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun registerAndDownloadHuggingFaceSpec(
         repoInfo: ResolvedRepoInfo,
         variant: ModelVariant,
@@ -2282,6 +2357,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val modelId = CustomModelStore.generateCustomModelId(identityKey, effectiveType)
         if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(modelId)) {
             return@withContext Result.failure(IllegalStateException("Model is currently undergoing removal."))
+        }
+
+        val downloadSpec = HuggingFaceModelResolver.createDownloadSpec(repoInfo, variant, modelId, selectedProjector)
+        val firstSpecArtifact = downloadSpec.artifacts.firstOrNull()
+        val matchedExisting = com.shounak.localmeshai.utils.CatalogImportDeduplicator.findMatch(
+            models = availableModels.toList(),
+            candidateUrl = firstSpecArtifact?.downloadUrl,
+            candidateRepo = repoInfo.repoId,
+            candidateFileName = firstSpecArtifact?.fileName,
+            candidateSha256 = firstSpecArtifact?.expectedSha256
+        )
+        if (matchedExisting != null && matchedExisting.id != modelId) {
+            return@withContext handleExistingImportMatch(matchedExisting, sheetSessionId)
         }
 
         getSubmissionLock(modelId).withLock {
@@ -2307,7 +2395,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val isNewModel = existingModel == null
-            val downloadSpec = HuggingFaceModelResolver.createDownloadSpec(repoInfo, variant, modelId, selectedProjector)
             try {
                 com.shounak.localmeshai.utils.ModelImportPreflight.check(downloadSpec,
                     appSettingsData.value.huggingFaceToken.ifBlank { null })
@@ -2324,6 +2411,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
 
             val cleanVariantName = ModelInfo.stripRecommendedTag(variant.name)
+            val isDiffusionGguf = downloadSpec.effectiveFormat == ModelFormat.GGUF &&
+                (variant.isImageDiffusion || downloadSpec.capabilities.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration)
+            val effectiveBackend = if (isDiffusionGguf) {
+                com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL
+            } else {
+                downloadSpec.effectiveFormat.backendLabel
+            }
+            val effectiveDescription = if (isDiffusionGguf) {
+                "Image • $effectiveBackend model from ${repoInfo.repoId}"
+            } else {
+                "Hugging Face model from ${repoInfo.repoId} (${variant.mainFiles.size} file${if (variant.mainFiles.size > 1) "s" else ""})"
+            }
             val definition = CustomModelDefinition(
                 id = modelId,
                 name = cleanVariantName,
@@ -2331,8 +2430,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 type = effectiveType,
                 fileName = firstArtifact.fileName,
                 packageType = ModelPackage.SingleFile,
-                description = "Hugging Face model from ${repoInfo.repoId} (${variant.mainFiles.size} file${if (variant.mainFiles.size > 1) "s" else ""})",
-                backend = downloadSpec.effectiveFormat.backendLabel,
+                description = effectiveDescription,
+                backend = effectiveBackend,
                 downloadSpec = downloadSpec
             )
 
@@ -2473,6 +2572,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val id = CustomModelStore.generateCustomModelId(normalizedUrl, effectiveType)
         val portableSpec = if (portableFormat != null) HuggingFaceModelResolver.createDirectPortableSpec(normalizedUrl, id, sha256) else null
+        val matchedExisting = com.shounak.localmeshai.utils.CatalogImportDeduplicator.findMatch(
+            models = availableModels.toList(),
+            candidateUrl = normalizedUrl,
+            candidateRepo = com.shounak.localmeshai.utils.CatalogImportDeduplicator.extractHuggingFaceRepo(normalizedUrl),
+            candidateFileName = fileName,
+            candidateSha256 = sha256
+        )
+        if (matchedExisting != null && matchedExisting.id != id) {
+            return handleExistingImportMatch(matchedExisting, sheetSessionId)
+        }
         if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(id)) {
             return Result.failure(IllegalStateException("Model is currently undergoing removal."))
         }
@@ -2637,8 +2746,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         inFlightValidationJobs[current.id]?.cancel()
                         inFlightValidationJobs[current.id] = viewModelScope.launch(Dispatchers.IO) {
                             val bundle = modelDownloader.artifactStorage.getPublishedBundle(current.id) ?: current.bundle
+                            val isPublishedDiffusionGguf = bundle?.format == ModelFormat.GGUF &&
+                                bundle.capabilities.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration
+                            val updatedBackend = if (isPublishedDiffusionGguf) {
+                                com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL
+                            } else {
+                                current.backend
+                            }
+                            if (isPublishedDiffusionGguf &&
+                                current.id.startsWith("custom_") &&
+                                current.backend != updatedBackend
+                            ) {
+                                runCatching {
+                                    customModelStore.getById(current.id)?.let { existingDef ->
+                                        customModelStore.add(
+                                            existingDef.copy(
+                                                backend = updatedBackend,
+                                                description = "Image • $updatedBackend model",
+                                                bundle = bundle
+                                            ),
+                                            isExplicitReimport = true
+                                        )
+                                    }
+                                }
+                            }
                             val acquired = current.copy(status = ModelStatus.Available, progress = 1f,
                                 localPath = snapshot.localPath ?: current.localPath, bundle = bundle,
+                                backend = updatedBackend,
                                 downloadedBytes = snapshot.downloadedBytes, totalBytes = snapshot.totalBytes,
                                 downloadedAt = snapshot.downloadedAt, bytesPerSecond = 0L, errorMessage = null)
                             val accepted = withContext(Dispatchers.Main.immediate) {

@@ -14,7 +14,11 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.genai.llminference.AudioModelOptions
@@ -244,7 +248,7 @@ class VisionInferenceManager(context: Context) {
         bundle: ModelBundle? = null,
         initialThinkingPreference: Boolean = false,
         warmStart: Boolean = true
-    ) {
+    ) = withContext(Dispatchers.IO) {
         profileModelId = modelId.ifBlank { bundle?.id ?: File(modelPath).nameWithoutExtension }
         val configuredContextWindow = contextWindowTokens
 
@@ -267,8 +271,8 @@ class VisionInferenceManager(context: Context) {
         activeModelLease = modelLease
         try {
             AppCacheCleaner.clearAppCache(context)
-            this.initialThinkingPreference = initialThinkingPreference
-            this.warmStartLoad = warmStart
+            this@VisionInferenceManager.initialThinkingPreference = initialThinkingPreference
+            this@VisionInferenceManager.warmStartLoad = warmStart
             configuredCapabilities = ModelCapabilitySnapshot(
                 effectiveId,
                 ModelCapabilitySnapshot.revision(bundle, modelPath),
@@ -410,39 +414,57 @@ class VisionInferenceManager(context: Context) {
             detectedFormat == ModelFormat.LiteRtLm -> {
                 val resolvedModelPath = effectiveFile?.absolutePath ?: modelPath
                 val modelIdForLiteRt = modelId.ifBlank { bundle?.id ?: effectiveFile?.nameWithoutExtension.orEmpty() }
-                val npuSnapshot = NpuCapabilityDetector.detect(context, modelIdForLiteRt)
-                val canTryLiteRtNpu = npuSnapshot.litertLm.supported
                 val appSettings = AppSettings.getInstance(context)
-                val pref = appSettings.settings.value.llamaBackendPreference.uppercase()
-                var blockedAutoLoad = false
-                val inferenceBackend = when (pref) {
-                    "CPU" -> InferenceBackend.LITERT_CPU
-                    "NPU" -> when {
-                        canTryLiteRtNpu -> InferenceBackend.LITERT_NPU
-                        DeviceUtils.supportsLiteRtLmGpu() -> InferenceBackend.LITERT_GPU
-                        else -> InferenceBackend.LITERT_CPU
-                    }
-                    "VULKAN", "GPU" -> InferenceBackend.LITERT_GPU
-                    else -> if (InitCrashGuard.isModelBlocked(context, modelIdForLiteRt)) {
-                        blockedAutoLoad = true
-                        InferenceBackend.LITERT_CPU
-                    }
-                        else RuntimeSpeedTuner.liteRtBackend(context, modelIdForLiteRt, resolvedModelPath, configuredContextWindow, canTryLiteRtNpu)
-                }
-                val canRetryOnCpu = DeviceUtils.canUseGemma4LiteRtCpuFallback(
+                val globalPref = appSettings.settings.value.llamaBackendPreference.uppercase()
+                val routing = LiteRtBackendRouter.resolveForModel(
                     context = context,
                     modelId = modelIdForLiteRt,
-                    modelName = effectiveName,
-                    modelSize = modelSize,
-                    fileName = effectiveFile?.name.orEmpty(),
-                    isMultimodalLiteRt = true
+                    modelPath = resolvedModelPath,
+                    detectedFormat = detectedFormat,
+                    configuredContextWindow = configuredContextWindow,
+                    globalOrOverridePreference = globalPref,
+                    capabilities = configuredCapabilities?.capabilities,
+                    bundle = bundle
                 )
+                routing.nativeInfo?.let { native ->
+                    configuredCapabilities = configuredCapabilities?.let { snap ->
+                        snap.copy(
+                            capabilities = snap.capabilities.copy(
+                                supportedBackends = native.supportedBackends.ifEmpty { snap.capabilities.supportedBackends },
+                                npuBrand = native.npuBrand ?: snap.capabilities.npuBrand,
+                                npuSocName = native.socName ?: snap.capabilities.npuSocName,
+                                hasSpeculativeDecodingSupport = snap.capabilities.hasSpeculativeDecodingSupport || native.hasSpeculativeDecodingSupport
+                            )
+                        )
+                    }
+                }
+                val npuSnapshot = routing.npuSnapshot
+                val pref = routing.effectivePreference
+                val blockedAutoLoad = InitCrashGuard.isModelBlocked(context, modelIdForLiteRt)
+                val inferenceBackend = if (blockedAutoLoad && pref == "AUTO") {
+                    InferenceBackend.LITERT_CPU
+                } else {
+                    routing.backend
+                }
                 if (InitCrashGuard.isModelBlocked(context, modelIdForLiteRt) && (!allowUnsafeOverride || !InitCrashGuard.isRetryAuthorized(context, modelIdForLiteRt))) {
                     throw IllegalStateException(InitCrashGuard.blockedModelMessage())
                 }
                 // Only an authorised Try Anyway reaches here; keep the GPU tune unless the recorded crash was a GPU attempt.
                 if (blockedAutoLoad && InitCrashGuard.blockedCrashMayHaveUsedGpu(context, modelIdForLiteRt)) {
                     RuntimeSpeedTuner.recordGpuFailure(context, modelIdForLiteRt, resolvedModelPath)
+                }
+                if (!allowUnsafeOverride) {
+                    val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                        context = context,
+                        modelPath = resolvedModelPath,
+                        modelSize = modelSize,
+                        bundle = bundle,
+                        format = ModelFormat.LiteRtLm,
+                        isNpuBackend = inferenceBackend == InferenceBackend.LITERT_NPU
+                    )
+                    if (!ramOk) {
+                        throw IllegalStateException(ramReason)
+                    }
                 }
                 if (!allowUnsafeOverride && inferenceBackend == InferenceBackend.LITERT_GPU) {
                     val (allowed, reason) = DeviceUtils.canInitializeLiteRtLm(
@@ -461,19 +483,27 @@ class VisionInferenceManager(context: Context) {
                     }
                 }
                 var loadedBackend = inferenceBackend
+                val allowAutoFallback = pref in setOf("AUTO", "NPU", "GPU", "VULKAN")
                 try {
                     initializeLiteRtLm(resolvedModelPath, modelIdForLiteRt, loadedBackend, audioInputAvailable, configuredContextWindow)
                 } catch (failure: Exception) {
                     if (failure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null) throw failure
                     if (loadedBackend == InferenceBackend.LITERT_NPU && (pref == "AUTO" || pref == "NPU")) {
                         Log.w(TAG, "Vision LiteRT-LM NPU init failed; falling back to GPU -> CPU", failure)
+                        val gpuSafe = DeviceUtils.supportsLiteRtLmGpu() &&
+                            !InitCrashGuard.isBackendBlacklisted(context, modelIdForLiteRt, InitCrashGuard.BACKEND_GPU) &&
+                            !RuntimeSpeedTuner.isGpuVetoed(context, modelIdForLiteRt, resolvedModelPath) &&
+                            !InitCrashGuard.blockedCrashMayHaveUsedGpu(context, modelIdForLiteRt)
+                        InitCrashGuard.recordBackendDemotion(
+                            context = context,
+                            modelId = modelIdForLiteRt,
+                            failedBackend = InitCrashGuard.BACKEND_NPU,
+                            gpuSafe = gpuSafe,
+                            fromNativeCrash = false
+                        )
                         liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                         liteRtCacheDir = null
-                        val nextBackend = if (DeviceUtils.supportsLiteRtLmGpu() && !InitCrashGuard.blockedCrashMayHaveUsedGpu(context, modelIdForLiteRt)) {
-                            InferenceBackend.LITERT_GPU
-                        } else {
-                            InferenceBackend.LITERT_CPU
-                        }
+                        val nextBackend = if (gpuSafe) InferenceBackend.LITERT_GPU else InferenceBackend.LITERT_CPU
                         loadedBackend = nextBackend
                         warmupMs = 0
                         try {
@@ -482,15 +512,29 @@ class VisionInferenceManager(context: Context) {
                             if (gpuOrCpuFailure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null ||
                                 loadedBackend != InferenceBackend.LITERT_GPU) throw gpuOrCpuFailure
                             RuntimeSpeedTuner.recordGpuFailure(context, modelIdForLiteRt, resolvedModelPath)
+                            InitCrashGuard.recordBackendDemotion(
+                                context = context,
+                                modelId = modelIdForLiteRt,
+                                failedBackend = InitCrashGuard.BACKEND_GPU,
+                                gpuSafe = false,
+                                fromNativeCrash = false
+                            )
                             liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                             liteRtCacheDir = null
                             loadedBackend = InferenceBackend.LITERT_CPU
                             warmupMs = 0
                             initializeLiteRtLm(resolvedModelPath, modelIdForLiteRt, loadedBackend, audioInputAvailable, configuredContextWindow)
                         }
-                    } else if (inferenceBackend == InferenceBackend.LITERT_GPU) {
+                    } else if (inferenceBackend == InferenceBackend.LITERT_GPU && allowAutoFallback) {
                         if (pref == "AUTO") {
                             RuntimeSpeedTuner.recordGpuFailure(context, modelIdForLiteRt, resolvedModelPath)
+                            InitCrashGuard.recordBackendDemotion(
+                                context = context,
+                                modelId = modelIdForLiteRt,
+                                failedBackend = InitCrashGuard.BACKEND_GPU,
+                                gpuSafe = false,
+                                fromNativeCrash = false
+                            )
                         }
                         liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                         liteRtCacheDir = null
@@ -521,6 +565,18 @@ class VisionInferenceManager(context: Context) {
                     root.walkTopDown().filter { it.isFile }.associateBy { it.relativeTo(root).invariantSeparatorsPath })?.let { error(it.reason) }
                 activeModelLease = modelLease ?: ModelArtifactStorage.leaseArtifact(primary)
                 if (InitCrashGuard.isModelBlocked(context, effectiveId)) throw IllegalStateException(InitCrashGuard.blockedModelMessage())
+                if (!allowUnsafeOverride) {
+                    val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                        context = context,
+                        modelPath = primary.absolutePath,
+                        modelSize = modelSize,
+                        bundle = bundle,
+                        format = detectedFormat
+                    )
+                    if (!ramOk) {
+                        throw IllegalStateException(ramReason)
+                    }
+                }
                 InitCrashGuard.markInitStarted(context, effectiveId)
                 portableMediaEngine = try { PortableMediaEngine.open(context, primary, detectedFormat) }
                     catch (failure: Throwable) { InitCrashGuard.markInitFailed(context,effectiveId); throw failure }
@@ -1133,7 +1189,28 @@ class VisionInferenceManager(context: Context) {
      */
     private fun createLiteRtConversation(base: ConversationConfig?, prefillPreface: Boolean = false): Conversation {
         val createStart = TtftLog.now()
-        val configBase = LiteRtThinkingConfig.apply(base, liteRtConversationThinking)
+        val profile = com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(profileModelId)
+        val appData = AppSettings.getInstance(context).settings.value
+        val hasCustomSampling = profile.temperature != null || profile.topP != null || profile.topK != null
+        val samplerConfig = if (hasCustomSampling && base?.samplerConfig == null) {
+            SamplerConfig(
+                topK = (profile.topK ?: appData.defaultTopK).coerceAtLeast(1),
+                topP = (profile.topP ?: appData.defaultTopP).toDouble().coerceIn(0.01, 1.0),
+                temperature = (profile.temperature ?: appData.defaultTemperature).toDouble().coerceIn(0.0, 2.0)
+            )
+        } else {
+            base?.samplerConfig
+        }
+        val speculativeConfig = if (configuredCapabilities?.capabilities?.hasSpeculativeDecodingSupport == true) {
+            base?.speculativeDecodingConfig ?: SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+        } else {
+            base?.speculativeDecodingConfig
+        }
+        val enrichedBase = (base ?: ConversationConfig()).copy(
+            samplerConfig = samplerConfig,
+            speculativeDecodingConfig = speculativeConfig
+        )
+        val configBase = LiteRtThinkingConfig.apply(enrichedBase, liteRtConversationThinking)
         seededMemoryPrefix = null
         val engine = checkNotNull(liteRtEngine)
         val settings = ConversationToolSettings.from(AppSettings.getInstance(context).settings.value)
@@ -1207,27 +1284,44 @@ class VisionInferenceManager(context: Context) {
         warmStart: Boolean = warmStartLoad
     ) {
         val engineStart = TtftLog.now()
-        val isNpuAttempt = inferenceBackend == InferenceBackend.LITERT_NPU
-        if (isNpuAttempt) {
-            InitCrashGuard.markNpuInitStarted(context, modelId)
-        } else {
-            InitCrashGuard.markInitStarted(context, modelId,
-                if (inferenceBackend == InferenceBackend.LITERT_GPU) InitCrashGuard.BACKEND_GPU else InitCrashGuard.BACKEND_CPU)
+        val guardBackend = when (inferenceBackend) {
+            InferenceBackend.LITERT_NPU -> InitCrashGuard.BACKEND_NPU
+            InferenceBackend.LITERT_GPU -> InitCrashGuard.BACKEND_GPU
+            else -> InitCrashGuard.BACKEND_CPU
+        }
+        InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
+        runCatching {
+            Engine.setNativeMinLogSeverity(
+                if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
+            )
         }
         var engine: Engine? = null
         try {
             val executionPolicy = RuntimeExecutionPolicy.resolve(context, modelId)
+            val liteRtThreads = RuntimeExecutionPolicy.liteRtCpuThreads(executionPolicy)
             val backend = when (inferenceBackend) {
                 InferenceBackend.LITERT_NPU -> Backend.NPU(context.applicationInfo.nativeLibraryDir.orEmpty())
                 InferenceBackend.LITERT_GPU -> Backend.GPU()
                 InferenceBackend.LITERT_CPU,
-                InferenceBackend.MEDIAPIPE -> Backend.CPU(executionPolicy.cpuThreads)
+                InferenceBackend.MEDIAPIPE -> Backend.CPU(liteRtThreads)
             }
-            runtimeThreads = if (backend is Backend.CPU) executionPolicy.cpuThreads else 0
+            runtimeThreads = if (backend is Backend.CPU) liteRtThreads else 0
             val runtimeCacheDir = LiteRtRuntimeCache.prepare(context, modelId, inferenceBackend, modelPath)
             liteRtCacheDir = runtimeCacheDir
+            val speculativeConfig = if (configuredCapabilities?.capabilities?.hasSpeculativeDecodingSupport == true) {
+                SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+            } else {
+                null
+            }
 
-            val effectiveMaxTokens = (contextWindowTokens ?: 4096).coerceIn(2048, 8192)
+            val requestedMaxTokens = (contextWindowTokens ?: 4096).coerceIn(2048, 8192)
+            val paramsEstimate = DeviceUtils.estimateModelParametersB(activeModelDisplayName.ifBlank { modelId }, "")
+            val effectiveMaxTokens = DeviceUtils.effectiveContextTokens(
+                format = ModelFormat.LiteRtLm,
+                ramGiB = DeviceUtils.getTotalRamGB(context),
+                requested = requestedMaxTokens,
+                modelParamsB = paramsEstimate
+            ).coerceIn(2048, 8192)
             val breadcrumbBackend = when (inferenceBackend) {
                 InferenceBackend.LITERT_NPU -> runCatching { NpuCapabilityDetector.detect(context, modelId).primaryBadgeLabel }.getOrDefault("NPU")
                 InferenceBackend.LITERT_GPU -> "LiteRT-LM GPU"
@@ -1261,7 +1355,8 @@ class VisionInferenceManager(context: Context) {
                         visionBackend = if (useVisionEncoder) backend else null,
                         audioBackend = audioBackendCandidate,
                         maxNumTokens = effectiveMaxTokens,
-                        cacheDir = runtimeCacheDir.absolutePath
+                        cacheDir = runtimeCacheDir.absolutePath,
+                        speculativeDecodingConfig = speculativeConfig
                     )
                 )
                 engine = eng
@@ -1276,7 +1371,7 @@ class VisionInferenceManager(context: Context) {
             // Try 2: If primary audio backend was GPU and failed, retry with CPU audioBackend
             if (!initialized && supportsAudioInput && enableAudioEncoder && backend !is Backend.CPU) {
                 try {
-                    audioBackendCandidate = Backend.CPU(executionPolicy.cpuThreads)
+                    audioBackendCandidate = Backend.CPU(liteRtThreads)
                     val eng = Engine(
                         EngineConfig(
                             modelPath = modelPath,
@@ -1284,7 +1379,8 @@ class VisionInferenceManager(context: Context) {
                             visionBackend = if (useVisionEncoder) backend else null,
                             audioBackend = audioBackendCandidate,
                             maxNumTokens = effectiveMaxTokens,
-                            cacheDir = runtimeCacheDir.absolutePath
+                            cacheDir = runtimeCacheDir.absolutePath,
+                            speculativeDecodingConfig = speculativeConfig
                         )
                     )
                     engine = eng
@@ -1309,7 +1405,8 @@ class VisionInferenceManager(context: Context) {
                             visionBackend = if (useVisionEncoder) backend else null,
                             audioBackend = null,
                             maxNumTokens = effectiveMaxTokens,
-                            cacheDir = runtimeCacheDir.absolutePath
+                            cacheDir = runtimeCacheDir.absolutePath,
+                            speculativeDecodingConfig = speculativeConfig
                         )
                     )
                     engine = eng
@@ -1328,7 +1425,7 @@ class VisionInferenceManager(context: Context) {
             if (!initialized && backend is Backend.NPU && useVisionEncoder) {
                 val visionFallbacks = buildList {
                     if (DeviceUtils.supportsLiteRtLmGpu()) add(Backend.GPU())
-                    add(Backend.CPU(executionPolicy.cpuThreads))
+                    add(Backend.CPU(liteRtThreads))
                 }
                 for (visionFallback in visionFallbacks) {
                     if (initialized) break
@@ -1340,7 +1437,8 @@ class VisionInferenceManager(context: Context) {
                                 visionBackend = visionFallback,
                                 audioBackend = null,
                                 maxNumTokens = minOf(effectiveMaxTokens, 4096),
-                                cacheDir = runtimeCacheDir.absolutePath
+                                cacheDir = runtimeCacheDir.absolutePath,
+                                speculativeDecodingConfig = speculativeConfig
                             )
                         )
                         engine = eng
@@ -1366,7 +1464,8 @@ class VisionInferenceManager(context: Context) {
                             visionBackend = if (useVisionEncoder) backend else null,
                             audioBackend = null,
                             maxNumTokens = 2048,
-                            cacheDir = runtimeCacheDir.absolutePath
+                            cacheDir = runtimeCacheDir.absolutePath,
+                            speculativeDecodingConfig = speculativeConfig
                         )
                     )
                     engine = eng
@@ -1400,18 +1499,10 @@ class VisionInferenceManager(context: Context) {
             liteRtConversation = createLiteRtConversation(initialConfig, prefillPreface = warmStart)
             runtime = RuntimeKind.LiteRtLm
             if (stopRequested || isBeingClosed) throw CancellationException("Model initialization cancelled")
-            if (isNpuAttempt) {
-                InitCrashGuard.markNpuInitSucceeded(context, modelId)
-            } else {
-                InitCrashGuard.markInitSucceeded(context, modelId)
-            }
+            InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
             Log.i(TAG, "LiteRT-LM vision engine ready on $backend (audio: $audioEncoderLoaded, vision: $visionEncoderLoaded, availableAudio: $modelSupportsAudioInput) warmupMs=$warmupMs: $modelPath")
         } catch (t: Throwable) {
-            if (isNpuAttempt) {
-                InitCrashGuard.markNpuInitFailed(context, modelId)
-            } else {
-                InitCrashGuard.markInitFailed(context, modelId)
-            }
+            InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
             try {
                 liteRtConversation?.close()
                 liteRtConversation = null

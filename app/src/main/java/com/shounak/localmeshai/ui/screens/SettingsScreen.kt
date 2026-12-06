@@ -86,7 +86,7 @@ enum class SettingsSubMenu(val title: String, val subtitle: String) {
     RAG("Knowledge Base (RAG)", "Offline document search and neural embeddings"),
     TELEMETRY("Telemetry & Thermal Guard", "Generation speed, battery temp and RAM free"),
     ENGINE("On-Device Engine", "Hardware backend, GPU acceleration and speed tuning"),
-    PROVIDERS("Providers & API", "Hugging Face read token and downloads"),
+    PROVIDERS("Providers & API", "Hugging Face token & Local OpenAI-Compatible API Server"),
     MODEL_PROFILES("Model Profiles", "Per-model custom system instructions and context limits"),
     STORAGE("Storage & Downloads", "Storage usage inspection and cache cleanup"),
     BACKUP("Backup & Import", "Export and restore chat history and settings"),
@@ -224,14 +224,20 @@ fun SettingsDialog(
     // Automatically synchronize settings search index upon opening settings
     LaunchedEffect(Unit) {
         SettingsSearchIndex.ensureIndexSynchronized(context)
+        snapshotFlow { mainViewModel.availableModels.toList() }
+            .collect { models ->
+                SettingsSearchIndex.syncAvailableModels(models)
+            }
     }
 
-    LaunchedEffect(mainViewModel.availableModels) {
-        SettingsSearchIndex.syncAvailableModels(mainViewModel.availableModels.toList())
+    LaunchedEffect(settingsData.customToolSkills, settingsData.mcpEndpointsJson) {
+        SettingsSearchIndex.syncCustomToolSkills(settingsData.customToolSkills)
+        SettingsSearchIndex.syncMcpServers(settingsData.mcpEndpointsJson)
     }
 
     // Dynamic, ranked multi-token search results from SettingsSearchIndex
-    val searchResults = remember(searchQuery, mainViewModel.availableModels.size) {
+    val searchIndexRevision by SettingsSearchIndex.indexRevision.collectAsState()
+    val searchResults = remember(searchQuery, searchIndexRevision) {
         SettingsSearchIndex.search(searchQuery)
     }
 
@@ -285,52 +291,7 @@ fun SettingsDialog(
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
                 // Top Bar
-                if (currentSubMenu != null) {
-                    // Submenu Top Bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LiquidGlassButton(
-                            onClick = { currentSubMenu = null },
-                            hazeState = hazeState,
-                            modifier = Modifier.size(42.dp),
-                            shape = RoundedCornerShape(21.dp),
-                            tintColor = colors.surfaceContainer,
-                            contentPadding = PaddingValues(0.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.ArrowBack,
-                                contentDescription = "Back to Settings",
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentSubMenu?.title ?: "Settings",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp
-                                ),
-                                color = colors.onSurface
-                            )
-                            currentSubMenu?.subtitle?.let {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else if (isSearchActive) {
+                if (isSearchActive) {
                     // Search Active Top Bar
                     Row(
                         modifier = Modifier
@@ -384,6 +345,67 @@ fun SettingsDialog(
                                 unfocusedBorderColor = colors.outlineVariant.copy(alpha = 0.40f)
                             )
                         )
+                    }
+                } else if (currentSubMenu != null) {
+                    // Submenu Top Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LiquidGlassButton(
+                            onClick = { currentSubMenu = null },
+                            hazeState = hazeState,
+                            modifier = Modifier.size(42.dp),
+                            shape = RoundedCornerShape(21.dp),
+                            tintColor = colors.surfaceContainer,
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentSubMenu?.title ?: "Settings",
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 22.sp
+                                ),
+                                color = colors.onSurface
+                            )
+                            currentSubMenu?.subtitle?.let {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        LiquidGlassButton(
+                            onClick = { isSearchActive = true },
+                            hazeState = hazeState,
+                            modifier = Modifier.size(42.dp),
+                            shape = RoundedCornerShape(21.dp),
+                            tintColor = colors.surfaceContainer,
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Search,
+                                contentDescription = "Search settings",
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 } else {
                     // Main Settings Top Bar
@@ -529,7 +551,7 @@ fun SettingsDialog(
                                                         text = item.subtitle,
                                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                                         color = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                                                        maxLines = 1,
+                                                        maxLines = 3,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
@@ -747,7 +769,8 @@ fun SettingsDialog(
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                 val localApiState by com.shounak.localmeshai.services.LocalApiServerController.state.collectAsState()
                                 SettingsNavRow(
-                                    title = "Providers",
+                                    title = "Providers & API",
+                                    subtitle = "Hugging Face token & Local API Server",
                                     trailingValue = when {
                                         localApiState.isRunning -> "API Live :${localApiState.port}"
                                         settingsData.huggingFaceToken.isNotEmpty() -> "Configured"
@@ -2163,13 +2186,12 @@ fun SettingsDialog(
                                                     title = "What is new",
                                                     onClick = {
                                                         activeAboutDialog = Pair(
-                                                            "What is New in Solus",
-                                                            "• Completely Rebuilt with Rust & Candle: Core model inference, tensor computation, and low-level JNI bindings have been rewritten in Rust for lightning-fast speeds, zero-cost abstractions, memory safety, and minimal battery impact.\n\n" +
-                                                            "• Complete Visual Refreshment: Fluid Liquid Glass design across all menus and dialogs, frosted dispersion cards, dynamic caustics, and responsive haptic interactions.\n\n" +
-                                                            "• Autonomous Workflows (Preview): Chain models, prompts, documents, and tools into automated multi-step pipelines.\n\n" +
-                                                            "• Instant Crash Diagnostics & Repo Integration: One-tap reporting with safe URL parameters and full hardware diagnostics.\n\n" +
-                                                            "• Persistent Local Memory: Retain facts and context across chats without remote network calls.\n\n" +
-                                                            "• Engine & Model Profile Overrides: Per-model custom system instructions, context limits, and sampling defaults."
+                                                            "What is New in Solus v7.0.7",
+                                                            "• Offline Image Generation (GGUF): Import and run quantized Stable Diffusion and LCM checkpoints completely offline with live step progress and automatic memory handoff.\n\n" +
+                                                            "• Smarter MediaTek NPU & Crash Recovery: Custom LiteRT models safely route away from unsupported NPU paths, automatically falling back across NPU → GPU → CPU if initialization fails.\n\n" +
+                                                            "• GGUF & Gemma 4 Reliability: Fixed duplicate start tokens, improved structured tool fallback, repaired message role ordering, and added automatic blank-response recovery.\n\n" +
+                                                            "• Liquid Glass & Chat Polish: Added match highlighting and empty-state feedback to Find in Chat, steady chatbox height and expand button visibility, cleaner Settings submenus, and scrollable release notes.\n\n" +
+                                                            "• Unified NPU Release Build: Streamlined releases around the hardware-accelerated NPU build."
                                                         )
                                                     }
                                                 )
@@ -2438,9 +2460,25 @@ fun SettingsDialog(
                                                             border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.40f)),
                                                             modifier = Modifier.fillMaxWidth()
                                                         ) {
-                                                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                                val formattedNotes = remember(result.updateInfo.releaseNotes) {
+                                                                    AppUpdateManager.formatReleaseNotes(result.updateInfo.releaseNotes)
+                                                                }
                                                                 Text("Update Available: v${result.updateInfo.latestVersion}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.primary)
-                                                                Text(result.updateInfo.releaseNotes.take(180) + if (result.updateInfo.releaseNotes.length > 180) "…" else "", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                                                if (formattedNotes.isNotBlank()) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth()
+                                                                            .heightIn(min = 60.dp, max = 220.dp)
+                                                                            .verticalScroll(rememberScrollState())
+                                                                    ) {
+                                                                        Text(
+                                                                            text = formattedNotes,
+                                                                            style = MaterialTheme.typography.bodySmall,
+                                                                            color = colors.onSurfaceVariant
+                                                                        )
+                                                                    }
+                                                                }
                                                                 Row(
                                                                     modifier = Modifier.fillMaxWidth(),
                                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2452,22 +2490,24 @@ fun SettingsDialog(
                                                                             context.startActivity(intent)
                                                                         },
                                                                         hazeState = hazeState,
-                                                                        modifier = Modifier.weight(1f).height(40.dp),
+                                                                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
                                                                         shape = RoundedCornerShape(10.dp),
-                                                                        tintColor = colors.primary.copy(alpha = 0.35f)
+                                                                        tintColor = colors.primary.copy(alpha = 0.35f),
+                                                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                                                                     ) {
                                                                         Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                                                         Spacer(modifier = Modifier.width(6.dp))
-                                                                        Text("Download")
+                                                                        Text("Download", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                     }
                                                                     LiquidGlassButton(
                                                                         onClick = { mainViewModel.dismissUpdateState() },
                                                                         hazeState = hazeState,
-                                                                        modifier = Modifier.height(40.dp),
+                                                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                                                         shape = RoundedCornerShape(10.dp),
-                                                                        tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f)
+                                                                        tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
+                                                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                                                                     ) {
-                                                                        Text("Dismiss")
+                                                                        Text("Dismiss", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                     }
                                                                 }
                                                             }
@@ -2596,7 +2636,7 @@ fun SettingsNavRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2848,6 +2888,9 @@ private fun CrashReportsDialog(
                     }
 
                     activeReport?.let { report ->
+                        val explanation = remember(report.title, report.details) {
+                            com.shounak.localmeshai.utils.ErrorClassifier.explainCrashReport(report.title, report.details)
+                        }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2885,6 +2928,50 @@ private fun CrashReportsDialog(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = if (report.isNativeCrash) colors.error else colors.primary
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surfaceContainerHigh.copy(alpha = 0.72f),
+                                    border = BorderStroke(0.6.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = explanation.headline,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (explanation.isMostReportedIssue) colors.primary else colors.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            explanation.categoryBadge?.let { badge ->
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = explanation.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "How to fix: ${explanation.recommendation}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface
                                         )
                                     }
                                 }
@@ -3121,97 +3208,106 @@ private fun AboutInfoDialog(
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+    val contentScrollState = rememberScrollState()
 
     com.shounak.localmeshai.ui.components.SolusDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        GlassDispersionCard(
-            hazeState = hazeState,
+        BoxWithConstraints(
             modifier = Modifier
-                .widthIn(max = 500.dp)
-                .fillMaxWidth(0.92f)
-                .heightIn(max = maxHeight),
-            cornerRadius = 24.dp,
-            blurRadius = 30.dp,
-            tintColor = colors.surfaceContainerHigh.copy(alpha = 0.60f),
-            borderAlpha = 0.45f,
-            contentPadding = PaddingValues(20.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Header (Pinned)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onSurface
-                    )
-                    LiquidGlassButton(
-                        onClick = onDismiss,
-                        hazeState = hazeState,
-                        modifier = Modifier.size(34.dp),
-                        shape = RoundedCornerShape(17.dp),
-                        tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Close,
-                            contentDescription = "Close",
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.onSurfaceVariant
-                        )
-                    }
-                }
-                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.30f), thickness = 0.8.dp)
+            val dialogMaxHeight = maxHeight * 0.78f
+            val bodyMaxHeight = (dialogMaxHeight - 140.dp).coerceAtLeast(160.dp)
 
-                // Scrollable Content
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
+            GlassDispersionCard(
+                hazeState = hazeState,
+                modifier = Modifier
+                    .widthIn(max = 500.dp)
+                    .fillMaxWidth(0.95f)
+                    .heightIn(max = dialogMaxHeight),
+                cornerRadius = 24.dp,
+                blurRadius = 30.dp,
+                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.60f),
+                borderAlpha = 0.45f,
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
+                    // Header (Pinned)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        LiquidGlassButton(
+                            onClick = onDismiss,
+                            hazeState = hazeState,
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(17.dp),
+                            tintColor = colors.surfaceContainerHighest.copy(alpha = 0.35f),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Close,
+                                contentDescription = "Close",
+                                modifier = Modifier.size(16.dp),
+                                tint = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.30f), thickness = 0.8.dp)
+
+                    // Scrollable Content (explicit bounded viewport so tall/small screens always scroll)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .heightIn(max = bodyMaxHeight)
+                            .verticalScroll(contentScrollState)
                     ) {
                         Text(
                             text = content,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
-                            lineHeight = 22.sp
+                            lineHeight = 22.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
                         )
                     }
-                }
 
-                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
 
-                // Close Button (Pinned)
-                LiquidGlassButton(
-                    onClick = onDismiss,
-                    hazeState = hazeState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    tintColor = colors.primary.copy(alpha = 0.25f)
-                ) {
-                    Text(
-                        "Close",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primary
-                    )
+                    // Close Button (Pinned)
+                    LiquidGlassButton(
+                        onClick = onDismiss,
+                        hazeState = hazeState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        tintColor = colors.primary.copy(alpha = 0.25f)
+                    ) {
+                        Text(
+                            "Close",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary
+                        )
+                    }
                 }
             }
         }

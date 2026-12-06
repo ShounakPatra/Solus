@@ -87,7 +87,11 @@ data class ModelCapabilities(
     val visionProjectorMissing: Boolean = false,
     val chatTemplate: String? = null,
     val reasoningChannels: Set<String> = emptySet(),
-    val task: ModelTask = ModelTask.Chat
+    val task: ModelTask = ModelTask.Chat,
+    val supportedBackends: Set<String> = emptySet(),
+    val npuBrand: String? = null,
+    val npuSocName: String? = null,
+    val hasSpeculativeDecodingSupport: Boolean = false
 ) {
     val isMediaModel: Boolean get() = supportsVision || supportsAudio || task == ModelTask.ImageGeneration
     fun toJson(): JSONObject = JSONObject().apply {
@@ -99,6 +103,10 @@ data class ModelCapabilities(
         put("reasoningChannels", JSONArray(reasoningChannels.toList()))
         put("contextLength", contextLength)
         put("visionProjectorMissing", visionProjectorMissing)
+        if (supportedBackends.isNotEmpty()) put("supportedBackends", JSONArray(supportedBackends.toList()))
+        npuBrand?.let { put("npuBrand", it) }
+        npuSocName?.let { put("npuSocName", it) }
+        if (hasSpeculativeDecodingSupport) put("hasSpeculativeDecodingSupport", true)
     }
 
     companion object {
@@ -111,7 +119,11 @@ data class ModelCapabilities(
                 contextLength = json.optInt("contextLength", 0),
                 visionProjectorMissing = json.optBoolean("visionProjectorMissing", false),
                 chatTemplate = json.optString("chatTemplate").takeIf { it.isNotBlank() },
-                reasoningChannels = json.optJSONArray("reasoningChannels")?.let { names -> (0 until names.length()).map { names.getString(it) }.toSet() } ?: emptySet()
+                reasoningChannels = json.optJSONArray("reasoningChannels")?.let { names -> (0 until names.length()).map { names.getString(it) }.toSet() } ?: emptySet(),
+                supportedBackends = json.optJSONArray("supportedBackends")?.let { names -> (0 until names.length()).map { names.getString(it) }.toSet() } ?: emptySet(),
+                npuBrand = json.optString("npuBrand").takeIf { it.isNotBlank() },
+                npuSocName = json.optString("npuSocName").takeIf { it.isNotBlank() },
+                hasSpeculativeDecodingSupport = json.optBoolean("hasSpeculativeDecodingSupport", false)
             )
         }
     }

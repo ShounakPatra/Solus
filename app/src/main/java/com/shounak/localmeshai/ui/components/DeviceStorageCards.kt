@@ -229,7 +229,7 @@ fun DeviceHardwareCard(
                             text = socInfo.title,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (socInfo.details.isNotBlank()) {
@@ -237,7 +237,7 @@ fun DeviceHardwareCard(
                                 text = socInfo.details,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

@@ -26,6 +26,14 @@ enum class ErrorCategory(
     General("Error", AppIcons.ErrorOutline)
 }
 
+data class CrashExplanation(
+    val headline: String,
+    val summary: String,
+    val recommendation: String,
+    val isMostReportedIssue: Boolean = false,
+    val categoryBadge: String? = null
+)
+
 data class ClassifiedError(
     val category: ErrorCategory,
     val headline: String,
@@ -111,6 +119,20 @@ object ErrorClassifier {
                 suggestion = "The weights are kept. Fetch the configuration and tokenizer files, or import the complete model bundle. Some models use a separate tokenizer repository requiring access permission.",
                 isRetryAction = true
             )
+            // 0b. Runtime transition / model switch conflict (check before generic network timeout)
+            lower.contains("failed to transition runtime") ||
+                lower.contains("releasing previous owner failed") ||
+                lower.contains("could not switch from") ||
+                lower.contains("timed out unloading the previous") ||
+                lower.contains("mediapipe vision native runtime cannot be safely closed") -> {
+                ClassifiedError(
+                    category = ErrorCategory.RuntimeUnsupported,
+                    headline = "Model Switch Conflict",
+                    message = rawError,
+                    suggestion = "Wait a few seconds for the previous model to finish unloading cleanly, or restart Solus if a MediaPipe model remains active."
+                )
+            }
+
             // 1. Offline / No internet connection
             lower.contains("no internet connection") ||
                 lower.contains("unable to resolve host") ||
@@ -222,7 +244,21 @@ object ErrorClassifier {
                 )
             }
 
-            // 10. Native engine crash
+            // 10. Low Memory Kill / Critically low RAM
+            lower.contains("low memory process kill") ||
+                lower.contains("reason_low_memory") ||
+                lower.contains("critically low") ||
+                lower.contains("out of memory") ||
+                lower.contains("lmk") -> {
+                ClassifiedError(
+                    category = ErrorCategory.HardwareIncompatible,
+                    headline = "Not Enough Free RAM (Low Memory)",
+                    message = rawError,
+                    suggestion = "Close background apps, lower Context Length (2048 or 4096), or use a smaller CPU/GGUF (Q4_K_M) model."
+                )
+            }
+
+            // 11. Native engine crash
             lower.contains("crashed during native initialization") ||
                 lower.contains("blocked after it crashed") ||
                 lower.contains("native crash") -> {
@@ -235,7 +271,7 @@ object ErrorClassifier {
                 )
             }
 
-            // 11. Hardware incompatible / Device safety block
+            // 12. Hardware incompatible / Device safety block
             lower.contains("blocked on") ||
                 lower.contains("device safety profile") ||
                 lower.contains("requires at least") ||
@@ -248,7 +284,7 @@ object ErrorClassifier {
                 )
             }
 
-            // 12. Fallback general error
+            // 13. Fallback general error
             else -> {
                 ClassifiedError(
                     category = ErrorCategory.General,
@@ -258,5 +294,125 @@ object ErrorClassifier {
                 )
             }
         }
+    }
+
+    /**
+     * Converts raw crash/LMK titles and stack/tombstone details into a user-friendly
+     * explanation and actionable recovery steps while keeping raw crash logs intact.
+     */
+    fun explainCrashReport(title: String, details: String): CrashExplanation {
+        val combined = "$title\n$details"
+        val lower = combined.lowercase(Locale.US)
+
+        val modelName = Regex("""(?im)^Model:\s*([^|\r\n]+)""")
+            .find(details)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeUnless { it.isBlank() || it.equals("none", ignoreCase = true) }
+        val backendName = Regex("""(?im)Backend:\s*([^|\r\n]+)""")
+            .find(details)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeUnless { it.isBlank() }
+        val ctxWindow = Regex("""(?im)Ctx:\s*(\d+)""")
+            .find(details)?.groupValues?.getOrNull(1)?.trim()
+        val freeRam = Regex("""(?im)^(?:- \*\*Free RAM:\*\*|Free RAM:)\s*([^\r\n]+)""")
+            .find(details)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeUnless { it.isBlank() }
+        val importance = Regex("""importance=(\d+)""")
+            .find(details)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        val modelClause = buildString {
+            if (!modelName.isNullOrBlank()) append(" \"$modelName\"")
+            if (!backendName.isNullOrBlank()) append(" on $backendName")
+            if (!ctxWindow.isNullOrBlank()) append(" (Ctx $ctxWindow)")
+        }
+
+        val isLmk = lower.contains("low memory process kill") ||
+            lower.contains("reason_low_memory") ||
+            lower.contains("exit reason: low memory") ||
+            Regex("""\(code=3,\s*status=""").containsMatchIn(lower)
+
+        if (isLmk) {
+            val isBackgroundKill = importance != null && importance >= 300
+            val isNpu = lower.contains("npu") || lower.contains("hexagon") || lower.contains("neuropilot")
+            val isTflite = lower.contains(".tflite") || lower.contains("tflitexnnpackdelegate")
+            return if (isBackgroundKill) {
+                CrashExplanation(
+                    headline = "Closed by Android in Background (Low Memory)",
+                    summary = "Android's Low Memory Killer closed Solus while it was in the background (importance=$importance) to reclaim RAM for other apps. This is usually OS memory management rather than a code crash.",
+                    recommendation = "Lower the Auto-Unload timer in Settings so idle models free RAM sooner, or keep Solus in the foreground while loading or generating.",
+                    isMostReportedIssue = true,
+                    categoryBadge = "LOW MEMORY"
+                )
+            } else {
+                val ramNote = freeRam?.let { " (free RAM reported: $it)" }.orEmpty()
+                val rec = when {
+                    isTflite ->
+                        "Raw .tflite models unpack graph weights into RAM at startup. Import or download the GGUF (Q4_K_M) or .litertlm version instead, or close background apps first."
+                    isNpu ->
+                        "NPU initialization and large context buffers require extra free RAM. Close background apps, lower Context Length (e.g., 2048 or 4096), or switch the top accelerator pill to CPU or GGUF."
+                    else ->
+                        "Close other running apps before loading, lower Context Length in model settings, or choose a smaller 1B–2B / Q4_K_M model."
+                }
+                CrashExplanation(
+                    headline = "Out of RAM (Android Low Memory Kill)",
+                    summary = "Android terminated Solus because loading or running${modelClause.ifBlank { " the active model" }} exceeded available memory$ramNote.",
+                    recommendation = rec,
+                    isMostReportedIssue = true,
+                    categoryBadge = "LOW MEMORY"
+                )
+            }
+        }
+
+        val isRuntimeSwitch = lower.contains("failed to transition runtime") ||
+            lower.contains("releasing previous owner failed") ||
+            lower.contains("could not switch from") ||
+            lower.contains("timed out unloading the previous") ||
+            lower.contains("mediapipe vision native runtime cannot be safely closed")
+        if (isRuntimeSwitch) {
+            return CrashExplanation(
+                headline = "Model Switch Conflict",
+                summary = "Solus tried to activate a new model before the previous engine finished unloading cleanly${modelClause}.",
+                recommendation = "Wait a few seconds when switching between Chat, Vision, and Benchmark, or close and reopen Solus if a previous MediaPipe session stays active.",
+                categoryBadge = "RUNTIME SWITCH"
+            )
+        }
+
+        val isNativeCrash = lower.contains("sigsegv") ||
+            lower.contains("sigabrt") ||
+            lower.contains("native crash") ||
+            lower.contains("crashed during native initialization") ||
+            lower.contains("reason_crash_native") ||
+            lower.contains("tflitexnnpackdelegate")
+        if (isNativeCrash) {
+            val lib = Regex("""(?im)^Crashing Library:\s*([^\r\n]+)""")
+                .find(details)?.groupValues?.getOrNull(1)?.trim()
+                ?.takeUnless { it.isBlank() }
+            val libClause = lib?.let { " inside $it" }.orEmpty()
+            return CrashExplanation(
+                headline = "Native AI Engine Stopped",
+                summary = "The native inference library crashed$libClause while running${modelClause.ifBlank { " the model" }}.",
+                recommendation = "Try switching the compute backend (CPU / Vulkan GPU) from the top accelerator selector, lower Context Length, or use a GGUF (Q4_K_M) build. Please send this log so we can guard this device/model pair.",
+                categoryBadge = "NATIVE ENGINE"
+            )
+        }
+
+        if (lower.contains("app not responding") || lower.contains("reason_anr")) {
+            return CrashExplanation(
+                headline = "App Unresponsive (ANR)",
+                summary = "Solus became busy on the main thread longer than Android allows and was stopped by the system.",
+                recommendation = "Avoid starting multiple heavy model operations at once and send this report if it happens repeatedly.",
+                categoryBadge = "ANR"
+            )
+        }
+
+        val exceptionLine = details.lineSequence()
+            .firstOrNull { line ->
+                val t = line.trim()
+                t.contains("Exception:") || t.contains("Error:")
+            }?.trim()?.take(180)
+        return CrashExplanation(
+            headline = "Unexpected App Error",
+            summary = exceptionLine ?: title.ifBlank { "An unexpected runtime error stopped Solus." },
+            recommendation = "Use 'Send to Repo' or 'Save / Share Full Crash Log (.txt)' below to report this bug with full diagnostics.",
+            categoryBadge = "APP ERROR"
+        )
     }
 }

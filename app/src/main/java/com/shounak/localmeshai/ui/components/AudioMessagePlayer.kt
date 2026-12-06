@@ -274,7 +274,7 @@ fun AudioMessagePlayer(
                                 fontSize = 13.5.sp
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )

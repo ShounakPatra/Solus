@@ -115,4 +115,39 @@ class ErrorClassifierTest {
         assertNotNull(result)
         assertEquals(ErrorCategory.General, result?.category)
     }
+
+    @Test
+    fun classifiesRuntimeSwitchConflictBeforeTimeout() {
+        val result = ErrorClassifier.classify("Timed out unloading the previous Vision model before switching to Chat.")
+        assertNotNull(result)
+        assertEquals(ErrorCategory.RuntimeUnsupported, result?.category)
+        assertEquals("Model Switch Conflict", result?.headline)
+    }
+
+    @Test
+    fun explainsForegroundAndBackgroundLmkCleanly() {
+        val fg = ErrorClassifier.explainCrashReport(
+            title = "Unexpected App Crash: Low Memory Process Kill (LMK)",
+            details = """
+                Exit Reason: Low Memory Process Kill (LMK) (code=3, status=0)
+                Process: com.shounak.localmeshai (importance=100)
+                Model: Qwen 2.5 Coder 3B (LiteRT) | Backend: Hexagon NPU | Ctx: 4096
+                - **Free RAM:** 2.8 GB free of 11.1 GB total
+            """.trimIndent()
+        )
+        assertTrue(fg.isMostReportedIssue)
+        assertEquals("Out of RAM (Android Low Memory Kill)", fg.headline)
+        assertTrue(fg.recommendation.contains("Context Length", ignoreCase = true))
+
+        val bg = ErrorClassifier.explainCrashReport(
+            title = "Unexpected App Crash: Low Memory Process Kill (LMK)",
+            details = """
+                Exit Reason: Low Memory Process Kill (LMK) (code=3, status=0)
+                Process: com.shounak.localmeshai (importance=400)
+            """.trimIndent()
+        )
+        assertTrue(bg.isMostReportedIssue)
+        assertEquals("Closed by Android in Background (Low Memory)", bg.headline)
+        assertTrue(bg.recommendation.contains("Auto-Unload", ignoreCase = true))
+    }
 }

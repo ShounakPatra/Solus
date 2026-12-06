@@ -208,6 +208,7 @@ data class LlamaModelInspectionResult(
     val splitNo: Int = -1,
     val splitCount: Int = -1,
     val isProjector: Boolean = false,
+    val isDiffusion: Boolean = false,
     val clipHasVisionEncoder: Boolean = false,
     val clipHasAudioEncoder: Boolean = false
 )
@@ -731,6 +732,9 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 return LlamaModelInspectionResult(valid = false, error = "File does not exist: $modelPath")
             }
             if (!isLibraryLoaded) {
+                com.shounak.localmeshai.utils.GgufBundleInspector.tryInspectDiffusionHeader(file.absolutePath)?.let {
+                    return it
+                }
                 return LlamaModelInspectionResult(
                     valid = false,
                     error = "Native library libsolus_llama.so is not available on this device ABI"
@@ -738,12 +742,22 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             }
             return try {
                 val jsonStr = DefaultLlamaNativeBridge.inspectModel(file.absolutePath)
-                    ?: return LlamaModelInspectionResult(
-                        valid = false,
-                        error = getLastError() ?: "Failed to inspect GGUF header"
-                    )
-                parseInspectionJson(jsonStr)
+                    ?: return com.shounak.localmeshai.utils.GgufBundleInspector.tryInspectDiffusionHeader(file.absolutePath)
+                        ?: LlamaModelInspectionResult(
+                            valid = false,
+                            error = getLastError() ?: "Failed to inspect GGUF header"
+                        )
+                val parsed = parseInspectionJson(jsonStr)
+                if (!parsed.valid) {
+                    com.shounak.localmeshai.utils.GgufBundleInspector.tryInspectDiffusionHeader(file.absolutePath)?.let {
+                        return it
+                    }
+                }
+                parsed
             } catch (e: Throwable) {
+                com.shounak.localmeshai.utils.GgufBundleInspector.tryInspectDiffusionHeader(file.absolutePath)?.let {
+                    return it
+                }
                 safeLogE("GGUF inspection failed for $modelPath", e)
                 LlamaModelInspectionResult(
                     valid = false,
@@ -773,6 +787,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                     splitNo = json.optInt("split_no", -1),
                     splitCount = json.optInt("split_count", -1),
                     isProjector = json.optBoolean("is_projector", false),
+                    isDiffusion = json.optBoolean("is_diffusion", false),
                     clipHasVisionEncoder = json.optBoolean("clip_has_vision_encoder", false),
                     clipHasAudioEncoder = json.optBoolean("clip_has_audio_encoder", false)
                 )
@@ -804,6 +819,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                     splitNo = extractInt("split_no", -1),
                     splitCount = extractInt("split_count", -1),
                     isProjector = extractBoolean("is_projector"),
+                    isDiffusion = extractBoolean("is_diffusion"),
                     clipHasVisionEncoder = extractBoolean("clip_has_vision_encoder"),
                     clipHasAudioEncoder = extractBoolean("clip_has_audio_encoder")
                 )

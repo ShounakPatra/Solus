@@ -85,7 +85,7 @@ fun ChatShareDialog(
                     "${snapshot.title.ifBlank { "Untitled chat" }} · $nonEmptyCount messages",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -160,4 +160,86 @@ class InitCrashGuardTest {
         restarted.recoverCrash()
         assertTrue(restarted.blockedCrashMayHaveUsedGpu("m"))
     }
+    @Test fun closingAppDuringInitClearsMarkersWithoutBlockingOrCrashReport() {
+        val prefs = FeatureTestPreferences()
+        val state = InitCrashState(prefs)
+        state.markStarted("gemma4_e2b_litertlm", InitCrashGuard.BACKEND_GPU)
+        state.markNpuStarted("gemma4_e2b_litertlm")
+
+        val reopened = InitCrashState(prefs)
+        reopened.clearInterruptedNonCrashInit()
+
+        assertFalse(reopened.isBlocked("gemma4_e2b_litertlm"))
+        assertNull(reopened.recoverCrash())
+        assertNull(reopened.recoverNpuCrash())
+        assertFalse(prefs.contains("init_in_progress_model_id"))
+        assertFalse(prefs.contains("npu_init_in_progress_model_id"))
+    }
+    @Test fun exitReasonClassifierIgnoresUserCloseAndKillSignalsAcrossAllModels() {
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_USER_REQUESTED))
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_USER_STOPPED))
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_OTHER))
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_EXIT_SELF))
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_SIGNALED, status = 9))
+        assertFalse(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_SIGNALED, status = 15))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_CRASH_NATIVE))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_CRASH))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_LOW_MEMORY))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_ANR))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_SIGNALED, status = 11))
+        assertTrue(CrashReportManager.isFatalCrashExitReason(android.app.ApplicationExitInfo.REASON_SIGNALED, status = 6))
+    }
+
+    @Test fun nativeCrashDemotesNpuToGpuThenCpuAndEmitsFallbackNotice() {
+        val prefs = FeatureTestPreferences()
+        val modelId = "custom_text_lfm3"
+
+        // 1. NPU native crash on GPU-safe device -> demotes to GPU without blocking model
+        InitCrashState(prefs).markBackendStarted(modelId, InitCrashGuard.BACKEND_NPU)
+        val afterNpuCrash = InitCrashState(prefs)
+        assertEquals(modelId, afterNpuCrash.recoverNpuCrash(gpuSafe = true))
+        assertFalse(afterNpuCrash.isBlocked(modelId))
+        assertTrue(afterNpuCrash.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_NPU))
+        assertFalse(afterNpuCrash.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_GPU))
+        assertEquals(InitCrashGuard.BACKEND_GPU, afterNpuCrash.getDemotedBackend(modelId))
+        assertEquals(
+            "Switched to GPU backend after previous NPU initialization crash",
+            afterNpuCrash.consumeFallbackNotice()
+        )
+        assertNull(afterNpuCrash.consumeFallbackNotice())
+
+        // 2. Subsequent GPU native crash -> demotes GPU -> CPU without blocking model
+        afterNpuCrash.markBackendStarted(modelId, InitCrashGuard.BACKEND_GPU)
+        val afterGpuCrash = InitCrashState(prefs)
+        assertEquals(modelId, afterGpuCrash.recoverBackendCrash(gpuSafe = true))
+        assertFalse(afterGpuCrash.isBlocked(modelId))
+        assertTrue(afterGpuCrash.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_NPU))
+        assertTrue(afterGpuCrash.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_GPU))
+        assertEquals(InitCrashGuard.BACKEND_CPU, afterGpuCrash.getDemotedBackend(modelId))
+        assertEquals(
+            "Switched to CPU backend after previous GPU initialization crash",
+            afterGpuCrash.consumeFallbackNotice()
+        )
+    }
+
+    @Test fun npuCrashOnGpuUnsafeDeviceDemotesDirectlyToCpu() {
+        val prefs = FeatureTestPreferences()
+        val modelId = "custom_text_mt6878"
+
+        InitCrashState(prefs).markBackendStarted(modelId, InitCrashGuard.BACKEND_NPU)
+        val restarted = InitCrashState(prefs)
+        assertEquals(modelId, restarted.recoverNpuCrash(gpuSafe = false))
+        assertFalse(restarted.isBlocked(modelId))
+        assertTrue(restarted.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_NPU))
+        assertEquals(InitCrashGuard.BACKEND_CPU, restarted.getDemotedBackend(modelId))
+        assertEquals(
+            "Switched to CPU backend after previous NPU initialization crash",
+            restarted.consumeFallbackNotice()
+        )
+
+        // Manual clear resets fallback state cleanly
+        restarted.clearBackendFallback(modelId)
+        assertFalse(restarted.isBackendBlacklisted(modelId, InitCrashGuard.BACKEND_NPU))
+        assertNull(restarted.getDemotedBackend(modelId))
+    }
 }

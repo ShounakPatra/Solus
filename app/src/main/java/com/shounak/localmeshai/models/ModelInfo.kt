@@ -102,7 +102,7 @@ data class ModelInfo(
             else -> "Download Failed"
         }
 
-    val taskLabel: String get() = when (bundle?.capabilities?.task) {
+    val taskLabel: String get() = when (bundle?.capabilities?.task ?: downloadSpec?.capabilities?.task) {
         ModelTask.VisionLanguage -> "Image questions"
         ModelTask.ImageClassification -> "Image classification"
         ModelTask.SpeechRecognition -> "Speech transcription"
@@ -165,6 +165,10 @@ data class ModelInfo(
     val displayBackend: String
         get() {
             val format = bundle?.format ?: downloadSpec?.effectiveFormat ?: ModelFormat.fromFileName(fileName)
+            val task = bundle?.capabilities?.task ?: downloadSpec?.capabilities?.task
+            if (format == ModelFormat.GGUF && task == ModelTask.ImageGeneration) {
+                return com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL
+            }
             return if (format != null && (backend.isBlank() || (format != ModelFormat.GGUF && backend.contains("GGUF", true)))) format.backendLabel else backend
         }
 

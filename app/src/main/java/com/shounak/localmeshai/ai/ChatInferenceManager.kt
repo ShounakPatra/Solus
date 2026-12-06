@@ -10,7 +10,11 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.tool
 import com.shounak.localmeshai.ai.tools.CalculatorTool
 import com.shounak.localmeshai.ai.tools.CurrentDateTimeTool
@@ -214,7 +218,7 @@ class ChatInferenceManager(context: Context) {
         onProgress: ((RequestProgress) -> Unit)? = null,
         bundle: com.shounak.localmeshai.models.ModelBundle? = null,
         initialThinkingPreference: Boolean = false
-    ) {
+    ) = withContext(Dispatchers.IO) {
         profileModelId = modelId.ifBlank { bundle?.id ?: File(modelPath).nameWithoutExtension }
         val configuredContextWindow = contextWindowTokens
 
@@ -248,7 +252,7 @@ class ChatInferenceManager(context: Context) {
 
         try {
         AppCacheCleaner.clearAppCache(context)
-        this.initialThinkingPreference = initialThinkingPreference
+        this@ChatInferenceManager.initialThinkingPreference = initialThinkingPreference
         val searchString = "$modelPath|$effectiveId|$effectiveName".lowercase()
         configuredCapabilities = ModelCapabilitySnapshot(
             effectiveId,
@@ -275,7 +279,16 @@ class ChatInferenceManager(context: Context) {
         isBeingClosed = false
 
         val appSettings = AppSettings.getInstance(context)
+        val hasExplicitOverride = !backendPreferenceOverride.isNullOrBlank()
+        val profileBackendPref = if (hasExplicitOverride) {
+            null
+        } else {
+            runCatching {
+                com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(effectiveId).backendPreference
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
         val pref = (backendPreferenceOverride?.takeIf { it.isNotBlank() }
+            ?: profileBackendPref
             ?: appSettings.settings.value.llamaBackendPreference).uppercase()
 
         val detectedFormat = bundle?.format ?: file?.let { NonGgufBundleInspector.detectFormat(it) }
@@ -492,7 +505,7 @@ class ChatInferenceManager(context: Context) {
             runtimeThreads = dynamicThreads
             Log.i(TAG, "LlamaCpp GGUF engine initialized for: $effectiveName on $activeBackendDisplayName (ctx: $dynamicContext, threads: $dynamicThreads, prefillThreads: $prefillThreads, batch: $nBatch/$nUbatch, warmupMs=$warmupMs)")
             activeModelLease = modelLease
-            return
+            return@withContext
         }
 
         _isGgufActive.value = false
@@ -509,7 +522,24 @@ class ChatInferenceManager(context: Context) {
         val effectiveFile = File(effectivePath)
 
         if (detectedFormat?.isPortable == true) {
+            if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration ||
+                com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isSingleGraphT2iPath(effectivePath, bundle, effectiveId)
+            ) {
+                throw IllegalStateException("Single-graph MiniT2I image models must run via OnnxImageGenerator, not the ONNX text loader.")
+            }
             if (InitCrashGuard.isModelBlocked(context, effectiveId)) throw IllegalStateException(InitCrashGuard.blockedModelMessage())
+            if (!allowUnsafeOverride) {
+                val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                    context = context,
+                    modelPath = effectiveFile.absolutePath,
+                    modelSize = modelSize,
+                    bundle = bundle,
+                    format = detectedFormat
+                )
+                if (!ramOk) {
+                    throw IllegalStateException(ramReason)
+                }
+            }
             onModelProgress?.invoke(ModelLoadStage.VerifyingFile, null, null)
             InitCrashGuard.markInitStarted(context, effectiveId)
             val portableFormatLabel = when (detectedFormat) {
@@ -553,7 +583,7 @@ class ChatInferenceManager(context: Context) {
             runtime = RuntimeKind.Portable
             activeBackendDisplayName = detectedFormat.backendLabel
             activeModelLease = modelLease ?: ModelArtifactStorage.leaseArtifact(effectiveFile)
-            return
+            return@withContext
         }
 
         val modelIdentity = listOf(effectiveId, modelName, effectiveFile.name).filter { it.isNotBlank() }.joinToString(" ")
@@ -561,37 +591,55 @@ class ChatInferenceManager(context: Context) {
         val resolvedModelPath = effectiveFile.absolutePath
 
         if (shouldUseLiteRtLmConversation) {
-            val npuSnapshot = NpuCapabilityDetector.detect(context, effectiveId)
-            val canTryLiteRtNpu = (detectedFormat == ModelFormat.LiteRtLm || detectedFormat == ModelFormat.MediaPipeTask) &&
-                npuSnapshot.litertLm.supported
-            var blockedAutoLoad = false
-            val inferenceBackend = when {
-                pref == "CPU" -> InferenceBackend.LITERT_CPU
-                pref == "NPU" -> when {
-                    canTryLiteRtNpu -> InferenceBackend.LITERT_NPU
-                    DeviceUtils.supportsLiteRtLmGpu() -> InferenceBackend.LITERT_GPU
-                    else -> InferenceBackend.LITERT_CPU
-                }
-                pref == "VULKAN" || pref == "GPU" -> InferenceBackend.LITERT_GPU
-                InitCrashGuard.isModelBlocked(context, effectiveId) -> {
-                    blockedAutoLoad = true
-                    InferenceBackend.LITERT_CPU
-                }
-                else -> RuntimeSpeedTuner.liteRtBackend(context, effectiveId, effectiveFile.absolutePath, configuredContextWindow, canTryLiteRtNpu)
-            }
-            val canRetryOnCpu = DeviceUtils.canUseGemma4LiteRtCpuFallback(
+            val routing = LiteRtBackendRouter.resolveForModel(
                 context = context,
                 modelId = effectiveId,
-                modelName = modelName.ifBlank { effectiveFile.nameWithoutExtension },
-                modelSize = modelSize,
-                fileName = effectiveFile.name
+                modelPath = resolvedModelPath,
+                detectedFormat = detectedFormat,
+                configuredContextWindow = configuredContextWindow,
+                globalOrOverridePreference = pref,
+                capabilities = configuredCapabilities?.capabilities,
+                bundle = bundle,
+                hasExplicitPreferenceOverride = hasExplicitOverride
             )
+            routing.nativeInfo?.let { native ->
+                configuredCapabilities = configuredCapabilities?.let { snap ->
+                    snap.copy(
+                        capabilities = snap.capabilities.copy(
+                            supportedBackends = native.supportedBackends.ifEmpty { snap.capabilities.supportedBackends },
+                            npuBrand = native.npuBrand ?: snap.capabilities.npuBrand,
+                            npuSocName = native.socName ?: snap.capabilities.npuSocName,
+                            hasSpeculativeDecodingSupport = snap.capabilities.hasSpeculativeDecodingSupport || native.hasSpeculativeDecodingSupport
+                        )
+                    )
+                }
+            }
+            val npuSnapshot = routing.npuSnapshot
+            val blockedAutoLoad = InitCrashGuard.isModelBlocked(context, effectiveId)
+            val inferenceBackend = if (blockedAutoLoad && routing.effectivePreference == "AUTO") {
+                InferenceBackend.LITERT_CPU
+            } else {
+                routing.backend
+            }
             if (InitCrashGuard.isModelBlocked(context, effectiveId) && (!allowUnsafeOverride || !InitCrashGuard.isRetryAuthorized(context, effectiveId))) {
                 throw IllegalStateException(InitCrashGuard.blockedModelMessage())
             }
             // Only an authorised Try Anyway reaches here; keep the GPU tune unless the recorded crash was a GPU attempt.
             if (blockedAutoLoad && InitCrashGuard.blockedCrashMayHaveUsedGpu(context, effectiveId)) {
                 RuntimeSpeedTuner.recordGpuFailure(context, effectiveId, effectiveFile.absolutePath)
+            }
+            if (!allowUnsafeOverride) {
+                val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                    context = context,
+                    modelPath = resolvedModelPath,
+                    modelSize = modelSize,
+                    bundle = bundle,
+                    format = ModelFormat.LiteRtLm,
+                    isNpuBackend = inferenceBackend == InferenceBackend.LITERT_NPU
+                )
+                if (!ramOk) {
+                    throw IllegalStateException(ramReason)
+                }
             }
             if (!allowUnsafeOverride && inferenceBackend == InferenceBackend.LITERT_GPU) {
                 val (allowed, reason) = DeviceUtils.canInitializeLiteRtLm(
@@ -610,21 +658,29 @@ class ChatInferenceManager(context: Context) {
             }
             var loadedBackend = inferenceBackend
             var fellBackToMediaPipe = false
+            val allowAutoFallback = routing.effectivePreference in setOf("AUTO", "NPU", "GPU", "VULKAN")
             try {
                 initLiteRtLm(resolvedModelPath, effectiveId, loadedBackend, configuredContextWindow) {
                     onModelProgress?.invoke(ModelLoadStage.WarmingUp, null, null)
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null) throw failure
-                if (loadedBackend == InferenceBackend.LITERT_NPU && (pref == "AUTO" || pref == "NPU")) {
+                if (loadedBackend == InferenceBackend.LITERT_NPU && (routing.effectivePreference == "AUTO" || routing.effectivePreference == "NPU")) {
                     Log.w(TAG, "LiteRT-LM NPU init failed for $effectiveId; falling back to GPU -> CPU", failure)
+                    val gpuSafe = DeviceUtils.supportsLiteRtLmGpu() &&
+                        !InitCrashGuard.isBackendBlacklisted(context, effectiveId, InitCrashGuard.BACKEND_GPU) &&
+                        !RuntimeSpeedTuner.isGpuVetoed(context, effectiveId, resolvedModelPath) &&
+                        !InitCrashGuard.blockedCrashMayHaveUsedGpu(context, effectiveId)
+                    InitCrashGuard.recordBackendDemotion(
+                        context = context,
+                        modelId = effectiveId,
+                        failedBackend = InitCrashGuard.BACKEND_NPU,
+                        gpuSafe = gpuSafe,
+                        fromNativeCrash = false
+                    )
                     liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                     liteRtCacheDir = null
-                    val nextBackend = if (DeviceUtils.supportsLiteRtLmGpu() && !InitCrashGuard.blockedCrashMayHaveUsedGpu(context, effectiveId)) {
-                        InferenceBackend.LITERT_GPU
-                    } else {
-                        InferenceBackend.LITERT_CPU
-                    }
+                    val nextBackend = if (gpuSafe) InferenceBackend.LITERT_GPU else InferenceBackend.LITERT_CPU
                     loadedBackend = nextBackend
                     onModelProgress?.invoke(ModelLoadStage.ContextPreparation(if (nextBackend == InferenceBackend.LITERT_GPU) "Vulkan GPU" else "CPU"), null, null)
                     warmupMs = 0
@@ -636,6 +692,13 @@ class ChatInferenceManager(context: Context) {
                         if (gpuOrCpuFailure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null) throw gpuOrCpuFailure
                         if (loadedBackend == InferenceBackend.LITERT_GPU) {
                             RuntimeSpeedTuner.recordGpuFailure(context, effectiveId, resolvedModelPath)
+                            InitCrashGuard.recordBackendDemotion(
+                                context = context,
+                                modelId = effectiveId,
+                                failedBackend = InitCrashGuard.BACKEND_GPU,
+                                gpuSafe = false,
+                                fromNativeCrash = false
+                            )
                             liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                             liteRtCacheDir = null
                             loadedBackend = InferenceBackend.LITERT_CPU
@@ -666,9 +729,16 @@ class ChatInferenceManager(context: Context) {
                             throw gpuOrCpuFailure
                         }
                     }
-                } else if (inferenceBackend == InferenceBackend.LITERT_GPU) {
-                    if (pref == "AUTO") {
+                } else if (inferenceBackend == InferenceBackend.LITERT_GPU && allowAutoFallback) {
+                    if (routing.effectivePreference == "AUTO") {
                         RuntimeSpeedTuner.recordGpuFailure(context, effectiveId, resolvedModelPath)
+                        InitCrashGuard.recordBackendDemotion(
+                            context = context,
+                            modelId = effectiveId,
+                            failedBackend = InitCrashGuard.BACKEND_GPU,
+                            gpuSafe = false,
+                            fromNativeCrash = false
+                        )
                     }
                     liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                     liteRtCacheDir = null
@@ -694,7 +764,7 @@ class ChatInferenceManager(context: Context) {
                             throw cpuFailure
                         }
                     }
-                } else if (detectedFormat == ModelFormat.MediaPipeTask && (pref == "AUTO" || pref == "VULKAN" || pref == "GPU")) {
+                } else if (detectedFormat == ModelFormat.MediaPipeTask && (routing.effectivePreference == "AUTO" || routing.effectivePreference == "VULKAN" || routing.effectivePreference == "GPU")) {
                     Log.w(TAG, "LiteRT-LM conversation unavailable for .task bundle; falling back to MediaPipe", failure)
                     liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
                     liteRtCacheDir = null
@@ -744,23 +814,32 @@ class ChatInferenceManager(context: Context) {
         onWarmupStart: () -> Unit = {}
     ) {
         val engineStart = TtftLog.now()
-        val isNpuAttempt = inferenceBackend == InferenceBackend.LITERT_NPU
-        // Wrap NPU attempts in dedicated NPU crash-guard so a native driver crash blacklists ONLY
-        // NPU for this model/device on next launch and lets GPU/CPU fallback run automatically.
-        if (isNpuAttempt) {
-            InitCrashGuard.markNpuInitStarted(context, modelId)
-        } else {
-            InitCrashGuard.markInitStarted(
-                context,
-                modelId,
-                if (inferenceBackend == InferenceBackend.LITERT_GPU) InitCrashGuard.BACKEND_GPU else InitCrashGuard.BACKEND_CPU
+        val guardBackend = when (inferenceBackend) {
+            InferenceBackend.LITERT_NPU -> InitCrashGuard.BACKEND_NPU
+            InferenceBackend.LITERT_GPU -> InitCrashGuard.BACKEND_GPU
+            else -> InitCrashGuard.BACKEND_CPU
+        }
+        // Wrap NPU and GPU attempts in backend-aware crash-guard so a native driver crash
+        // blacklists that backend for this model on next launch and lets GPU/CPU fallback run automatically.
+        InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
+        runCatching {
+            Engine.setNativeMinLogSeverity(
+                if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
             )
         }
 
         // This call may invoke native abort() and kill the entire process.
         // If that happens, InitCrashGuard.checkAndRecoverCrash() on next
         // app launch will detect it and blocklist this model (or NPU).
-        val effectiveMaxTokens = (contextWindowTokens ?: 4096).coerceIn(RuntimeExecutionPolicy.MIN_RECOVERY_CONTEXT_TOKENS, 8192)
+        val requestedMaxTokens = (contextWindowTokens ?: 4096).coerceIn(RuntimeExecutionPolicy.MIN_RECOVERY_CONTEXT_TOKENS, 8192)
+        val paramsEstimate = DeviceUtils.estimateModelParametersB(activeModelDisplayName.ifBlank { modelId }, "")
+        val ramGuardedMaxTokens = DeviceUtils.effectiveContextTokens(
+            format = ModelFormat.LiteRtLm,
+            ramGiB = DeviceUtils.getTotalRamGB(context),
+            requested = requestedMaxTokens,
+            modelParamsB = paramsEstimate
+        )
+        val effectiveMaxTokens = ramGuardedMaxTokens.coerceIn(RuntimeExecutionPolicy.MIN_RECOVERY_CONTEXT_TOKENS, 8192)
         val breadcrumbBackend = when (inferenceBackend) {
             InferenceBackend.LITERT_NPU -> runCatching { NpuCapabilityDetector.detect(context, modelId).primaryBadgeLabel }.getOrDefault("NPU")
             InferenceBackend.LITERT_GPU -> "LiteRT-LM GPU"
@@ -783,21 +862,28 @@ class ChatInferenceManager(context: Context) {
         var engine: Engine? = null
         try {
             val executionPolicy = RuntimeExecutionPolicy.resolve(context, modelId)
+            val liteRtThreads = RuntimeExecutionPolicy.liteRtCpuThreads(executionPolicy)
             val backend = when (inferenceBackend) {
                 InferenceBackend.LITERT_NPU -> Backend.NPU(context.applicationInfo.nativeLibraryDir.orEmpty())
                 InferenceBackend.LITERT_GPU -> Backend.GPU()
                 InferenceBackend.LITERT_CPU,
-                InferenceBackend.MEDIAPIPE -> Backend.CPU(executionPolicy.cpuThreads)
+                InferenceBackend.MEDIAPIPE -> Backend.CPU(liteRtThreads)
             }
-            runtimeThreads = if (backend is Backend.CPU) executionPolicy.cpuThreads else 0
+            runtimeThreads = if (backend is Backend.CPU) liteRtThreads else 0
             val runtimeCacheDir = LiteRtRuntimeCache.prepare(context, modelId, inferenceBackend, modelPath)
             liteRtCacheDir = runtimeCacheDir
+            val speculativeConfig = if (configuredCapabilities?.capabilities?.hasSpeculativeDecodingSupport == true) {
+                SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+            } else {
+                null
+            }
             engine = Engine(
                 EngineConfig(
                     modelPath = modelPath,
                     backend = backend,
                     maxNumTokens = effectiveMaxTokens,
-                    cacheDir = runtimeCacheDir.absolutePath
+                    cacheDir = runtimeCacheDir.absolutePath,
+                    speculativeDecodingConfig = speculativeConfig
                 )
             )
             try {
@@ -811,7 +897,8 @@ class ChatInferenceManager(context: Context) {
                             modelPath = modelPath,
                             backend = backend,
                             maxNumTokens = 2048,
-                            cacheDir = runtimeCacheDir.absolutePath
+                            cacheDir = runtimeCacheDir.absolutePath,
+                            speculativeDecodingConfig = speculativeConfig
                         )
                     )
                     runtimeContextCapacity.initialize(2048) { requireNotNull(engine).initialize() }
@@ -835,18 +922,10 @@ class ChatInferenceManager(context: Context) {
             liteRtMessageCount = 0
             runtime = RuntimeKind.LiteRtLm
             if (stopRequested || isBeingClosed) throw CancellationException("Model initialization cancelled")
-            if (isNpuAttempt) {
-                InitCrashGuard.markNpuInitSucceeded(context, modelId)
-            } else {
-                InitCrashGuard.markInitSucceeded(context, modelId)
-            }
+            InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
             Log.i(TAG, "LiteRT-LM engine ready on $backend warmupMs=$warmupMs: $modelPath")
         } catch (t: Throwable) {
-            if (isNpuAttempt) {
-                InitCrashGuard.markNpuInitFailed(context, modelId)
-            } else {
-                InitCrashGuard.markInitFailed(context, modelId)
-            }
+            InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
             try {
                 liteRtConversation?.close()
                 liteRtConversation = null
@@ -2081,10 +2160,29 @@ class ChatInferenceManager(context: Context) {
 
     private fun createLiteRtConversation(thinkingMode: Boolean): Conversation? {
         val engine = liteRtEngine ?: return null
+        val profile = com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(profileModelId)
+        val appData = AppSettings.getInstance(context).settings.value
+        val hasCustomSampling = profile.temperature != null || profile.topP != null || profile.topK != null
+        val samplerConfig = if (hasCustomSampling) {
+            SamplerConfig(
+                topK = (profile.topK ?: appData.defaultTopK).coerceAtLeast(1),
+                topP = (profile.topP ?: appData.defaultTopP).toDouble().coerceIn(0.01, 1.0),
+                temperature = (profile.temperature ?: appData.defaultTemperature).toDouble().coerceIn(0.0, 2.0)
+            )
+        } else {
+            null
+        }
+        val speculativeConfig = if (configuredCapabilities?.capabilities?.hasSpeculativeDecodingSupport == true) {
+            SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+        } else {
+            null
+        }
         val base = LiteRtThinkingConfig.apply(
             ConversationConfig(
                 extraContext = ThinkingModeConfig.liteRtExtraContext(thinkingMode),
-                maxOutputToken = configuredLiteRtMaxOutputTokens()
+                maxOutputToken = configuredLiteRtMaxOutputTokens(),
+                samplerConfig = samplerConfig,
+                speculativeDecodingConfig = speculativeConfig
             ),
             enabled = thinkingMode
         )

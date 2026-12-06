@@ -48,7 +48,10 @@ class StartupCoordinator private constructor(
             val crashedModel = runCatching {
                 com.shounak.localmeshai.utils.InitCrashGuard.checkAndRecoverCrash(context)
             }.getOrNull()
-            if (crashedModel != null) {
+            val exitKind = runCatching {
+                com.shounak.localmeshai.utils.CrashReportManager.classifyLatestProcessExit(context)
+            }.getOrDefault(com.shounak.localmeshai.utils.CrashReportManager.ProcessExitKind.UNAVAILABLE)
+            if (crashedModel != null && exitKind == com.shounak.localmeshai.utils.CrashReportManager.ProcessExitKind.CONFIRMED_CRASH_OR_OOM) {
                 runCatching {
                     com.shounak.localmeshai.utils.CrashReportManager.recordNativeCrash(
                         context,

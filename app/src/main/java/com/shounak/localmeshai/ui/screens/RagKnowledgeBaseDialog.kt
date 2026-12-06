@@ -743,13 +743,13 @@ private fun RagDocumentRow(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
-                        maxLines = 1
+                        maxLines = 2
                     )
                     Text(
                         text = "${document.chunkCount} chunks • ${document.totalChars} chars" + if (dateStr.isNotBlank()) " • $dateStr" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant.copy(alpha = 0.80f),
-                        maxLines = 1
+                        maxLines = 2
                     )
                 }
             }

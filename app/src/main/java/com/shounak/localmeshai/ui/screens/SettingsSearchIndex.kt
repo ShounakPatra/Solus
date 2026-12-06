@@ -569,8 +569,24 @@ object SettingsSearchIndex {
         SearchableSetting(
             id = "provider_local_openai_api",
             title = "Local OpenAI-Compatible API Server",
-            subtitle = "Serve /v1/models, /v1/chat/completions (SSE), and /v1/embeddings on localhost or authenticated LAN",
-            keywords = "local openai api server http sse localhost 127.0.0.1 lan 0.0.0.0 bearer token port v1 models chat completions embeddings",
+            subtitle = "Local OpenAI-compatible HTTP API: serve /v1/models, /v1/chat/completions (SSE), and /v1/embeddings on localhost or LAN",
+            keywords = "local openai api server http sse localhost 127.0.0.1 lan 0.0.0.0 bearer token port v1 models chat completions embeddings start stop endpoint endpoints curl",
+            category = "MODELS > Providers & API",
+            targetSubMenu = SettingsSubMenu.PROVIDERS
+        ),
+        SearchableSetting(
+            id = "provider_local_api_lan",
+            title = "Local API Server LAN Access (0.0.0.0)",
+            subtitle = "Bind strictly to 127.0.0.1 loopback or expose authenticated API server on your local network",
+            keywords = "allow lan access 0.0.0.0 127.0.0.1 loopback network host remote local api server openai",
+            category = "MODELS > Providers & API",
+            targetSubMenu = SettingsSubMenu.PROVIDERS
+        ),
+        SearchableSetting(
+            id = "provider_local_api_port_auth",
+            title = "Local API Port & Bearer Auth Token",
+            subtitle = "Configure listening port (1024-65535), reveal, copy, or regenerate the Bearer authentication token",
+            keywords = "local api port bearer auth token secret copy regenerate authentication openai server 8080 11434",
             category = "MODELS > Providers & API",
             targetSubMenu = SettingsSubMenu.PROVIDERS
         ),
@@ -757,8 +773,234 @@ object SettingsSearchIndex {
             keywords = "website source code github support email contact privacy policy terms hugging face",
             category = "HELP > About Solus",
             targetSubMenu = SettingsSubMenu.ABOUT
+        ),
+        SearchableSetting(
+            id = "about_other_works",
+            title = "Other Works by Shounak (Hugging Face)",
+            subtitle = "Explore Llama-3.1-8B-Refined-Codex-5.5 and other models on Hugging Face",
+            keywords = "other works shounakpatra llama 3.1 8b refined codex hugging face profile",
+            category = "HELP > About Solus",
+            targetSubMenu = SettingsSubMenu.ABOUT
+        ),
+        SearchableSetting(
+            id = "about_privacy_terms",
+            title = "Privacy Policy, Terms of Use & Support Email",
+            subtitle = "Zero-telemetry policy, Apache 2.0 terms, and developer contact (shounakpatra68@gmail.com)",
+            keywords = "privacy policy terms of use apache 2.0 license email support copy address mailto",
+            category = "HELP > About Solus",
+            targetSubMenu = SettingsSubMenu.ABOUT
+        ),
+        // Additional indexed settings & built-in agent skills across menus
+        SearchableSetting(
+            id = "rag_vlm_enhanced_figures",
+            title = "VLM-Enhanced PDF Figures",
+            subtitle = "Visually inspect top retrieved PDF figures when a Vision model is active (falls back to captions on text models)",
+            keywords = "vlm vision pdf figures images diagrams charts multimodal rag retrieval captions visual",
+            category = "AGENT & TOOLS > Knowledge Base (RAG)",
+            targetSubMenu = SettingsSubMenu.RAG
+        ),
+        SearchableSetting(
+            id = "rag_clear_kb",
+            title = "Clear RAG Knowledge Base",
+            subtitle = "Remove all indexed documents and vector chunks from local knowledge storage",
+            keywords = "clear rag knowledge base delete remove reset wipe documents chunks index",
+            category = "AGENT & TOOLS > Knowledge Base (RAG)",
+            targetSubMenu = SettingsSubMenu.RAG
+        ),
+        SearchableSetting(
+            id = "persona_presets_list",
+            title = "Persona Presets (Code Auditor, ELI5, Proofreader, Translator)",
+            subtitle = "Switch between General, Code Auditor, Simple ELI5, Proofreader, and Translator system prompt presets",
+            keywords = "persona presets general coder code auditor simple eli5 proofreader translator copy prompt",
+            category = "APP > Personas",
+            targetSubMenu = SettingsSubMenu.PERSONAS
+        ),
+        SearchableSetting(
+            id = "storage_device_hardware",
+            title = "Processor, SoC & Live RAM Monitor",
+            subtitle = "Inspect device SoC chipset, CPU cores, and live available vs used system memory",
+            keywords = "processor soc chipset cpu cores ram memory live gauge hardware device monitor",
+            category = "MODELS > Storage & Downloads",
+            targetSubMenu = SettingsSubMenu.STORAGE
+        ),
+        SearchableSetting(
+            id = "storage_refresh_usage",
+            title = "Refresh Storage Breakdown",
+            subtitle = "Inspect storage used by models, chat attachments, knowledge base, cache, and free internal space",
+            keywords = "refresh storage breakdown models attachments knowledge base cache internal space",
+            category = "MODELS > Storage & Downloads",
+            targetSubMenu = SettingsSubMenu.STORAGE
+        ),
+        SearchableSetting(
+            id = "backup_include_attachments",
+            title = "Include Available Attachments in Backup",
+            subtitle = "Add available photos, audio, and documents to the exported backup archive",
+            keywords = "include attachments photos images audio documents zip backup export",
+            category = "DATA > Backup & Import",
+            targetSubMenu = SettingsSubMenu.BACKUP
+        ),
+        SearchableSetting(
+            id = "profiles_backend_override",
+            title = "Per-Model Backend Preference (NPU / GPU / CPU)",
+            subtitle = "Override hardware accelerator backend, system instructions, and context window per model",
+            keywords = "model profile backend override npu gpu vulkan cpu qnn litert gguf custom instructions",
+            category = "MODELS > Model Profiles",
+            targetSubMenu = SettingsSubMenu.MODEL_PROFILES
+        ),
+        SearchableSetting(
+            id = "engine_accelerator_families",
+            title = "Hardware Chipset & Accelerator Engines",
+            subtitle = "MediaTek NPU, Qualcomm Hexagon QNN, Vulkan GPU, LiteRT-LM, and llama.cpp thread tuning",
+            keywords = "mediatek dimensity qualcomm snapdragon hexagon qnn litert llama.cpp gpu vulkan npu cpu threads",
+            category = "MODELS > On-Device Engine",
+            targetSubMenu = SettingsSubMenu.ENGINE
+        ),
+        SearchableSetting(
+            id = "agent_mcp_discover",
+            title = "MCP Server Endpoints & Tool Discovery",
+            subtitle = "Add HTTP/SSE MCP endpoint URLs, optional Bearer tokens, discover tools, and approve tool permissions",
+            keywords = "mcp server endpoint url http https sse bearer token discover tools approve permission json rpc",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_custom_skills",
+            title = "Custom Tool Skills (+ New Skill)",
+            subtitle = "Create, edit, search, and toggle custom instruction-based tool skills",
+            keywords = "custom tool skills new skill create edit delete json schema instructions prompt manage skills",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_document_search",
+            title = "Document Search Tool Skill",
+            subtitle = "Search the local RAG document index during tool calling",
+            keywords = "document search tool skill search_documents rag index knowledge base",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_hash",
+            title = "Hash / Checksum Calculator Skill",
+            subtitle = "Calculate SHA-256, SHA-512, SHA-1, or MD5 text checksums offline",
+            keywords = "hash checksum sha256 sha-256 sha512 sha1 md5 calculate_hash tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_calendar",
+            title = "Calendar Events Tools (Read & Create)",
+            subtitle = "Read device calendar events with permission or prepare calendar events for review",
+            keywords = "calendar events read create schedule permission read_calendar_events create_calendar_event tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_interactive_map",
+            title = "Interactive Map Tool Skill",
+            subtitle = "Prepare a location to open in your interactive maps app without accessing device GPS",
+            keywords = "interactive map location navigation interactive_map tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_kitchen_adventure",
+            title = "Kitchen Adventure Tool Skill",
+            subtitle = "Start an interactive text adventure game using the kitchen adventure tool skill",
+            keywords = "kitchen adventure game interactive text kitchen_adventure tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_learn",
+            title = "Learn Something New Tool Skill",
+            subtitle = "Create visual learning cards and optional daily study reminders",
+            keywords = "learn something new learning card study lesson learn_something_new tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_mood_tracker",
+            title = "Mood Tracker Tool Skill",
+            subtitle = "Log mood history privately on-device or manage stored mood logs",
+            keywords = "mood tracker journal history delete mood logs mood_tracker tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_qr_code",
+            title = "QR Code Generator Tool Skill",
+            subtitle = "Generate scannable offline QR codes for text or URLs",
+            keywords = "qr code generator barcode offline url text qr_code tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_wikipedia",
+            title = "Wikipedia Query Tool Skill",
+            subtitle = "Prepare approved Wikipedia lookups for factual verification",
+            keywords = "wikipedia encyclopedia query lookup query_wikipedia tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_reminders",
+            title = "Schedule Reminders & Notifications Skill",
+            subtitle = "Prepare one-time or daily local notifications and manage saved reminders",
+            keywords = "schedule notification reminder alert alarm daily timer schedule_notification tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_send_email",
+            title = "Send Email Draft Tool Skill",
+            subtitle = "Draft an email for user review in the device email app",
+            keywords = "send email draft mail compose send_email tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_text_spinner",
+            title = "Text Spinner Tool Skill",
+            subtitle = "Pick a random option from a list using text_spinner",
+            keywords = "text spinner random picker wheel choice text_spinner tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_unit_converter",
+            title = "Offline Unit Converter Tool Skill",
+            subtitle = "Convert length, mass, volume, time, speed, data size, and temperature units offline",
+            keywords = "unit converter convert_units length mass weight volume speed data temperature celsius fahrenheit",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_skill_text_statistics",
+            title = "Text Statistics Tool Skill",
+            subtitle = "Count Unicode characters, words, lines, and UTF-8 bytes offline",
+            keywords = "text statistics word count character count line count utf8 bytes text_statistics tool skill",
+            category = "AGENT & TOOLS > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
         )
     )
+
+    private val unimplementedSettingIds = setOf(
+        "app_pure_black_oled",
+        "voice_auto_speak_responses",
+        "access_high_contrast"
+    )
+
+    private val dynamicSettingsLock = Any()
+    private val _indexRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val indexRevision: kotlinx.coroutines.flow.StateFlow<Long> = _indexRevision
+
+    private val querySeparatorRegex = Regex("""[\s\-_/,:;]+""")
+    private val wordBoundaryRegex = Regex("""[^\p{L}\p{N}.]+""")
+
+    private val activeBuiltInSettings: List<SearchableSetting> by lazy {
+        BUILT_IN_SETTINGS.filterNot { it.id in unimplementedSettingIds }
+    }
 
     /**
      * Ensures that the Settings Search Index is automatically synchronized with the current app version.
@@ -810,45 +1052,105 @@ object SettingsSearchIndex {
     }
 
     /**
-     * Returns all indexed settings (built-in + any dynamically registered settings).
+     * Returns all active indexed settings (built-in + any dynamically registered settings).
      */
     fun getAllSettings(): List<SearchableSetting> {
-        return BUILT_IN_SETTINGS + dynamicSettings
+        val dynamicSnapshot = synchronized(dynamicSettingsLock) { dynamicSettings.toList() }
+        return activeBuiltInSettings + dynamicSnapshot
     }
 
     /**
      * Registers dynamic searchable settings (e.g. installed models, custom personas, custom tool skills).
      */
     fun registerDynamicSetting(setting: SearchableSetting) {
-        dynamicSettings.removeAll { it.id == setting.id }
-        dynamicSettings.add(setting)
+        synchronized(dynamicSettingsLock) {
+            dynamicSettings.removeAll { it.id == setting.id }
+            dynamicSettings.add(setting)
+        }
+        _indexRevision.value += 1L
     }
 
     /**
      * Clears all dynamically registered settings.
      */
     fun clearDynamicSettings() {
-        dynamicSettings.clear()
+        synchronized(dynamicSettingsLock) {
+            dynamicSettings.clear()
+        }
+        _indexRevision.value += 1L
     }
 
     /**
      * Synchronizes downloaded / available models into the search index so users can search for models by name.
      */
     fun syncAvailableModels(models: List<com.shounak.localmeshai.models.ModelInfo>) {
-        dynamicSettings.removeAll { it.id.startsWith("model_profile_") }
-        for (model in models) {
-            val displayName = model.cleanDisplayName
-            registerDynamicSetting(
-                SearchableSetting(
-                    id = "model_profile_${model.id}",
-                    title = "Model: $displayName",
-                    subtitle = "Configure custom profile, sampling parameters and prompt for $displayName",
-                    keywords = "model profile $displayName ${model.name} ${model.id} ${model.fileName} ${model.taskLabel} sampling context prompt weights rename",
-                    category = "MODELS > Model Profiles",
-                    targetSubMenu = SettingsSubMenu.MODEL_PROFILES
+        synchronized(dynamicSettingsLock) {
+            dynamicSettings.removeAll { it.id.startsWith("model_profile_") }
+            for (model in models) {
+                val displayName = model.cleanDisplayName
+                dynamicSettings.add(
+                    SearchableSetting(
+                        id = "model_profile_${model.id}",
+                        title = "Model: $displayName",
+                        subtitle = "Custom profile, system prompt, context limit, and sampling settings for $displayName",
+                        keywords = "model profile $displayName ${model.name} ${model.id} ${model.fileName} ${model.taskLabel} sampling context prompt weights rename",
+                        category = "MODELS > Model Profiles",
+                        targetSubMenu = SettingsSubMenu.MODEL_PROFILES
+                    )
                 )
-            )
+            }
         }
+        _indexRevision.value += 1L
+    }
+
+    /**
+     * Synchronizes user-created custom tool skills into the search index.
+     */
+    fun syncCustomToolSkills(customSkillsJson: String) {
+        val skills = runCatching {
+            com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(customSkillsJson)
+        }.getOrDefault(emptyList())
+        synchronized(dynamicSettingsLock) {
+            dynamicSettings.removeAll { it.id.startsWith("custom_tool_skill_") }
+            for (skill in skills) {
+                dynamicSettings.add(
+                    SearchableSetting(
+                        id = "custom_tool_skill_${skill.id}",
+                        title = "Tool Skill: ${skill.title}",
+                        subtitle = skill.description.ifBlank { "Custom tool calling skill (${skill.id})" },
+                        keywords = "custom tool skill ${skill.title} ${skill.id} ${skill.description}",
+                        category = "AGENT & TOOLS > Agent & Tools",
+                        targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+                    )
+                )
+            }
+        }
+        _indexRevision.value += 1L
+    }
+
+    /**
+     * Synchronizes configured external MCP servers into the search index.
+     */
+    fun syncMcpServers(mcpEndpointsJson: String) {
+        val endpoints = runCatching {
+            com.shounak.localmeshai.models.state.McpConfigCodec.decode(mcpEndpointsJson)
+        }.getOrDefault(emptyList())
+        synchronized(dynamicSettingsLock) {
+            dynamicSettings.removeAll { it.id.startsWith("mcp_endpoint_") }
+            for (endpoint in endpoints) {
+                dynamicSettings.add(
+                    SearchableSetting(
+                        id = "mcp_endpoint_${endpoint.id}",
+                        title = "MCP Server: ${endpoint.name}",
+                        subtitle = endpoint.url,
+                        keywords = "mcp server endpoint ${endpoint.name} ${endpoint.url} tools json-rpc",
+                        category = "AGENT & TOOLS > Agent & Tools",
+                        targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+                    )
+                )
+            }
+        }
+        _indexRevision.value += 1L
     }
 
     /**
@@ -873,8 +1175,9 @@ object SettingsSearchIndex {
         val trimmed = query.trim().lowercase()
         if (trimmed.isEmpty()) return emptyList()
 
-        val tokens = trimmed.split("\\s+".toRegex()).filter { it.isNotBlank() }
+        val tokens = trimmed.split(querySeparatorRegex).filter { it.isNotBlank() }.distinct()
         if (tokens.isEmpty()) return emptyList()
+        val normalizedQueryPhrase = tokens.joinToString(" ")
 
         val allItems = getAllSettings()
         val scoredResults = mutableListOf<Pair<SearchableSetting, Int>>()
@@ -885,57 +1188,71 @@ object SettingsSearchIndex {
             val keywordsLower = item.keywords.lowercase()
             val categoryLower = item.category.lowercase()
 
+            val titleWords = titleLower.split(wordBoundaryRegex).filter { it.isNotBlank() }
+            val subtitleWords = subtitleLower.split(wordBoundaryRegex).filter { it.isNotBlank() }
+            val keywordsWords = keywordsLower.split(wordBoundaryRegex).filter { it.isNotBlank() }
+            val categoryWords = categoryLower.split(wordBoundaryRegex).filter { it.isNotBlank() }
+
+            val titleNorm = titleWords.joinToString(" ")
+            val subtitleNorm = subtitleWords.joinToString(" ")
+            val keywordsNorm = keywordsWords.joinToString(" ")
+            val categoryNorm = categoryWords.joinToString(" ")
+
             // Verify that EVERY token matches somewhere in title, subtitle, keywords, or category
             val matchesAllTokens = tokens.all { token ->
-                titleLower.contains(token) ||
-                subtitleLower.contains(token) ||
-                keywordsLower.contains(token) ||
-                categoryLower.contains(token)
+                titleLower.contains(token) || titleNorm.contains(token) ||
+                subtitleLower.contains(token) || subtitleNorm.contains(token) ||
+                keywordsLower.contains(token) || keywordsNorm.contains(token) ||
+                categoryLower.contains(token) || categoryNorm.contains(token)
             }
 
             if (!matchesAllTokens) continue
 
             var score = 0
 
-            // Title relevance
-            if (titleLower == trimmed) {
+            // Whole-phrase relevance
+            if (titleLower == trimmed || titleNorm == normalizedQueryPhrase) {
                 score += 1000
-            } else if (titleLower.startsWith(trimmed)) {
+            } else if (titleLower.startsWith(trimmed) || titleNorm.startsWith(normalizedQueryPhrase)) {
                 score += 500
-            } else if (titleLower.contains(trimmed)) {
+            } else if (titleLower.contains(trimmed) || titleNorm.contains(normalizedQueryPhrase)) {
                 score += 300
             }
 
             for (token in tokens) {
-                if (titleLower.contains(token)) {
-                    score += 100
-                    if (titleLower.split("\\s+".toRegex()).any { it == token }) {
-                        score += 50
-                    }
+                // Title relevance (word > prefix > substring)
+                when {
+                    titleWords.any { it == token } -> score += 180
+                    titleWords.any { it.startsWith(token) } -> score += 130
+                    titleLower.contains(token) || titleNorm.contains(token) -> score += 90
                 }
 
-                // Keyword relevance
-                if (keywordsLower.contains(token)) {
-                    score += 40
-                    if (keywordsLower.split("\\s+".toRegex()).any { it == token }) {
-                        score += 40
-                    }
+                // Keyword relevance (word > prefix > substring)
+                when {
+                    keywordsWords.any { it == token } -> score += 85
+                    keywordsWords.any { it.startsWith(token) } -> score += 55
+                    keywordsLower.contains(token) || keywordsNorm.contains(token) -> score += 25
                 }
 
-                // Subtitle relevance
-                if (subtitleLower.contains(token)) {
-                    score += 20
+                // Subtitle relevance (word > substring)
+                when {
+                    subtitleWords.any { it == token } -> score += 45
+                    subtitleLower.contains(token) || subtitleNorm.contains(token) -> score += 15
                 }
 
-                // Category relevance
-                if (categoryLower.contains(token)) {
-                    score += 15
+                // Category relevance (word > substring)
+                when {
+                    categoryWords.any { it == token } -> score += 30
+                    categoryLower.contains(token) || categoryNorm.contains(token) -> score += 10
                 }
             }
 
-            // Phrase boost in subtitle
-            if (subtitleLower.contains(trimmed)) {
+            // Phrase boost in subtitle/keywords
+            if (subtitleLower.contains(trimmed) || subtitleNorm.contains(normalizedQueryPhrase)) {
                 score += 50
+            }
+            if (keywordsLower.contains(trimmed) || keywordsNorm.contains(normalizedQueryPhrase)) {
+                score += 60
             }
 
             scoredResults.add(item to score)

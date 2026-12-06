@@ -1,0 +1,7 @@
+{
+    global:
+        JNI_OnLoad;
+        Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_*;
+    local:
+        *;
+};

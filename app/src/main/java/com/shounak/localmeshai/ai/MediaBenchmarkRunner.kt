@@ -12,6 +12,54 @@ import java.io.File
 internal object MediaBenchmarkRunner {
     suspend fun run(context: Context, model: ModelInfo, progress: (BenchmarkProgress) -> Unit, useAudio: Boolean = false): BenchmarkResult =
         BenchmarkAdmission.run(model.id) { withContext(Dispatchers.IO) { coroutineScope {
+            if (com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model)) {
+                val t2iModel = com.shounak.localmeshai.ai.image.OnnxT2iCatalog.resolveInstalled(model)
+                    ?: error("Single-graph ONNX image model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete.")
+                val generator = com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(context)
+                val stopWatcher = launch(Dispatchers.IO) { try { awaitCancellation() } finally { generator.cancelActive() } }
+                val outFiles = mutableListOf<File>()
+                return@coroutineScope try {
+                    progress(BenchmarkProgress("Loading ONNX image pipeline", 0, 4))
+                    val coldStart = System.nanoTime()
+                    val ep = generator.prepareModel(t2iModel)
+                    val loadMs = (System.nanoTime() - coldStart) / 1e6
+                    val samples = mutableListOf<Double>()
+                    repeat(4) { index ->
+                        currentCoroutineContext().ensureActive()
+                        progress(BenchmarkProgress(if (index == 0) "Cold task" else "Warm task", index, 4, "Synthetic input; latency only, not accuracy"))
+                        val begin = System.nanoTime()
+                        val res = generator.generate(
+                            model = t2iModel,
+                            prompt = "A blue square on a white background",
+                            seed = 42L + index
+                        ) { bytes, usedSeed ->
+                            val out = File(context.cacheDir, "bench_t2i_${usedSeed}_$index.png")
+                            out.writeBytes(bytes)
+                            outFiles.add(out)
+                            out.absolutePath
+                        }
+                        currentCoroutineContext().ensureActive()
+                        check(File(res.imagePath).isFile) { "Pipeline produced no image" }
+                        samples.add((System.nanoTime() - begin) / 1e6)
+                    }
+                    progress(BenchmarkProgress("Complete", 4, 4))
+                    val median = samples.drop(1).sorted()[1]
+                    BenchmarkResult(
+                        false,
+                        "$ep: fixed image-generation prompt; output accuracy was not evaluated.",
+                        0.0, 0.0, 0.0, loadMs + samples[0], 0.0, 0.0,
+                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0L,
+                        uiFramesMeasured = false,
+                        taskLatencyMedianMs = median
+                    )
+                } finally {
+                    withContext(NonCancellable) {
+                        stopWatcher.cancelAndJoin()
+                        outFiles.forEach { runCatching { it.delete() } }
+                        runCatching { generator.unload() }
+                    }
+                }
+            }
             val task = model.bundle?.capabilities?.task ?: model.downloadSpec?.capabilities?.task
             val imageGeneration = task == ModelTask.ImageGeneration
             val audioOnly = useAudio || task == ModelTask.SpeechRecognition || (!model.supportsVision && model.supportsAudio)

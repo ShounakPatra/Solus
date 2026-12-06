@@ -330,6 +330,48 @@ object CrashReportManager {
         }
     }
 
+    internal enum class ProcessExitKind {
+        CONFIRMED_CRASH_OR_OOM,
+        NON_CRASH_USER_OR_SYSTEM_EXIT,
+        UNAVAILABLE
+    }
+
+    internal fun isFatalCrashExitReason(reason: Int, status: Int = 0): Boolean {
+        return when (reason) {
+            ApplicationExitInfo.REASON_CRASH_NATIVE,
+            ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            ApplicationExitInfo.REASON_ANR -> true
+            ApplicationExitInfo.REASON_SIGNALED -> {
+                val termSignal = status and 0x7F
+                // SIGKILL (9) and SIGTERM (15) indicate task swipe-away / stop rather than a crash.
+                termSignal != 9 && termSignal != 15
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Classifies the most recent process termination from [ActivityManager.getHistoricalProcessExitReasons]
+     * so closing/swiping away the app mid-initialization (`REASON_USER_REQUESTED`, `REASON_OTHER`,
+     * `REASON_USER_STOPPED`, etc.) is not misreported as a native initialization crash.
+     */
+    internal fun classifyLatestProcessExit(context: Context): ProcessExitKind {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ProcessExitKind.UNAVAILABLE
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return ProcessExitKind.UNAVAILABLE
+            val latest = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
+                ?: return ProcessExitKind.UNAVAILABLE
+            if (isFatalCrashExitReason(latest.reason, latest.status)) {
+                ProcessExitKind.CONFIRMED_CRASH_OR_OOM
+            } else {
+                ProcessExitKind.NON_CRASH_USER_OR_SYSTEM_EXIT
+            }
+        }.getOrDefault(ProcessExitKind.UNAVAILABLE)
+    }
+
     private data class ExitTombstoneCapture(
         val exitReason: Int,
         val reasonLabel: String,
@@ -491,7 +533,16 @@ object CrashReportManager {
             val file = File(filePath)
             if (file.exists() && file.isFile) {
                 val report = parseReportFile(file)
-                if (report != null) return report
+                if (report != null) {
+                    val isSyntheticInitOnly = report.details.contains("Native initialization crash detected by InitCrashGuard.") &&
+                        !report.details.contains("Exit Reason:")
+                    if (isSyntheticInitOnly) {
+                        clearPendingCrashPrompt(context)
+                        runCatching { file.delete() }
+                        return null
+                    }
+                    return report
+                }
             }
         }
         return getAllReports(context).firstOrNull()

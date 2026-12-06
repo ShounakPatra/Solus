@@ -47,6 +47,100 @@ object AppUpdateManager {
         val downloadUrl: String?
     )
 
+    private val HTML_COMMENT_REGEX = Regex("<!--.*?-->", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val HTML_IMG_OR_SVG_REGEX = Regex("<(img|svg|picture|source)\\b[^>]*>", setOf(RegexOption.IGNORE_CASE))
+    private val HTML_CENTER_BADGE_P_REGEX = Regex("<p\\b[^>]*>\\s*(?:<a\\b[^>]*>\\s*)*<img\\b[^>]*>.*?</p>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val HTML_LINKED_BADGE_REGEX = Regex("<a\\b[^>]*>\\s*(?:<img\\b[^>]*>\\s*)+</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val MD_IMAGE_LINK_REGEX = Regex("\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\([^)]*\\)|!\\[[^\\]]*\\]\\([^)]*\\)")
+    private val HTML_BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+    private val HTML_HEADING_OPEN_REGEX = Regex("<h[1-6]\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val HTML_HEADING_CLOSE_REGEX = Regex("</h[1-6]>", RegexOption.IGNORE_CASE)
+    private val HTML_BLOCK_BREAK_REGEX = Regex("</?(?:div|p|section|header|footer|ul|ol|table|thead|tbody|tr|blockquote)\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val HTML_LI_OPEN_REGEX = Regex("<li\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val HTML_LI_CLOSE_REGEX = Regex("</li>", RegexOption.IGNORE_CASE)
+    private val HTML_ANY_TAG_REGEX = Regex("<[^>]+>")
+    private val MD_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\(([^)]+)\\)")
+    private val MD_HEADING_PREFIX_REGEX = Regex("(?m)^\\s{0,3}#{1,6}\\s+")
+    private val MD_BULLET_PREFIX_REGEX = Regex("(?m)^\\s*[-*+]\\s+")
+    private val MD_INLINE_DECOR_REGEX = Regex("(\\*\\*|__|~~|`)(.*?)\\1")
+    private val NUMERIC_ENTITY_REGEX = Regex("&#(x?[0-9a-fA-F]+);")
+
+    /**
+     * Converts GitHub release bodies containing HTML layout blocks, badges, entities, and Markdown
+     * into clean plain text suitable for display inside the About Solus Update card.
+     */
+    fun formatReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        text = HTML_COMMENT_REGEX.replace(text, "")
+        text = HTML_CENTER_BADGE_P_REGEX.replace(text, "\n")
+        text = HTML_LINKED_BADGE_REGEX.replace(text, "")
+        text = HTML_IMG_OR_SVG_REGEX.replace(text, "")
+        text = MD_IMAGE_LINK_REGEX.replace(text, "")
+
+        text = HTML_BR_REGEX.replace(text, "\n")
+        text = HTML_HEADING_OPEN_REGEX.replace(text, "\n\n")
+        text = HTML_HEADING_CLOSE_REGEX.replace(text, "\n")
+        text = HTML_LI_OPEN_REGEX.replace(text, "\n• ")
+        text = HTML_LI_CLOSE_REGEX.replace(text, "")
+        text = HTML_BLOCK_BREAK_REGEX.replace(text, "\n")
+        text = HTML_ANY_TAG_REGEX.replace(text, "")
+
+        text = decodeHtmlEntities(text)
+        text = MD_LINK_REGEX.replace(text, "$1")
+        text = MD_HEADING_PREFIX_REGEX.replace(text, "")
+        text = MD_BULLET_PREFIX_REGEX.replace(text, "• ")
+        // Unwrap Markdown **bold**, __bold__, ~~strike~~, `code`
+        repeat(2) {
+            text = MD_INLINE_DECOR_REGEX.replace(text, "$2")
+        }
+
+        val cleanedLines = text.lines().map { it.replace(Regex("[ \\t]+"), " ").trim() }
+        val collapsed = buildList {
+            var lastBlank = true
+            for (line in cleanedLines) {
+                if (line.isEmpty()) {
+                    if (!lastBlank) {
+                        add("")
+                        lastBlank = true
+                    }
+                } else {
+                    add(line)
+                    lastBlank = false
+                }
+            }
+        }
+        return collapsed.joinToString("\n").trim()
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        var out = input
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#39;", "'")
+            .replace("&apos;", "'", ignoreCase = true)
+            .replace("&mdash;", "—", ignoreCase = true)
+            .replace("&ndash;", "–", ignoreCase = true)
+            .replace("&bull;", "•", ignoreCase = true)
+        out = NUMERIC_ENTITY_REGEX.replace(out) { m ->
+            val token = m.groupValues[1]
+            val codePoint = if (token.startsWith("x", ignoreCase = true)) {
+                token.substring(1).toIntOrNull(16)
+            } else {
+                token.toIntOrNull(10)
+            }
+            if (codePoint != null && codePoint in 1..0x10FFFF) {
+                String(Character.toChars(codePoint))
+            } else {
+                m.value
+            }
+        }
+        return out
+    }
+
     sealed class UpdateCheckResult {
         data class UpdateAvailable(val updateInfo: UpdateInfo) : UpdateCheckResult()
         data class UpToDate(val currentVersion: String) : UpdateCheckResult()

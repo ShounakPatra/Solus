@@ -70,10 +70,16 @@ data class ModelVariant(
     val projectorFile: RepoFile? = null,
     val isSplit: Boolean = false,
     val totalSizeBytes: Long = 0L,
-    val companionFiles: List<RepoFile> = emptyList()
+    val companionFiles: List<RepoFile> = emptyList(),
+    val isImageDiffusion: Boolean = false
 ) {
     val downloadFiles: List<RepoFile> get() = (mainFiles + companionFiles).distinctBy { it.path }
     val format: ModelFormat get() = mainFiles.firstOrNull()?.format ?: ModelFormat.GGUF
+    val backendDisplayLabel: String get() = when {
+        isImageDiffusion && format == ModelFormat.GGUF -> "Image • stable-diffusion.cpp GGUF"
+        format == ModelFormat.GGUF -> "Text • llama.cpp GGUF"
+        else -> format.backendLabel
+    }
 }
 
 data class ResolvedRepoInfo(
@@ -81,8 +87,14 @@ data class ResolvedRepoInfo(
     val requestedRevision: String,
     val commitSha: String,
     val files: List<RepoFile>,
-    val selectedFile: String? = null
-)
+    val selectedFile: String? = null,
+    val pipelineTag: String? = null,
+    val tags: List<String> = emptyList()
+) {
+    val isTextToImage: Boolean
+        get() = pipelineTag.equals("text-to-image", ignoreCase = true) ||
+            tags.any { it.equals("text-to-image", ignoreCase = true) }
+}
 
 data class ResolvedVariantsSelection(
     val variants: List<ModelVariant>,
@@ -271,6 +283,16 @@ object HuggingFaceModelResolver {
                 IOException("Failed to resolve immutable commit SHA for revision '$effectiveRevision' in repository '$repoId'.")
             )
         }
+        val pipelineTag = json.optString("pipeline_tag", "").trim().ifBlank { null }
+        val repoTags = buildList {
+            val tagsArr = json.optJSONArray("tags")
+            if (tagsArr != null) {
+                for (i in 0 until tagsArr.length()) {
+                    val tag = tagsArr.optString(i, "").trim()
+                    if (tag.isNotBlank()) add(tag)
+                }
+            }
+        }
 
         // 2. Fetch recursive file tree with pagination
         val allFiles = mutableListOf<RepoFile>()
@@ -365,7 +387,9 @@ object HuggingFaceModelResolver {
                 requestedRevision = effectiveRevision,
                 commitSha = commitSha,
                 files = allFiles,
-                selectedFile = parsed.path
+                selectedFile = parsed.path,
+                pipelineTag = pipelineTag,
+                tags = repoTags
             )
         )
     }
@@ -429,17 +453,20 @@ object HuggingFaceModelResolver {
         }
 
         // Build single file variants
+        val isDiffusionRepo = repoInfo.isTextToImage
         for (file in singleFiles) {
             val name = file.fileName.substringBeforeLast('.')
-            val matchingProj = findMatchingProjector(name, projectors)
+            val isDiffusionVariant = !file.isProjector && isDiffusionRepo
+            val matchingProj = if (isDiffusionVariant) null else findMatchingProjector(name, projectors)
             variants.add(
                 ModelVariant(
                     name = name,
                     mainFiles = listOf(file),
-                    availableProjectors = projectors,
+                    availableProjectors = if (isDiffusionVariant) emptyList() else projectors,
                     projectorFile = matchingProj,
                     isSplit = false,
-                    totalSizeBytes = file.sizeBytes + (matchingProj?.sizeBytes ?: 0L)
+                    totalSizeBytes = file.sizeBytes + (matchingProj?.sizeBytes ?: 0L),
+                    isImageDiffusion = isDiffusionVariant
                 )
             )
         }
@@ -672,13 +699,23 @@ object HuggingFaceModelResolver {
 
         val isLiteRt = variant.mainFiles.firstOrNull()?.isLiteRt == true
         val isTask = variant.mainFiles.firstOrNull()?.isTask == true
-        val isMultimodal = effectiveProjector != null
+        val isMultimodal = effectiveProjector != null && !variant.isImageDiffusion
         val isAudio = false
-        val capabilities = ModelCapabilities(
-            supportsText = true,
-            supportsVision = isMultimodal,
-            supportsAudio = isAudio
-        )
+        val capabilities = if (variant.isImageDiffusion && variant.format == ModelFormat.GGUF) {
+            ModelCapabilities(
+                supportsText = false,
+                supportsVision = false,
+                supportsAudio = false,
+                contextLength = 77,
+                task = com.shounak.localmeshai.models.ModelTask.ImageGeneration
+            )
+        } else {
+            ModelCapabilities(
+                supportsText = true,
+                supportsVision = isMultimodal,
+                supportsAudio = isAudio
+            )
+        }
 
         val format = when {
             isTask -> ModelFormat.MediaPipeTask

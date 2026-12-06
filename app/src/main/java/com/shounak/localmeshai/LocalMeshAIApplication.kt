@@ -41,10 +41,22 @@ class LocalMeshAIApplication : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             CacheCleanupCoordinator.getInstance(this).requestCleanup(CleanupReason.BackgroundClose)
         }
+        // Release idle text/vision LLM runtimes under severe system memory pressure so backgrounded processes
+        // aren't reclaimed by Android LMK while holding large weight allocations.
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            if (!com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value) {
+                com.shounak.localmeshai.utils.ModelRuntimeCoordinator.shutdownScope.launch {
+                    if (!com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value) {
+                        com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseAll()
+                    }
+                }
+            }
+        }
         // Keep the active T2I ONNX session loaded across app switches/UI_HIDDEN so it only auto-unloads
         // on the user-configured autoUnloadMinutes timer, releasing early only under critical kernel pressure.
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             com.shounak.localmeshai.ai.image.OnnxImageGenerator.releaseIfInitialized()
+            com.shounak.localmeshai.ai.image.StableDiffusionEngine.releaseIfInitialized()
         }
     }
 }

@@ -9,6 +9,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 internal fun buildLiteRtConversationCandidates(config: ConversationConfig): List<ConversationConfig> = buildList {
     add(config)
+    if (config.speculativeDecodingConfig != null) {
+        add(config.copy(speculativeDecodingConfig = null))
+    }
     if (config.thinkingConfig != null) {
         // Keep extraContext intact first: dropping both at once can cause Jinja undefined-value template errors.
         add(config.copy(thinkingConfig = null))

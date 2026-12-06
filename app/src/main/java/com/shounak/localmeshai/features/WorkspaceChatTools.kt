@@ -187,76 +187,15 @@ fun HistoryEntryActions(
         }
     }
     if (showDetails) {
-        val effectiveTitle = preferences.title(kind, id, defaultTitle).ifBlank { "Untitled session" }
-        val formattedUpdatedAt = details?.updatedAt?.takeIf { it > 0L }?.let { ts ->
-            java.text.DateFormat.getDateTimeInstance(
-                java.text.DateFormat.MEDIUM,
-                java.text.DateFormat.SHORT
-            ).format(java.util.Date(ts))
-        } ?: "Just now"
-        com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { showDetails = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            GlassDispersionCard(
-                hazeState = hazeState,
-                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(0.90f),
-                cornerRadius = 24.dp,
-                blurRadius = 34.dp,
-                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                borderAlpha = 0.50f,
-                contentPadding = PaddingValues(20.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text("Chat Details", style = MaterialTheme.typography.headlineSmall)
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    ChatDetailRow(label = "Title", value = effectiveTitle)
-                    ChatDetailRow(
-                        label = "Type",
-                        value = details?.typeLabel ?: if (kind == "vision") "Vision & Audio Chat" else "Text Chat"
-                    )
-                    ChatDetailRow(label = "Pinned", value = if (pinned) "Pinned" else "No")
-                    ChatDetailRow(label = "Last Updated", value = formattedUpdatedAt)
-                    if (details != null) {
-                        ChatDetailRow(
-                            label = "Messages",
-                            value = "${details.messageCount} total (${details.userMessageCount} sent, ${details.assistantMessageCount} replies)"
-                        )
-                        if (details.estimatedTokens > 0) {
-                            ChatDetailRow(label = "Estimated Context", value = "~${details.estimatedTokens} tokens")
-                        }
-                        if (!details.attachmentSummary.isNullOrBlank()) {
-                            ChatDetailRow(label = "Attachments", value = details.attachmentSummary)
-                        }
-                    }
-                    ChatDetailRow(label = "Session ID", value = details?.sessionId ?: id, selectable = true)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        LiquidGlassButton(
-                            onClick = { showDetails = false },
-                            hazeState = hazeState,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                        ) {
-                            Text("Close", color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-        }
+        ChatDetailsDialog(
+            title = preferences.title(kind, id, defaultTitle).ifBlank { "Untitled session" },
+            kind = kind,
+            sessionId = id,
+            pinned = pinned,
+            details = details,
+            hazeState = hazeState,
+            onDismiss = { showDetails = false }
+        )
     }
     if (confirmDelete) GlassActionDialog(hazeState = hazeState,
         onDismiss = { confirmDelete = false }, title = "Delete conversation?", confirmLabel = "Delete", destructive = true,
@@ -270,6 +209,87 @@ fun HistoryEntryActions(
         }) {
         Column { OutlinedTextField(title, { title = it }, label = { Text("Conversation title") }, modifier = Modifier.fillMaxWidth(), supportingText = { Text("${title.length}/120") })
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) } }
+    }
+}
+
+@Composable
+fun ChatDetailsDialog(
+    title: String,
+    kind: String,
+    sessionId: String,
+    pinned: Boolean,
+    details: ChatDetailsMetadata?,
+    hazeState: HazeState,
+    onDismiss: () -> Unit
+) {
+    val formattedUpdatedAt = details?.updatedAt?.takeIf { it > 0L }?.let { ts ->
+        java.text.DateFormat.getDateTimeInstance(
+            java.text.DateFormat.MEDIUM,
+            java.text.DateFormat.SHORT
+        ).format(java.util.Date(ts))
+    } ?: "Just now"
+    com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        GlassDispersionCard(
+            hazeState = hazeState,
+            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(0.90f),
+            cornerRadius = 24.dp,
+            blurRadius = 34.dp,
+            tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            borderAlpha = 0.50f,
+            contentPadding = PaddingValues(20.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text("Chat Details", style = MaterialTheme.typography.headlineSmall)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                ChatDetailRow(label = "Title", value = title)
+                ChatDetailRow(
+                    label = "Type",
+                    value = details?.typeLabel ?: if (kind == "vision") "Vision & Audio Chat" else "Text Chat"
+                )
+                ChatDetailRow(label = "Pinned", value = if (pinned) "Pinned" else "No")
+                ChatDetailRow(label = "Last Updated", value = formattedUpdatedAt)
+                if (details != null) {
+                    ChatDetailRow(
+                        label = "Messages",
+                        value = "${details.messageCount} total (${details.userMessageCount} sent, ${details.assistantMessageCount} replies)"
+                    )
+                    if (details.estimatedTokens > 0) {
+                        ChatDetailRow(label = "Estimated Context", value = "~${details.estimatedTokens} tokens")
+                    }
+                    if (!details.attachmentSummary.isNullOrBlank()) {
+                        ChatDetailRow(label = "Attachments", value = details.attachmentSummary)
+                    }
+                }
+                ChatDetailRow(label = "Session ID", value = details?.sessionId ?: sessionId, selectable = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    LiquidGlassButton(
+                        onClick = onDismiss,
+                        hazeState = hazeState,
+                        modifier = Modifier.heightIn(min = 44.dp),
+                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                    ) {
+                        Text("Close", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -455,7 +475,7 @@ fun UserMessageActionRow(
                         onDismiss()
                         onEdit(edited)
                     }
-                ) { Text("Regenerate") }
+                ) { Text("Save & Update") }
             },
             dismissButton = {
                 GlassActionButton(hazeState = hazeState, onClick = { dialog = false }) { Text("Cancel") }

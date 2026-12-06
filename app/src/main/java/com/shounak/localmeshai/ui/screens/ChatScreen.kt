@@ -39,6 +39,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
@@ -70,6 +71,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.OutlinedButton
 import com.shounak.localmeshai.ai.RequestTerminalStatus
@@ -86,6 +88,9 @@ import com.shounak.localmeshai.utils.ThinkingTextUtils
 import com.shounak.localmeshai.ui.components.ModelMathCard
 import com.shounak.localmeshai.ui.components.InlineMathListItem
 import com.shounak.localmeshai.ui.components.InferenceTelemetryBar
+import com.shounak.localmeshai.ui.components.InteractiveStarterPrompts
+import com.shounak.localmeshai.ui.components.ModelInitializingInteractiveState
+import com.shounak.localmeshai.ui.components.VisionInteractiveEmptyState
 import com.shounak.localmeshai.ui.theme.ModelTheme
 import com.shounak.localmeshai.utils.DeviceUtils
 import com.shounak.localmeshai.utils.animatedGlassHalo
@@ -138,6 +143,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -190,6 +197,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -206,6 +214,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -214,16 +223,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import android.graphics.drawable.ColorDrawable
+import android.view.ViewGroup
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -422,6 +440,7 @@ fun ChatScreen(
     var fullscreenVisionMessageIndex by remember { mutableStateOf<Int?>(null) }
     var fullscreenGeneratedImageMessage by remember { mutableStateOf<com.shounak.localmeshai.ui.viewmodels.ChatMessage?>(null) }
     val imageGenerationState by chatViewModel.imageGenerationState.collectAsState()
+    ImageGenerationWakeEffect(isGeneratingImage = imageGenerationState.isActive)
     val modelsSnapshot = mainViewModel.availableModels.toList()
     val installedT2iModels by produceState(initialValue = emptyList<com.shounak.localmeshai.ai.image.InstalledOnnxT2iModel>(), keys = arrayOf(modelsSnapshot)) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -475,6 +494,11 @@ fun ChatScreen(
     val installedBonsaiModels by produceState(initialValue = emptyList<com.shounak.localmeshai.ai.image.bonsai.InstalledBonsaiModel>(), keys = arrayOf(modelsSnapshot, bonsaiHdRevision)) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.findInstalledModels(modelsSnapshot)
+        }
+    }
+    val installedSdModels by produceState(initialValue = emptyList<com.shounak.localmeshai.ai.image.InstalledSdGgufModel>(), keys = arrayOf(modelsSnapshot)) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.shounak.localmeshai.ai.image.StableDiffusionCatalog.findInstalledModels(modelsSnapshot)
         }
     }
 
@@ -538,6 +562,20 @@ fun ChatScreen(
             com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.resolveInstalled(model)
         }
     }
+    val selectedSdModel by produceState<com.shounak.localmeshai.ai.image.InstalledSdGgufModel?>(
+        initialValue = null,
+        keys = arrayOf(selectedModel, selectedModelPath, installedSdModels)
+    ) {
+        val model = selectedModel
+        if (model == null || !com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model)) {
+            value = null
+            return@produceState
+        }
+        val cached = installedSdModels.firstOrNull { it.id == model.id }
+        value = cached ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.shounak.localmeshai.ai.image.StableDiffusionCatalog.resolveInstalled(model)
+        }
+    }
     val selectedUnsafeOverride = selectedModel?.id?.let { modelId ->
         mainViewModel.unsafeInitOverrideIds.contains(modelId) || InitCrashGuard.hasSuccessfulRetry(context, modelId)
     } == true
@@ -599,17 +637,22 @@ fun ChatScreen(
     DisposableEffect(context, visionViewModel) {
         val lifecycleOwner = context.findLifecycleOwner()
         if (lifecycleOwner == null) {
-            onDispose { visionViewModel.flushVisibleConversation() }
+            onDispose {
+                visionViewModel.flushVisibleConversation()
+                chatViewModel.flushDraft()
+            }
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                     visionViewModel.flushVisibleConversation()
+                    chatViewModel.flushDraft()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 visionViewModel.flushVisibleConversation()
+                chatViewModel.flushDraft()
             }
         }
     }
@@ -761,7 +804,9 @@ fun ChatScreen(
         object {
             var root: LayoutCoordinates? = null
             var card: LayoutCoordinates? = null
+            var tray: LayoutCoordinates? = null
             var bounds: Rect = Rect.Zero
+            var trayBounds: Rect = Rect.Zero
         }
     }
 
@@ -770,6 +815,14 @@ fun ChatScreen(
         val card = composerCoordsHolder.card
         if (root != null && card != null && root.isAttached && card.isAttached) {
             composerCoordsHolder.bounds = root.localBoundingBoxOf(card)
+        }
+        // The attachment tray floats above the card, so press/drag gestures that start inside it
+        // must be treated as "inside the composer" and never dismiss the menu.
+        val tray = composerCoordsHolder.tray
+        composerCoordsHolder.trayBounds = if (root != null && tray != null && root.isAttached && tray.isAttached) {
+            root.localBoundingBoxOf(tray)
+        } else {
+            Rect.Zero
         }
     }
 
@@ -965,6 +1018,7 @@ fun ChatScreen(
     val latestSelectedModel by rememberUpdatedState(selectedModel)
     val latestSelectedT2i by rememberUpdatedState(selectedT2iModel)
     val latestSelectedBonsai by rememberUpdatedState(selectedBonsaiModel)
+    val latestSelectedSd by rememberUpdatedState(selectedSdModel)
     val latestEffectiveSupportsAttachments by rememberUpdatedState(effectiveSupportsAttachments)
     val latestIsCurrentModelReady by rememberUpdatedState(isCurrentModelReady)
     val voiceConversationController = remember(context, chatViewModel, visionViewModel) {
@@ -972,12 +1026,13 @@ fun ChatScreen(
         controllerRef = com.shounak.localmeshai.ai.voice.VoiceConversationController(
             appContext = context.applicationContext,
             hasChatModelReadyOrSelected = {
-                latestSelectedModel != null && latestSelectedT2i == null && latestSelectedBonsai == null
+                latestSelectedModel != null && latestSelectedT2i == null && latestSelectedBonsai == null && latestSelectedSd == null
             },
             isLlmInitialized = {
                 latestSelectedModel != null &&
                     latestSelectedT2i == null &&
                     latestSelectedBonsai == null &&
+                    latestSelectedSd == null &&
                     latestIsCurrentModelReady
             },
             sendTranscriptToChat = { transcript ->
@@ -1329,8 +1384,8 @@ fun ChatScreen(
     var floatingDockHeight by remember { mutableStateOf(64.dp) }
     val floatingDockDensity = LocalDensity.current
     val floatingBottomInset = floatingDockHeight + 8.dp
-    val restingEmptyStateBottomInset = 68.dp + if (isKeyboardOpen) 0.dp else bottomContentInset
-    val hideComposerShortcuts = isKeyboardOpen
+    // Stable on purpose: the empty "No model selected" card must not move when the IME opens.
+    val restingEmptyStateBottomInset = 68.dp + bottomContentInset
     val isTemporaryChat = if (effectiveSupportsAttachments) temporaryVision else temporaryText
     val activeSessionState = if (effectiveSupportsAttachments) visionSessionState else chatSessionState
     val isBusyWithInference = activeSessionState.isBusy || isDeletingTextHistory || isDeletingVisionHistory
@@ -1362,7 +1417,10 @@ fun ChatScreen(
                             val change = event.changes.firstOrNull() ?: continue
                             updateComposerBounds()
                             val bounds = composerCoordsHolder.bounds
-                            if (bounds != Rect.Zero && !bounds.contains(change.position)) {
+                            val trayBounds = composerCoordsHolder.trayBounds
+                            val insideComposer = bounds != Rect.Zero && bounds.contains(change.position)
+                            val insideTray = trayBounds != Rect.Zero && trayBounds.contains(change.position)
+                            if (!insideComposer && !insideTray) {
                                 attachmentMenuExpanded = false
                                 change.consume()
                             }
@@ -1404,19 +1462,36 @@ fun ChatScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // Keep Layer 1 full-bleed to the bottom edge behind the transparent system
-                            // navigation bar when the keyboard is closed; only shrink for the IME.
-                            .windowInsetsPadding(WindowInsets.ime)
+                            // Deliberately IME-free: the empty "No model selected" card lives here and
+                            // keeps identical bounds whether the keyboard is open or closed. Only the
+                            // message lists opt into IME padding below.
                             .padding(horizontal = 16.dp)
                     ) {
                     when {
                         // 1. Prioritise showing messages if they exist (history with no model active).
                         (effectiveSupportsAttachments && visionMessages.isNotEmpty()) ||
                             (!effectiveSupportsAttachments && textMessages.isNotEmpty()) -> {
+                            val focusedMatchMessageId = if (isFindInChatOpen && findMatchIndices.isNotEmpty()) {
+                                val targetIdx = findMatchIndices[activeFindMatchIdx.coerceIn(0, findMatchIndices.lastIndex)]
+                                if (effectiveSupportsAttachments) {
+                                    visionMessages.getOrNull(targetIdx)?.id
+                                } else {
+                                    textMessages.getOrNull(targetIdx)?.id
+                                }
+                            } else {
+                                null
+                            }
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                com.shounak.localmeshai.ui.components.LocalFindInChatHighlight provides com.shounak.localmeshai.ui.components.FindInChatHighlight(
+                                    query = if (isFindInChatOpen) findInChatQuery.trim() else "",
+                                    focusedMessageId = focusedMatchMessageId
+                                )
+                            ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
-                                    .fillMaxSize(),
+                                    .fillMaxSize()
+                                    .windowInsetsPadding(WindowInsets.ime),
                                 contentPadding = PaddingValues(
                                     top = topControlsHeight + 8.dp,
                                     bottom = floatingBottomInset + (if (isKeyboardOpen) 0.dp else bottomContentInset) + 20.dp
@@ -1457,10 +1532,10 @@ fun ChatScreen(
                                             terminalStatus = message.terminalStatus,
                                             entryDelayMs = if (index == visionMessages.lastIndex) 25 else 0,
                                             ragPassages = scopedPassages,
-                                            onEditPrompt = if (message.isUser && selectedModel != null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
+                                            onEditPrompt = if (message.isUser && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
                                                 { updated -> visionViewModel.editAndRegenerate(message.id, updated) }
                                             } else null,
-                                            onRegenerate = if (!message.isUser && !isStreaming && message.errorMessage == null && selectedModel != null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
+                                            onRegenerate = if (!message.isUser && !isStreaming && message.errorMessage == null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
                                                 val promptId = message.userMessageId ?: visionMessages.take(index).lastOrNull { it.isUser }?.id
                                                 promptId?.let { id -> { visionViewModel.editAndRegenerate(id) } }
                                             } else null,
@@ -1499,7 +1574,7 @@ fun ChatScreen(
                                             ((activeChatReqId != null && message.requestId == activeChatReqId) || isActiveImageGen) &&
                                             message.terminalStatus == null
                                         val isImageMsg = !message.isUser && (!message.imagePath.isNullOrBlank() || !message.imageModelName.isNullOrBlank())
-                                        val canRegenImg = (installedT2iModels.isNotEmpty() || installedBonsaiModels.isNotEmpty()) && !isGenerating && !imageGenerationState.isActive && !isVisionAnalyzing
+                                        val canRegenImg = (installedT2iModels.isNotEmpty() || installedBonsaiModels.isNotEmpty() || installedSdModels.isNotEmpty()) && !isGenerating && !imageGenerationState.isActive && !isVisionAnalyzing
                                         val regenPromptText = run {
                                             val fallbackPrompt = textMessages.take(index).lastOrNull { it.isUser }?.text
                                                 ?.removePrefix("/imagine")?.trim().orEmpty()
@@ -1508,9 +1583,24 @@ fun ChatScreen(
                                         val imageRegenAction: (() -> Unit)? = if (isImageMsg && regenPromptText.isNotBlank()) {
                                             val useBonsai = (selectedBonsaiModel != null || message.imageModelName?.contains("Bonsai", ignoreCase = true) == true)
                                                 .let { if (it) installedBonsaiModels.firstOrNull() else null }
-                                            val activeBonsai = useBonsai ?: if (installedT2iModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
+                                            val activeBonsai = useBonsai ?: if (installedT2iModels.isEmpty() && installedSdModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
+                                            val activeSd = selectedSdModel ?: installedSdModels.firstOrNull { m ->
+                                                message.imageModelName?.contains(m.name, ignoreCase = true) == true
+                                            } ?: if (installedT2iModels.isEmpty() && activeBonsai == null) installedSdModels.firstOrNull() else null
                                             val activeOnnx = installedT2iModels.firstOrNull()
                                             when {
+                                                activeSd != null -> {
+                                                    val bundleForRegen = mainViewModel.availableModels.firstOrNull { it.id == activeSd.id }?.bundle
+                                                    {
+                                                        chatViewModel.generateStableDiffusionImage(
+                                                            prompt = regenPromptText,
+                                                            sdModel = activeSd,
+                                                            bundle = bundleForRegen,
+                                                            userDisplayPrompt = regenPromptText
+                                                        )
+                                                        scrollController.onUserMessageSent()
+                                                    }
+                                                }
                                                 activeBonsai != null -> {
                                                     {
                                                         val useSize = if (message.imageModelName?.contains("512") == true && activeBonsai.is512Ready) 512 else 256
@@ -1554,12 +1644,12 @@ fun ChatScreen(
                                             terminalStatus = message.terminalStatus,
                                             entryDelayMs = if (index == textMessages.lastIndex) 25 else 0,
                                             ragPassages = scopedPassages,
-                                            onEditPrompt = if (message.isUser && selectedModel != null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
+                                            onEditPrompt = if (message.isUser && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
                                                 { updated -> chatViewModel.editAndRegenerate(message.id, updated) }
                                             } else null,
                                             onRegenerate = if (isImageMsg) {
                                                 if (canRegenImg) imageRegenAction else null
-                                            } else if (!message.isUser && !isStreaming && message.errorMessage == null && selectedModel != null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
+                                            } else if (!message.isUser && !isStreaming && message.errorMessage == null && !isGenerating && !isVisionAnalyzing && !isInitializing && !isVisionInitializing && !isChatStopping && !isVisionStopping) {
                                                 val promptId = message.userMessageId ?: textMessages.take(index).lastOrNull { it.isUser }?.id
                                                 promptId?.let { id -> { chatViewModel.editAndRegenerate(id) } }
                                             } else null,
@@ -1600,75 +1690,49 @@ fun ChatScreen(
                                     Spacer(modifier = Modifier.height(1.dp))
                                 }
                             }
-                        }
-                        // 2. Fallbacks and empty states
-                        isPendingChatHold -> {
-                            EmptyState(
-                                title = "Chat loaded",
-                                subtitle = "Initialise a model to continue",
-                                hazeState = hazeState,
-                                topInset = topControlsHeight,
-                                bottomInset = restingEmptyStateBottomInset
-                            )
-                        }
-                        selectedModelPath == null -> {
-                            if (!isLocalCatalogReady) {
-                                EmptyState(
-                                    title = "Checking local models",
-                                    subtitle = "Scanning downloaded models on your device…",
-                                    hazeState = hazeState,
-                                    topInset = topControlsHeight,
-                                    bottomInset = restingEmptyStateBottomInset
-                                )
-                            } else {
-                                EmptyState(
-                                    title = "No model selected",
-                                    subtitle = if (downloadedChatModels.none { it.status == ModelStatus.Available }) {
-                                        "Open Models and download a phone-ready model."
-                                    } else {
-                                        "Pick a local model to start private offline chat."
-                                    },
-                                    hazeState = hazeState,
-                                    topInset = topControlsHeight,
-                                    bottomInset = restingEmptyStateBottomInset,
-                                    actionLabel = if (downloadedChatModels.none { it.status == ModelStatus.Available }) "Open Models" else "Select model",
-                                    onActionClick = {
-                                        onGoToModels?.invoke()
-                                    }
-                                )
                             }
                         }
-                        !canShowChatMessages -> {
-                            EmptyState(
-                                title = if (isCurrentModelBusy) "Initialising model" else "Model is not ready",
-                                subtitle = if (isCurrentModelBusy) {
-                                    "The app may look paused while working hard behind the scenes to load model weights locally…"
-                                } else {
-                                    "Send a message to load the selected model."
-                                },
-                                hazeState = hazeState,
-                                topInset = topControlsHeight,
-                                bottomInset = restingEmptyStateBottomInset
-                            )
-                        }
-                        effectiveSupportsAttachments && visionMessages.isEmpty() -> {
-                            EmptyState(
-                                title = "Ask with images or files",
-                                subtitle = "Use the + inside the chat box to add camera, photos, or files.",
-                                hazeState = hazeState,
-                                topInset = topControlsHeight,
-                                bottomInset = restingEmptyStateBottomInset
-                            )
-                        }
                         else -> {
-                            // Model ready / session open, but chat is empty — starter prompts
-                            StarterPrompts(
+                            ChatScreenEmptyFallback(
+                                isPendingChatHold = isPendingChatHold,
+                                selectedModelPath = selectedModelPath,
+                                isLocalCatalogReady = isLocalCatalogReady,
+                                hasAvailableChatModels = downloadedChatModels.any { it.status == ModelStatus.Available },
+                                canShowChatMessages = canShowChatMessages,
+                                isCurrentModelBusy = isCurrentModelBusy,
+                                isAnyModelInitializingNow = activeSessionState is InferenceSessionState.Preparing ||
+                                    isInitializing ||
+                                    isVisionInitializing ||
+                                    modelLoadState is ModelLoadState.Loading,
+                                modelName = selectedModel?.cleanDisplayName,
+                                effectiveSupportsAttachments = effectiveSupportsAttachments && visionMessages.isEmpty(),
+                                supportsVision = runtimeSnapshot?.capabilities?.supportsVision == true || selectedModel?.isMultimodal == true,
+                                supportsAudio = selectedSupportsAudio,
                                 hazeState = hazeState,
                                 topInset = topControlsHeight,
                                 bottomInset = restingEmptyStateBottomInset,
+                                onGoToModels = onGoToModels,
+                                onCameraClick = {
+                                    val request = createCameraCaptureRequest(context)
+                                    cameraTempFilePath = request.file.absolutePath
+                                    cameraLauncher.launch(request.uri)
+                                },
+                                onPhotosClick = { imagePicker.launch("image/*") },
+                                onFilesClick = { filePicker.launch(arrayOf("*/*")) },
+                                onAudioClick = { audioFilePicker.launch(arrayOf("audio/*", "application/ogg")) },
+                                onOpenVoiceMode = { openHandsFreeVoiceMode() },
+                                onPrefillPrompt = { sparkPrompt -> chatViewModel.setDraftText(sparkPrompt) },
                                 onPromptSelected = { prompt ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    chatViewModel.sendMessage(prompt)
+                                    val t2iDirect = selectedT2iModel ?: selectedModel
+                                        ?.takeIf { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) }
+                                        ?.let { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.resolveInstalled(it) }
+                                    when {
+                                        t2iDirect != null -> chatViewModel.generateImage(prompt = prompt, t2iModel = t2iDirect, userDisplayPrompt = prompt)
+                                        selectedSdModel != null -> chatViewModel.generateStableDiffusionImage(prompt = prompt, sdModel = selectedSdModel!!, bundle = selectedModel?.bundle, userDisplayPrompt = prompt)
+                                        selectedBonsaiModel != null -> chatViewModel.generateBonsaiImage(prompt = prompt, bonsaiModel = selectedBonsaiModel!!, userDisplayPrompt = prompt)
+                                        else -> chatViewModel.sendMessage(prompt)
+                                    }
                                 }
                             )
                         }
@@ -1715,6 +1779,7 @@ fun ChatScreen(
                     // composer (revealing Model Selector & Thinking) when focused or active.
                     var isComposerFocused by remember { mutableStateOf(false) }
                     var isModelMenuOpen by remember { mutableStateOf(false) }
+                    var isComposerTextOverflowing by remember { mutableStateOf(false) }
                     var wasKeyboardOpen by remember { mutableStateOf(false) }
                     LaunchedEffect(isKeyboardOpen) {
                         if (wasKeyboardOpen && !isKeyboardOpen && isComposerFocused && !isModelMenuOpen && !attachmentMenuExpanded) {
@@ -1731,6 +1796,7 @@ fun ChatScreen(
                         pendingLibraryDocument != null ||
                         isIngestingDocument ||
                         isDecodingAudioFile ||
+                        isComposerTextOverflowing ||
                         textState.contains('\n') ||
                         textState.length > 32
                     val composerReduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
@@ -1770,32 +1836,67 @@ fun ChatScreen(
                         },
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
 
-                val composerMaxHeight by animateDpAsState(
-                    targetValue = when {
-                        isRecordingAudio -> 240.dp
-                        hasVisionAttachment && attachmentMenuExpanded -> if (isKeyboardOpen) 460.dp else 560.dp
-                        attachmentMenuExpanded -> if (isKeyboardOpen) 390.dp else 460.dp
-                        hasVisionAttachment -> if (isKeyboardOpen) 320.dp else 380.dp
-                        else -> 280.dp
-                    },
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f),
-                    label = "chat_composer_max_height"
-                )
                 val composerTint = MaterialTheme.colorScheme.surfaceContainerHigh
-                val composerShape = remember(expandProgressState) {
-                    RoundedCornerShape(
-                        object : CornerSize {
-                            override fun toPx(shapeSize: Size, density: androidx.compose.ui.unit.Density): Float {
-                                val t = expandProgressState.value.coerceIn(0f, 1f)
-                                return with(density) { lerp(26.dp, 22.dp, t).toPx() }
-                            }
-                        }
-                    )
+                // One stable shape for the whole focus/IME transition. Reading the expand progress
+                // here rebuilt the clip on every animation frame, which made the Haze layer flash.
+                val composerCornerRadius by animateDpAsState(
+                    targetValue = if (isComposerExpanded) 24.dp else 28.dp,
+                    animationSpec = if (composerReduceMotion) {
+                        androidx.compose.animation.core.snap()
+                    } else {
+                        tween(durationMillis = 180)
+                    },
+                    label = "chat_composer_corner_radius"
+                )
+                val composerShape = remember(composerCornerRadius) {
+                    RoundedCornerShape(composerCornerRadius)
                 }
+                // The `+` tray floats above the composer as its own Aurora Glass card, so its
+                // expand/shrink animation never touches the composer card or its Haze layer.
+                ComposerAttachmentTray(
+                    visible = attachmentMenuExpanded,
+                    hazeState = hazeState,
+                    supportsVision = effectiveSupportsAttachments &&
+                        runtimeSnapshot?.capabilities?.supportsVision == true,
+                    supportsAudio = effectiveSupportsAttachments && selectedSupportsAudio,
+                    visionDisabledReason = when {
+                        selectedModel == null -> "Select a model"
+                        !effectiveSupportsAttachments -> "Start a multimodal chat to use images or audio"
+                        !isCurrentModelReady -> "Initialize the model to use images"
+                        runtimeSnapshot?.capabilities?.supportsVision != true ->
+                            "Image input unavailable in this runtime"
+                        else -> null
+                    },
+                    onCameraSelect = {
+                        attachmentMenuExpanded = false
+                        val request = createCameraCaptureRequest(context)
+                        cameraTempFilePath = request.file.absolutePath
+                        cameraLauncher.launch(request.uri)
+                    },
+                    onPhotosSelect = {
+                        attachmentMenuExpanded = false
+                        imagePicker.launch("image/*")
+                    },
+                    onAudioSelect = {
+                        attachmentMenuExpanded = false
+                        audioFilePicker.launch(arrayOf("audio/*", "application/ogg"))
+                    },
+                    onFilesSelect = {
+                        attachmentMenuExpanded = false
+                        filePicker.launch(arrayOf("*/*"))
+                    },
+                    onKnowledgeBaseSelect = {
+                        attachmentMenuExpanded = false
+                        showKnowledgeBase = true
+                    },
+                    onTrayPositioned = { composerCoordsHolder.tray = it }
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = composerMaxHeight)
+                        // The card never caps its own height: only the inner text viewport is
+                        // capped, so the bottom action row stays fully visible and unclipped.
+                        .wrapContentHeight()
                         .padding(bottom = 4.dp)
                         .clip(composerShape)
                         // Register the whole panel for hit testing so blank glass areas
@@ -1821,115 +1922,30 @@ fun ChatScreen(
                     )
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
                         if (selectedBitmap != null && selectedBitmap?.isRecycled == false) {
-                            var previewTilted by remember(selectedBitmap) { mutableStateOf(false) }
-                            LaunchedEffect(selectedBitmap) {
-                                previewTilted = true
-                            }
-                            val previewTilt by animateFloatAsState(
-                                targetValue = if (previewTilted) -1.5f else 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                ),
-                                label = "chat_preview_tilt"
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .size(72.dp)
-                                    .fluidReveal(initialScale = 0.72f, initialYOffset = 8.dp)
-                                    .graphicsLayer { rotationZ = previewTilt }
-                            ) {
-                                Image(
-                                    bitmap = selectedBitmap!!.asImageBitmap(),
-                                    contentDescription = "Selected image preview",
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                                LiquidGlassButton(
-                                    onClick = {
-                                        selectedBitmap = null
-                                        cameraTempFilePath?.let { path ->
-                                            val file = File(path)
-                                            com.shounak.localmeshai.utils.ActiveInputFiles.release(file)
-                                            file.delete()
-                                            cameraTempFilePath = null
-                                        }
-                                    },
-                                    hazeState = hazeState,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 7.dp, y = (-7).dp)
-                                        .size(24.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
-                                    contentPadding = PaddingValues(0.dp)
-                                ) {
-                                    Icon(AppIcons.Close, contentDescription = "Remove image", modifier = Modifier.size(13.dp))
+                            ComposerImagePreviewChip(
+                                bitmap = selectedBitmap!!,
+                                hazeState = hazeState,
+                                onRemove = {
+                                    selectedBitmap = null
+                                    cameraTempFilePath?.let { path ->
+                                        val file = File(path)
+                                        com.shounak.localmeshai.utils.ActiveInputFiles.release(file)
+                                        file.delete()
+                                        cameraTempFilePath = null
+                                    }
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
+                            )
                         }
 
                         if (selectedFileUri != null) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .fluidReveal(initialScale = 0.94f, initialYOffset = 6.dp)
-                                    .glassEffect(
-                                        hazeState = hazeState,
-                                        shape = RoundedCornerShape(16.dp),
-                                        blurRadius = 14.dp,
-                                        tintColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        borderAlpha = 0.28f
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(end = 28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = AppIcons.File,
-                                        contentDescription = "Attached file",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = selectedFileName ?: "Attached file",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "RAG Document Knowledge Base",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
+                            ComposerFilePreviewChip(
+                                fileName = selectedFileName ?: "Attached file",
+                                hazeState = hazeState,
+                                onRemove = {
+                                    selectedFileUri = null
+                                    selectedFileName = null
                                 }
-                                LiquidGlassButton(
-                                    onClick = {
-                                        selectedFileUri = null
-                                        selectedFileName = null
-                                    },
-                                    hazeState = hazeState,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 8.dp, y = (-8).dp)
-                                        .size(24.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
-                                    contentPadding = PaddingValues(0.dp)
-                                ) {
-                                    Icon(AppIcons.Close, contentDescription = "Remove file", modifier = Modifier.size(13.dp))
-                                }
-                            }
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
@@ -1968,7 +1984,7 @@ fun ChatScreen(
                                                 text = "KB: $wsName",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1
+                                                maxLines = 2
                                             )
                                             Icon(
                                                 imageVector = AppIcons.Close,
@@ -2025,7 +2041,7 @@ fun ChatScreen(
                                             text = libraryDocument.name,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
@@ -2175,7 +2191,7 @@ fun ChatScreen(
                                                 text = selectedAudioName ?: "Attached audio",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
@@ -2219,14 +2235,42 @@ fun ChatScreen(
                             trimmedDraft.startsWith("/imagine ", ignoreCase = true)
                         val activeBonsaiComposerModel = when {
                             selectedBonsaiModel != null -> selectedBonsaiModel
-                            selectedT2iModel == null && isImagineCommand -> installedBonsaiModels.firstOrNull()
+                            selectedT2iModel == null && selectedSdModel == null && isImagineCommand -> installedBonsaiModels.firstOrNull()
                             else -> null
                         }
+                        val activeSdComposerModel = when {
+                            selectedSdModel != null -> selectedSdModel
+                            selectedT2iModel == null && activeBonsaiComposerModel == null && isImagineCommand -> installedSdModels.firstOrNull()
+                            else -> null
+                        }
+                        val isSelectedImageGenModel = selectedModel != null && (
+                            com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(selectedModel) ||
+                                com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(selectedModel) ||
+                                com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(selectedModel)
+                            )
                         val effectiveImageGenSubmit = !effectiveSupportsAttachments && (
                             selectedT2iModel != null ||
                                 selectedBonsaiModel != null ||
-                                (isImagineCommand && (installedT2iModels.isNotEmpty() || installedBonsaiModels.isNotEmpty()))
+                                selectedSdModel != null ||
+                                isSelectedImageGenModel ||
+                                (isImagineCommand && (installedT2iModels.isNotEmpty() || installedBonsaiModels.isNotEmpty() || installedSdModels.isNotEmpty()))
                             )
+                        var sdSize by rememberSaveable(activeSdComposerModel?.id) {
+                            mutableStateOf(activeSdComposerModel?.defaults?.width ?: 512)
+                        }
+                        var sdSteps by rememberSaveable(activeSdComposerModel?.id) {
+                            mutableStateOf(activeSdComposerModel?.defaults?.steps ?: 4)
+                        }
+                        var sdCfgScale by rememberSaveable(activeSdComposerModel?.id) {
+                            mutableStateOf(activeSdComposerModel?.defaults?.cfgScale ?: 1.5f)
+                        }
+                        var sdSamplerIdx by rememberSaveable(activeSdComposerModel?.id) {
+                            mutableStateOf(activeSdComposerModel?.defaults?.sampler?.ordinal ?: com.shounak.localmeshai.ai.image.SdSampleMethod.LCM.ordinal)
+                        }
+                        var sdSeedInput by rememberSaveable(activeSdComposerModel?.id) { mutableStateOf("") }
+                        val sdSampler = com.shounak.localmeshai.ai.image.SdSampleMethod.entries.getOrElse(sdSamplerIdx) {
+                            com.shounak.localmeshai.ai.image.SdSampleMethod.LCM
+                        }
                         var bonsaiSize by rememberSaveable { mutableStateOf(256) }
                         var bonsaiSeedInput by rememberSaveable { mutableStateOf("") }
                         var bonsaiThreads by rememberSaveable { mutableStateOf(com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.DEFAULT_THREADS) }
@@ -2259,84 +2303,19 @@ fun ChatScreen(
                         if (activeBonsaiComposerModel != null && !effectiveSupportsAttachments) {
                             val is512Installed = activeBonsaiComposerModel.is512Ready
                             if (bonsaiSize == 512 && !is512Installed) bonsaiSize = 256
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(256, 512).forEach { candidateSize ->
-                                    val enabledSize = candidateSize == 256 || is512Installed
-                                    val selectedSize = bonsaiSize == candidateSize
-                                    Surface(
-                                        onClick = { if (enabledSize) bonsaiSize = candidateSize },
-                                        enabled = enabledSize,
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selectedSize) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            0.8.dp,
-                                            if (selectedSize) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                        )
-                                    ) {
-                                        Text(
-                                            text = if (candidateSize == 512 && !is512Installed) "512×512 (Add-on)" else "${candidateSize}×${candidateSize}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (!enabledSize) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                            else if (selectedSize) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    onClick = {
-                                        bonsaiThreads = when (bonsaiThreads) {
-                                            4 -> 5
-                                            5 -> 6
-                                            else -> 4
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                ) {
-                                    Text(
-                                        text = "${bonsaiThreads}T CPU",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = bonsaiSeedInput,
-                                    onValueChange = { s -> if (s.length <= 12 && s.all { it.isDigit() }) bonsaiSeedInput = s },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                                    modifier = Modifier
-                                        .widthIn(min = 74.dp, max = 104.dp)
-                                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    decorationBox = { inner ->
-                                        if (bonsaiSeedInput.isEmpty()) {
-                                            Text("Seed: Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        inner()
-                                    }
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (bonsaiOverTokenLimit) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceContainerHigh
-                                ) {
-                                    Text(
-                                        text = "$bonsaiTokenCount/$bonsaiMaxTokens tok",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (bonsaiOverTokenLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
+                            BonsaiComposerParamsRow(
+                                is512Installed = is512Installed,
+                                bonsaiSize = bonsaiSize,
+                                bonsaiThreads = bonsaiThreads,
+                                bonsaiSeedInput = bonsaiSeedInput,
+                                bonsaiTokenCount = bonsaiTokenCount,
+                                bonsaiMaxTokens = bonsaiMaxTokens,
+                                bonsaiOverTokenLimit = bonsaiOverTokenLimit,
+                                hazeState = hazeState,
+                                onSizeChange = { bonsaiSize = it },
+                                onThreadsChange = { bonsaiThreads = it },
+                                onSeedChange = { bonsaiSeedInput = it }
+                            )
                         }
 
                         val charCount = textState.length
@@ -2349,20 +2328,32 @@ fun ChatScreen(
                                 (hasVisionAttachment || textState.isNotBlank())
                         }
                         val composerGenerating = if (effectiveSupportsAttachments) isVisionAnalyzing else (isGenerating || isInitializing || imageGenerationState.isActive)
-                        val composerCanThink = selectedT2iModel == null && selectedBonsaiModel == null && isCurrentModelReady && !isCurrentModelResponding
-                        val composerSupportsVision = effectiveSupportsAttachments && runtimeSnapshot?.capabilities?.supportsVision == true
-                        val composerSupportsAudioInput = effectiveSupportsAttachments && selectedSupportsAudio
-                        val composerVisionDisabledReason = when {
-                            selectedModel == null -> "Select a model"
-                            !effectiveSupportsAttachments -> "Start a multimodal chat to use images or audio"
-                            !isCurrentModelReady -> "Initialize the model to use images"
-                            runtimeSnapshot?.capabilities?.supportsVision != true -> "Image input unavailable in this runtime"
-                            else -> null
+                        val composerCanThink = selectedT2iModel == null && selectedBonsaiModel == null && selectedSdModel == null && isCurrentModelReady && !isCurrentModelResponding
+
+                        if (activeSdComposerModel != null && !effectiveSupportsAttachments) {
+                            SdComposerParamsRow(
+                                defaults = activeSdComposerModel.defaults,
+                                sdSize = sdSize,
+                                sdSampler = sdSampler,
+                                sdSteps = sdSteps,
+                                sdCfgScale = sdCfgScale,
+                                sdSeedInput = sdSeedInput,
+                                hazeState = hazeState,
+                                onSizeChange = { sdSize = it },
+                                onSamplerChange = { sdSamplerIdx = it.ordinal },
+                                onStepsChange = { sdSteps = it },
+                                onCfgChange = { sdCfgScale = it },
+                                onSeedChange = { sdSeedInput = it }
+                            )
                         }
+                        val composerSupportsAudioInput = effectiveSupportsAttachments && selectedSupportsAudio
 
                         MorphingChatComposer(
                             expandProgressState = expandProgressState,
                             isRecordingAudio = isRecordingAudio,
+                            text = textState,
+                            onDraftTextChange = chatViewModel::setDraftText,
+                            textAtMaxHeight = isComposerTextOverflowing,
                             inputSlot = {
                                 if (isRecordingAudio) {
                                     RecordingComposerPanel(
@@ -2375,55 +2366,21 @@ fun ChatScreen(
                                         onDone = { stopAndSaveMicRecording() }
                                     )
                                 } else {
-                                    BasicTextField(
-                                        value = textState,
-                                        onValueChange = chatViewModel::setDraftText,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onFocusChanged { isComposerFocused = it.isFocused },
-                                        enabled = canEditDraft,
-                                        minLines = 1,
-                                        maxLines = 6,
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        decorationBox = { innerTextField ->
-                                            Column(modifier = Modifier.fillMaxWidth()) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 40.dp, max = 160.dp)
-                                                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                                                    contentAlignment = Alignment.CenterStart
-                                                ) {
-                                                    if (textState.isEmpty()) {
-                                                        Text(
-                                                            text = when {
-                                                                selectedT2iModel != null || selectedBonsaiModel != null -> "Describe an image to generate offline…"
-                                                                selectedModelPath == null -> "Select a model to start chatting..."
-                                                                selectedSupportsAttachments -> "Ask about an image, file, or audio…"
-                                                                else -> "Ask something…"
-                                                            },
-                                                            style = MaterialTheme.typography.bodyLarge,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    innerTextField()
-                                                }
-                                                if (charCount > 300) {
-                                                    Text(
-                                                        "$charCount chars",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    val placeholderText = when {
+                                        selectedT2iModel != null || selectedBonsaiModel != null || selectedSdModel != null -> "Describe an image to generate offline…"
+                                        selectedModelPath == null -> "Type a draft… select a model to send"
+                                        selectedSupportsAttachments -> "Ask about an image, file, or audio…"
+                                        else -> "Ask something…"
+                                    }
+                                    ComposerDraftInputField(
+                                        text = textState,
+                                        onDraftTextChange = chatViewModel::setDraftText,
+                                        onFocusChanged = { isComposerFocused = it },
+                                        onOverflowChanged = { isComposerTextOverflowing = it },
+                                        canEditDraft = canEditDraft,
+                                        reduceMotion = composerReduceMotion,
+                                        placeholderText = placeholderText,
+                                        charCount = charCount
                                     )
                                 }
                             },
@@ -2436,7 +2393,6 @@ fun ChatScreen(
                             onTryAnyway = onTryAnywayAction,
                             onGoToModels = onGoToModels,
                             onModelMenuExpandedChange = { isModelMenuOpen = it },
-                            compactAttachmentMenu = hideComposerShortcuts,
                             thinkingMode = thinkingMode,
                             isThinkingAvailable = selectedThinkingAvailable,
                             canSend = canSendMessage,
@@ -2444,9 +2400,7 @@ fun ChatScreen(
                             canThink = composerCanThink,
                             supportsAttachments = selectedModelPath != null,
                             hasAttachment = hasVisionAttachment,
-                            supportsVision = composerSupportsVision,
                             supportsAudioInput = composerSupportsAudioInput,
-                            visionDisabledReason = composerVisionDisabledReason,
                             hazeState = hazeState,
                             attachmentMenuExpanded = attachmentMenuExpanded,
                             onToggleAttachmentMenu = { attachmentMenuExpanded = it },
@@ -2454,15 +2408,6 @@ fun ChatScreen(
                                 chatViewModel.setThinkingMode(enabled)
                                 visionViewModel.setThinkingMode(enabled)
                             },
-                            onCameraSelect = {
-                                val request = createCameraCaptureRequest(context)
-                                cameraTempFilePath = request.file.absolutePath
-                                cameraLauncher.launch(request.uri)
-                            },
-                            onPhotosSelect = { imagePicker.launch("image/*") },
-                            onAudioSelect = { audioFilePicker.launch(arrayOf("audio/*", "application/ogg")) },
-                            onFilesSelect = { filePicker.launch(arrayOf("*/*")) },
-                            onKnowledgeBaseSelect = { showKnowledgeBase = true },
                             onMicRecord = {
                                 if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                     startMicRecording()
@@ -2492,6 +2437,30 @@ fun ChatScreen(
                                         Toast.makeText(context, "Enter an image description to generate.", Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
+                                    val sdToRun = activeSdComposerModel ?: if (selectedT2iModel == null && activeBonsaiComposerModel == null && installedT2iModels.isEmpty() && installedBonsaiModels.isEmpty()) installedSdModels.firstOrNull() else null
+                                    if (sdToRun != null) {
+                                        val parsedSeed = sdSeedInput.trim().toLongOrNull()
+                                        val sdBundle = mainViewModel.availableModels.firstOrNull { it.id == sdToRun.id }?.bundle
+                                        attachmentMenuExpanded = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val acceptedImg = chatViewModel.generateStableDiffusionImage(
+                                            prompt = genPrompt,
+                                            sdModel = sdToRun,
+                                            bundle = sdBundle,
+                                            width = sdSize,
+                                            height = sdSize,
+                                            steps = sdSteps.coerceIn(sdToRun.defaults.minSteps, sdToRun.defaults.maxSteps),
+                                            cfgScale = sdCfgScale,
+                                            sampler = sdSampler,
+                                            seed = parsedSeed,
+                                            userDisplayPrompt = rawPrompt
+                                        )
+                                        if (acceptedImg) {
+                                            scrollController.onUserMessageSent()
+                                            chatViewModel.clearDraftText()
+                                        }
+                                        return@send
+                                    }
                                     val bonsaiToRun = activeBonsaiComposerModel ?: if (selectedT2iModel == null && installedT2iModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
                                     if (bonsaiToRun != null) {
                                         val parsedSeed = bonsaiSeedInput.trim().toLongOrNull()
@@ -2511,9 +2480,17 @@ fun ChatScreen(
                                         }
                                         return@send
                                     }
-                                    val t2iModel = selectedT2iModel ?: installedT2iModels.firstOrNull()
+                                    val t2iModel = selectedT2iModel
+                                        ?: selectedModel?.takeIf { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) }
+                                            ?.let { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.resolveInstalled(it) }
+                                        ?: installedT2iModels.firstOrNull()
                                     if (t2iModel == null) {
-                                        Toast.makeText(context, "Download an image generation model in Model Manager first.", Toast.LENGTH_SHORT).show()
+                                        val msg = if (selectedModel != null && com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(selectedModel)) {
+                                            "MiniT2I model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete."
+                                        } else {
+                                            "Download an image generation model in Model Manager first."
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
                                     attachmentMenuExpanded = false
@@ -2606,6 +2583,8 @@ fun ChatScreen(
                 isBusyWithInference = isBusyWithInference,
                 isNewChat = isNewChat,
                 isCurrentChatPinned = isCurrentChatPinned,
+                activeSessionKind = activeSessionKind,
+                activeHistorySessionId = activeHistorySessionId,
                 canPin = true,
                 canCompact = isChatStarted,
                 showContextIndicator = showContextIndicator,
@@ -2818,75 +2797,750 @@ fun ChatScreen(
     }
 
     if (voiceModeState.isOpen) {
-        ChatVoiceModeSection(
+        ChatScreenVoiceOverlayHost(
             voiceModeState = voiceModeState,
             downloadedChatModels = downloadedChatModels,
             selectedModel = selectedModel,
             selectedModelPath = selectedModelPath,
             selectedT2iModel = selectedT2iModel,
             selectedBonsaiModel = selectedBonsaiModel,
+            selectedSdModel = selectedSdModel,
             selectedSupportsAttachments = selectedSupportsAttachments,
             isVisionInitializing = isVisionInitializing,
             isInitializing = isInitializing,
             isCurrentModelReady = isCurrentModelReady,
+            isCurrentModelBusy = isCurrentModelBusy,
+            isModelReady = isModelReady,
+            isVisionModelReady = isVisionModelReady,
             voiceConversationController = voiceConversationController,
+            mainViewModel = mainViewModel,
+            chatViewModel = chatViewModel,
+            visionViewModel = visionViewModel,
+            context = context,
             hazeState = hazeState,
-            onSelectModel = { model ->
-                val target = model.localPath ?: model.id
-                val isAlreadySelected = selectedModelPath != null &&
-                    (model.id == selectedModelPath || model.localPath == selectedModelPath)
-                if (isAlreadySelected && (isCurrentModelReady || isCurrentModelBusy)) {
-                    return@ChatVoiceModeSection
-                }
-                voiceConversationController.onLlmReadinessChanged(false)
-                activeHistoryChatType = null
-                if (model.isMultimodal) {
-                    mainViewModel.selectVisionModel(target)
-                    visionViewModel.automaticModelSelection.clear()
-                    if (isAlreadySelected && !isVisionModelReady) {
-                        val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) ||
-                            InitCrashGuard.hasSuccessfulRetry(context, model.id)
-                        visionViewModel.initModel(
-                            path = target,
-                            modelId = model.id,
-                            modelName = model.name,
-                            modelSize = model.size,
-                            contextWindowTokens = model.effectiveContextWindowTokens,
-                            supportsAudioInput = model.supportsAudio,
-                            allowUnsafeOverride = unsafeOverride,
-                            forceReload = true,
-                            bundle = model.bundle
-                        )
-                    }
+            onClearActiveHistoryChatType = { activeHistoryChatType = null },
+            onGoToModels = onGoToModels,
+            onRequestAudioPermission = { voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        )
+    }
+}
+
+@Composable
+private fun ComposerDraftInputField(
+    text: String,
+    onDraftTextChange: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    onOverflowChanged: (Boolean) -> Unit,
+    canEditDraft: Boolean,
+    reduceMotion: Boolean,
+    placeholderText: String,
+    charCount: Int
+) {
+    val draftScrollState = rememberScrollState()
+    var composerLineCount by remember { mutableStateOf(1) }
+    LaunchedEffect(draftScrollState, text) {
+        snapshotFlow {
+            text.isNotEmpty() && (draftScrollState.maxValue > 0 || composerLineCount >= 4)
+        }.collect { overflowing ->
+            onOverflowChanged(overflowing)
+        }
+    }
+    val draftFadeHeightPx = with(LocalDensity.current) { 22.dp.toPx() }
+    BasicTextField(
+        value = text,
+        onValueChange = onDraftTextChange,
+        onTextLayout = { layoutResult -> composerLineCount = layoutResult.lineCount },
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { onFocusChanged(it.isFocused) }
+            .animateContentSize(
+                animationSpec = if (reduceMotion) {
+                    androidx.compose.animation.core.snap()
                 } else {
-                    mainViewModel.selectTextModel(target)
-                    chatViewModel.automaticModelSelection.clear()
-                    if (isAlreadySelected && !isModelReady) {
-                        val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) ||
-                            InitCrashGuard.hasSuccessfulRetry(context, model.id)
-                        chatViewModel.initModel(
-                            path = target,
-                            modelId = model.id,
-                            modelName = model.name,
-                            modelSize = model.size,
-                            contextWindowTokens = model.effectiveContextWindowTokens,
-                            allowUnsafeOverride = unsafeOverride,
-                            bundle = model.bundle,
-                            deferLoad = false,
-                            forceReload = true
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 420f
+                    )
+                }
+            ),
+        enabled = canEditDraft,
+        minLines = 1,
+        maxLines = Int.MAX_VALUE,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(
+            color = MaterialTheme.colorScheme.onSurface
+        ),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        decorationBox = { innerTextField ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(
+                            min = 44.dp,
+                            max = LocalComposerTextMaxHeight.current
+                        )
+                        .verticalScroll(draftScrollState)
+                        .graphicsLayer(
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                        )
+                        .drawWithContent {
+                            drawContent()
+                            if (draftScrollState.value > 0) {
+                                val fadeFraction = (draftFadeHeightPx / size.height.coerceAtLeast(1f))
+                                    .coerceIn(0f, 1f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        fadeFraction to Color.Black
+                                    ),
+                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                )
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = placeholderText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    innerTextField()
+                }
+                if (charCount > 300) {
+                    Text(
+                        "$charCount chars",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun BonsaiComposerParamsRow(
+    is512Installed: Boolean,
+    bonsaiSize: Int,
+    bonsaiThreads: Int,
+    bonsaiSeedInput: String,
+    bonsaiTokenCount: Int,
+    bonsaiMaxTokens: Int,
+    bonsaiOverTokenLimit: Boolean,
+    hazeState: HazeState,
+    onSizeChange: (Int) -> Unit,
+    onThreadsChange: (Int) -> Unit,
+    onSeedChange: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf(256, 512).forEach { candidateSize ->
+            val enabledSize = candidateSize == 256 || is512Installed
+            val selectedSize = bonsaiSize == candidateSize
+            Surface(
+                onClick = { if (enabledSize) onSizeChange(candidateSize) },
+                enabled = enabledSize,
+                shape = RoundedCornerShape(10.dp),
+                color = if (selectedSize) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    0.8.dp,
+                    if (selectedSize) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+            ) {
+                Text(
+                    text = if (candidateSize == 512 && !is512Installed) "512×512 (Add-on)" else "${candidateSize}×${candidateSize}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!enabledSize) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    else if (selectedSize) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+        }
+        Surface(
+            onClick = {
+                onThreadsChange(
+                    when (bonsaiThreads) {
+                        4 -> 5
+                        5 -> 6
+                        else -> 4
+                    }
+                )
+            },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = "${bonsaiThreads}T CPU",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
+        SeedParamChip(
+            seedInput = bonsaiSeedInput,
+            hazeState = hazeState,
+            onSeedChange = onSeedChange
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (bonsaiOverTokenLimit) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Text(
+                text = "$bonsaiTokenCount/$bonsaiMaxTokens tok",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (bonsaiOverTokenLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+@Composable
+private fun SdComposerParamsRow(
+    defaults: com.shounak.localmeshai.ai.image.SdGenerationDefaults,
+    sdSize: Int,
+    sdSampler: com.shounak.localmeshai.ai.image.SdSampleMethod,
+    sdSteps: Int,
+    sdCfgScale: Float,
+    sdSeedInput: String,
+    hazeState: HazeState,
+    onSizeChange: (Int) -> Unit,
+    onSamplerChange: (com.shounak.localmeshai.ai.image.SdSampleMethod) -> Unit,
+    onStepsChange: (Int) -> Unit,
+    onCfgChange: (Float) -> Unit,
+    onSeedChange: (String) -> Unit
+) {
+    val sizeOptions = listOf(384, 512, 640, 768)
+    val samplerOptions = listOf(
+        com.shounak.localmeshai.ai.image.SdSampleMethod.LCM,
+        com.shounak.localmeshai.ai.image.SdSampleMethod.EULER_A,
+        com.shounak.localmeshai.ai.image.SdSampleMethod.EULER,
+        com.shounak.localmeshai.ai.image.SdSampleMethod.DPM_PP_2M,
+        com.shounak.localmeshai.ai.image.SdSampleMethod.DDIM_TRAILING,
+        com.shounak.localmeshai.ai.image.SdSampleMethod.TCD
+    )
+    val stepOptions = remember(defaults.minSteps, defaults.maxSteps, defaults.isLcm) {
+        val candidates = if (defaults.isLcm) {
+            listOf(1, 2, 4, 6, 8, 12, 16, 20)
+        } else {
+            listOf(4, 8, 12, 16, 20, 25, 30, 40, 50)
+        }
+        candidates.filter { it in defaults.minSteps..defaults.maxSteps }
+            .ifEmpty { listOf(defaults.steps) }
+    }
+    val cfgOptions = if (defaults.isLcm) {
+        listOf(1.0f, 1.2f, 1.5f, 1.8f, 2.0f, 3.0f)
+    } else {
+        listOf(1.5f, 3.0f, 5.0f, 7.0f, 7.5f, 9.0f)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ParamDropdownChip(
+            label = "${sdSize}×${sdSize}",
+            selectedValue = sdSize,
+            options = sizeOptions,
+            optionLabel = { "${it}×${it}" },
+            highlighted = true,
+            hazeState = hazeState,
+            onSelect = onSizeChange
+        )
+        ParamDropdownChip(
+            label = sdSampler.displayName,
+            selectedValue = sdSampler,
+            options = samplerOptions,
+            optionLabel = { it.displayName },
+            highlighted = false,
+            hazeState = hazeState,
+            onSelect = onSamplerChange
+        )
+        ParamDropdownChip(
+            label = "$sdSteps steps",
+            selectedValue = sdSteps,
+            options = stepOptions,
+            optionLabel = { "$it steps" },
+            highlighted = false,
+            hazeState = hazeState,
+            onSelect = onStepsChange
+        )
+        ParamDropdownChip(
+            label = String.format(java.util.Locale.US, "CFG %.1f", sdCfgScale),
+            selectedValue = cfgOptions.firstOrNull { kotlin.math.abs(it - sdCfgScale) < 0.05f } ?: sdCfgScale,
+            options = cfgOptions,
+            optionLabel = { String.format(java.util.Locale.US, "CFG %.1f", it) },
+            highlighted = false,
+            hazeState = hazeState,
+            onSelect = onCfgChange
+        )
+        SeedParamChip(
+            seedInput = sdSeedInput,
+            hazeState = hazeState,
+            onSeedChange = onSeedChange
+        )
+    }
+}
+
+@Composable
+private fun <T> ParamDropdownChip(
+    label: String,
+    selectedValue: T,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    highlighted: Boolean,
+    hazeState: HazeState,
+    onSelect: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var lastDismissTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "sd_param_chip_arrow"
+    )
+
+    BackHandler(enabled = expanded) {
+        expanded = false
+    }
+
+    Box {
+        Surface(
+            onClick = {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastDismissTime > 250L) {
+                    expanded = !expanded
                 }
             },
-            onOpenModelsTab = {
-                voiceConversationController.close()
-                onGoToModels?.invoke()
+            shape = RoundedCornerShape(10.dp),
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
             },
-            onRequestAudioPermission = {
-                voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            border = BorderStroke(
+                0.8.dp,
+                if (highlighted) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                }
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = AppIcons.Dropdown,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .rotate(arrowRotation),
+                    tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        GlassDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = {
+                expanded = false
+                lastDismissTime = android.os.SystemClock.uptimeMillis()
+            },
+            hazeState = hazeState,
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-6).dp),
+            transformOrigin = TransformOrigin(0.5f, 1f),
+            properties = PopupProperties(focusable = false)
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selectedValue
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = optionLabel(option),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = AppIcons.Check,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        lastDismissTime = android.os.SystemClock.uptimeMillis()
+                        onSelect(option)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageGenerationWakeEffect(isGeneratingImage: Boolean) {
+    val wakeView = LocalView.current
+    DisposableEffect(isGeneratingImage, wakeView) {
+        var ctx: android.content.Context? = wakeView.context
+        var hostActivity: android.app.Activity? = null
+        while (ctx != null) {
+            if (ctx is android.app.Activity) {
+                hostActivity = ctx
+                break
+            }
+            ctx = (ctx as? android.content.ContextWrapper)?.baseContext
+        }
+        val activityWindow = hostActivity?.window
+        if (isGeneratingImage) {
+            wakeView.keepScreenOn = true
+            activityWindow?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            wakeView.keepScreenOn = false
+            activityWindow?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+}
+
+@Composable
+private fun ComposerImagePreviewChip(
+    bitmap: android.graphics.Bitmap,
+    hazeState: HazeState,
+    onRemove: () -> Unit
+) {
+    var previewTilted by remember(bitmap) { mutableStateOf(false) }
+    LaunchedEffect(bitmap) {
+        previewTilted = true
+    }
+    val previewTilt by animateFloatAsState(
+        targetValue = if (previewTilted) -1.5f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "chat_preview_tilt"
+    )
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .size(72.dp)
+            .fluidReveal(initialScale = 0.72f, initialYOffset = 8.dp)
+            .graphicsLayer { rotationZ = previewTilt }
+    ) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Selected image preview",
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop
+        )
+        LiquidGlassButton(
+            onClick = onRemove,
+            hazeState = hazeState,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 7.dp, y = (-7).dp)
+                .size(24.dp),
+            shape = RoundedCornerShape(12.dp),
+            tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
+            contentPadding = PaddingValues(0.dp)
+        ) {
+            Icon(AppIcons.Close, contentDescription = "Remove image", modifier = Modifier.size(13.dp))
+        }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+}
+
+@Composable
+private fun ComposerFilePreviewChip(
+    fileName: String,
+    hazeState: HazeState,
+    onRemove: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .fluidReveal(initialScale = 0.94f, initialYOffset = 6.dp)
+            .glassEffect(
+                hazeState = hazeState,
+                shape = RoundedCornerShape(16.dp),
+                blurRadius = 14.dp,
+                tintColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                borderAlpha = 0.28f
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(end = 28.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.File,
+                contentDescription = "Attached file",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "RAG Document Knowledge Base",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        LiquidGlassButton(
+            onClick = onRemove,
+            hazeState = hazeState,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 8.dp, y = (-8).dp)
+                .size(24.dp),
+            shape = RoundedCornerShape(12.dp),
+            tintColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
+            contentPadding = PaddingValues(0.dp)
+        ) {
+            Icon(AppIcons.Close, contentDescription = "Remove file", modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+private fun SeedParamChip(
+    seedInput: String,
+    hazeState: HazeState,
+    onSeedChange: (String) -> Unit
+) {
+    var showSeedDialog by remember { mutableStateOf(false) }
+    var draftSeed by remember(seedInput, showSeedDialog) { mutableStateOf(seedInput) }
+    val hasCustomSeed = seedInput.isNotBlank()
+
+    Surface(
+        onClick = {
+            draftSeed = seedInput
+            showSeedDialog = true
+        },
+        shape = RoundedCornerShape(10.dp),
+        color = if (hasCustomSeed) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            0.8.dp,
+            if (hasCustomSeed) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            }
+        )
+    ) {
+        Text(
+            text = if (hasCustomSeed) "Seed: $seedInput" else "Seed: Auto",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (hasCustomSeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
+
+    if (showSeedDialog) {
+        com.shounak.localmeshai.ui.components.GlassContentDialog(
+            onDismissRequest = { showSeedDialog = false },
+            hazeState = hazeState,
+            title = { Text("Generation Seed") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Leave empty for a random seed on each generation, or enter a fixed number to reproduce results.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = draftSeed,
+                        onValueChange = { s ->
+                            if (s.length <= 12 && s.all { it.isDigit() }) {
+                                draftSeed = s
+                            }
+                        },
+                        singleLine = true,
+                        label = { Text("Seed") },
+                        placeholder = { Text("Auto (random)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                com.shounak.localmeshai.ui.components.GlassActionButton(
+                    onClick = {
+                        onSeedChange(draftSeed.trim())
+                        showSeedDialog = false
+                    },
+                    hazeState = hazeState
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                com.shounak.localmeshai.ui.components.GlassActionButton(
+                    onClick = {
+                        onSeedChange("")
+                        showSeedDialog = false
+                    },
+                    hazeState = hazeState
+                ) {
+                    Text("Auto")
+                }
             }
         )
     }
+}
+
+@Composable
+private fun ChatScreenVoiceOverlayHost(
+    voiceModeState: com.shounak.localmeshai.models.state.VoiceModeUiState,
+    downloadedChatModels: List<ModelInfo>,
+    selectedModel: ModelInfo?,
+    selectedModelPath: String?,
+    selectedT2iModel: com.shounak.localmeshai.ai.image.InstalledOnnxT2iModel?,
+    selectedBonsaiModel: com.shounak.localmeshai.ai.image.bonsai.InstalledBonsaiModel?,
+    selectedSdModel: com.shounak.localmeshai.ai.image.InstalledSdGgufModel?,
+    selectedSupportsAttachments: Boolean,
+    isVisionInitializing: Boolean,
+    isInitializing: Boolean,
+    isCurrentModelReady: Boolean,
+    isCurrentModelBusy: Boolean,
+    isModelReady: Boolean,
+    isVisionModelReady: Boolean,
+    voiceConversationController: com.shounak.localmeshai.ai.voice.VoiceConversationController,
+    mainViewModel: MainViewModel,
+    chatViewModel: ChatViewModel,
+    visionViewModel: VisionViewModel,
+    context: Context,
+    hazeState: HazeState,
+    onClearActiveHistoryChatType: () -> Unit,
+    onGoToModels: (() -> Unit)?,
+    onRequestAudioPermission: () -> Unit
+) {
+    ChatVoiceModeSection(
+        voiceModeState = voiceModeState,
+        downloadedChatModels = downloadedChatModels,
+        selectedModel = selectedModel,
+        selectedModelPath = selectedModelPath,
+        selectedT2iModel = selectedT2iModel,
+        selectedBonsaiModel = selectedBonsaiModel,
+        selectedSdModel = selectedSdModel,
+        selectedSupportsAttachments = selectedSupportsAttachments,
+        isVisionInitializing = isVisionInitializing,
+        isInitializing = isInitializing,
+        isCurrentModelReady = isCurrentModelReady,
+        voiceConversationController = voiceConversationController,
+        hazeState = hazeState,
+        onSelectModel = { model ->
+            val target = model.localPath ?: model.id
+            val isAlreadySelected = selectedModelPath != null &&
+                (model.id == selectedModelPath || model.localPath == selectedModelPath)
+            if (isAlreadySelected && (isCurrentModelReady || isCurrentModelBusy)) {
+                return@ChatVoiceModeSection
+            }
+            voiceConversationController.onLlmReadinessChanged(false)
+            onClearActiveHistoryChatType()
+            if (model.isMultimodal) {
+                mainViewModel.selectVisionModel(target)
+                visionViewModel.automaticModelSelection.clear()
+                if (isAlreadySelected && !isVisionModelReady) {
+                    val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) ||
+                        InitCrashGuard.hasSuccessfulRetry(context, model.id)
+                    visionViewModel.initModel(
+                        path = target,
+                        modelId = model.id,
+                        modelName = model.name,
+                        modelSize = model.size,
+                        contextWindowTokens = model.effectiveContextWindowTokens,
+                        supportsAudioInput = model.supportsAudio,
+                        allowUnsafeOverride = unsafeOverride,
+                        forceReload = true,
+                        bundle = model.bundle
+                    )
+                }
+            } else {
+                mainViewModel.selectTextModel(target)
+                chatViewModel.automaticModelSelection.clear()
+                if (isAlreadySelected && !isModelReady) {
+                    val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) ||
+                        InitCrashGuard.hasSuccessfulRetry(context, model.id)
+                    chatViewModel.initModel(
+                        path = target,
+                        modelId = model.id,
+                        modelName = model.name,
+                        modelSize = model.size,
+                        contextWindowTokens = model.effectiveContextWindowTokens,
+                        allowUnsafeOverride = unsafeOverride,
+                        bundle = model.bundle,
+                        deferLoad = false,
+                        forceReload = true
+                    )
+                }
+            }
+        },
+        onOpenModelsTab = {
+            voiceConversationController.close()
+            onGoToModels?.invoke()
+        },
+        onRequestAudioPermission = onRequestAudioPermission
+    )
 }
 
 private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? {
@@ -3036,57 +3690,95 @@ private fun pcm16RmsLevel(buffer: ByteArray, read: Int): Float {
     return AudioUtils.pcm16RmsLevel(buffer, read)
 }
 
+/**
+ * Floating Aurora Glass tray for the composer's `+` actions.
+ *
+ * It is a sibling of the composer card on purpose: expanding or collapsing the tray animates only
+ * this card, so the composer's height and its persistent Haze backdrop never flicker.
+ */
 @Composable
-private fun StarterPrompts(hazeState: HazeState, topInset: Dp = 0.dp, bottomInset: Dp = 0.dp, onPromptSelected: (String) -> Unit) {
-    val prompts = listOf(
-        "💡 Explain quantum computing in simple terms",
-        "🧐 What are 5 things I can do to improve my focus?",
-        "✍️ Write a short poem about the night sky",
-        "📝 Summarise the key ideas of stoic philosophy",
-        "📊 Compare Python and Kotlin for mobile development",
-        "🌍 What causes the Northern Lights?"
-    )
-    val chipTint = MaterialTheme.colorScheme.surfaceContainer
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = topInset + 16.dp, bottom = 16.dp + bottomInset),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+private fun ComposerAttachmentTray(
+    visible: Boolean,
+    hazeState: HazeState,
+    supportsVision: Boolean,
+    supportsAudio: Boolean,
+    visionDisabledReason: String?,
+    onCameraSelect: () -> Unit,
+    onPhotosSelect: () -> Unit,
+    onAudioSelect: () -> Unit,
+    onFilesSelect: () -> Unit,
+    onKnowledgeBaseSelect: () -> Unit,
+    onTrayPositioned: (LayoutCoordinates) -> Unit = {}
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = androidx.compose.animation.fadeIn(animationSpec = tween(200)) +
+            androidx.compose.animation.expandVertically(
+                expandFrom = Alignment.Bottom,
+                animationSpec = tween(200)
+            ),
+        exit = androidx.compose.animation.fadeOut(animationSpec = tween(200)) +
+            androidx.compose.animation.shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                animationSpec = tween(200)
+            )
     ) {
-        item(key = "starter_header") {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(bottom = 6.dp)
-            ) {
-                Text(
-                    text = "Start a private conversation",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "Everything runs on-device. Nothing leaves your phone.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-        items(prompts.size, key = { prompts[it] }) { index ->
-            val prompt = prompts[index]
+        val trayShape = RoundedCornerShape(20.dp)
+        val trayScrollState = rememberScrollState()
+        Box(
+            modifier = Modifier
+                // A single card: no wider outer container, so no dead dark region can show to
+                // the right of the hairline border.
+                .widthIn(min = 240.dp, max = 310.dp)
+                .wrapContentHeight()
+                .padding(bottom = 8.dp)
+                // Clip before Haze so the card never paints square corners mid-animation.
+                .clipToBounds()
+                .clip(trayShape)
+                .onGloballyPositioned(onTrayPositioned)
+        ) {
+            // Real Haze blur: `glassEffect` deliberately paints a cached translucent tint instead
+            // of blurring, so the tray uses hazeEffect directly (same approach as the composer).
             Box(
-                modifier = Modifier.fillMaxWidth()
-                    .jellyOnTouch(sensitivity = 1.8f)
-                    .glassEffect(hazeState = hazeState, shape = RoundedCornerShape(18.dp),
-                        blurRadius = 12.dp, tintColor = chipTint, borderAlpha = 0.25f)
-                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onPromptSelected(prompt.substringAfter(" ")) }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(trayShape)
+                    .hazeEffect(
+                        state = hazeState,
+                        style = HazeStyle(
+                            backgroundColor = MaterialTheme.colorScheme.surface,
+                            blurRadius = 26.dp,
+                            tint = HazeTint(
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.24f)
+                            ),
+                            noiseFactor = 0.06f
+                        )
+                    )
+                    .border(
+                        0.9.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.48f),
+                        trayShape
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    // Vertical drags are consumed here, so scrolling never reaches the composer's
+                    // outside-tap dismiss handler.
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(trayScrollState)
+                    .padding(6.dp)
             ) {
-                Text(prompt, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+                AttachmentInlineMenu(
+                    hazeState = hazeState,
+                    supportsVision = supportsVision,
+                    supportsAudio = supportsAudio,
+                    visionDisabledReason = visionDisabledReason,
+                    onCameraSelect = onCameraSelect,
+                    onPhotosSelect = onPhotosSelect,
+                    onAudioSelect = onAudioSelect,
+                    onFilesSelect = onFilesSelect,
+                    onKnowledgeBaseSelect = onKnowledgeBaseSelect
+                )
             }
         }
     }
@@ -3096,6 +3788,9 @@ private fun StarterPrompts(hazeState: HazeState, topInset: Dp = 0.dp, bottomInse
 private fun MorphingChatComposer(
     expandProgressState: State<Float>,
     isRecordingAudio: Boolean,
+    text: String = "",
+    onDraftTextChange: (String) -> Unit = {},
+    textAtMaxHeight: Boolean = false,
     inputSlot: @Composable () -> Unit,
     models: List<ModelInfo>,
     validationStates: Map<String, ModelValidationState>,
@@ -3107,7 +3802,6 @@ private fun MorphingChatComposer(
     onGoToModels: (() -> Unit)? = null,
     onModelMenuExpandedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
-    compactAttachmentMenu: Boolean = false,
     thinkingMode: Boolean,
     isThinkingAvailable: Boolean = true,
     canSend: Boolean,
@@ -3115,18 +3809,11 @@ private fun MorphingChatComposer(
     canThink: Boolean,
     supportsAttachments: Boolean,
     hasAttachment: Boolean,
-    supportsVision: Boolean,
     supportsAudioInput: Boolean,
-    visionDisabledReason: String? = null,
     hazeState: HazeState,
     attachmentMenuExpanded: Boolean,
     onToggleAttachmentMenu: (Boolean) -> Unit,
     onToggleThinking: (Boolean) -> Unit,
-    onCameraSelect: () -> Unit,
-    onPhotosSelect: () -> Unit,
-    onAudioSelect: () -> Unit,
-    onFilesSelect: () -> Unit,
-    onKnowledgeBaseSelect: () -> Unit,
     onMicRecord: () -> Unit,
     onMicUnavailable: () -> Unit,
     onOpenVoiceMode: () -> Unit,
@@ -3152,6 +3839,12 @@ private fun MorphingChatComposer(
         ),
         label = "attachment_menu_icon_rotation"
     )
+    // The card itself wraps its content; only the text viewport is capped, so the bottom action
+    // row (`+`, model picker, mic/send) can never be clipped by a card-level max height.
+    val composerTextMaxHeight = rememberComposerViewportHeights()
+    // The full-screen editor button only shows once the inline viewport has reached its cap.
+    val showDraftExpandToggle = textAtMaxHeight
+    var showFullscreenEditor by remember { mutableStateOf(false) }
     val thinkButtonEnabled = canThink && isThinkingAvailable
     val thinkActive = thinkButtonEnabled && thinkingMode
     val thinkContentColor = when {
@@ -3160,60 +3853,11 @@ private fun MorphingChatComposer(
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f)
     }
 
+    // The `+` tray is rendered by [ComposerAttachmentTray] above this card, never inside it.
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        androidx.compose.animation.AnimatedVisibility(
-            visible = attachmentMenuOpen,
-            modifier = if (compactAttachmentMenu) Modifier.weight(1f, fill = false) else Modifier,
-            enter = androidx.compose.animation.fadeIn(animationSpec = tween(150)) +
-                androidx.compose.animation.expandVertically(
-                    expandFrom = Alignment.Bottom,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = 340f
-                    )
-                ),
-            exit = androidx.compose.animation.fadeOut(animationSpec = tween(130)) +
-                androidx.compose.animation.shrinkVertically(
-                    shrinkTowards = Alignment.Bottom,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = 360f
-                    )
-                )
-        ) {
-            Box(Modifier.verticalScroll(rememberScrollState())) {
-                AttachmentInlineMenu(
-                    hazeState = hazeState,
-                    supportsVision = supportsVision,
-                    supportsAudio = supportsAudioInput,
-                    visionDisabledReason = visionDisabledReason,
-                    onCameraSelect = {
-                        onToggleAttachmentMenu(false)
-                        onCameraSelect()
-                    },
-                    onPhotosSelect = {
-                        onToggleAttachmentMenu(false)
-                        onPhotosSelect()
-                    },
-                    onAudioSelect = {
-                        onToggleAttachmentMenu(false)
-                        onAudioSelect()
-                    },
-                    onFilesSelect = {
-                        onToggleAttachmentMenu(false)
-                        onFilesSelect()
-                    },
-                    onKnowledgeBaseSelect = {
-                        onToggleAttachmentMenu(false)
-                        onKnowledgeBaseSelect()
-                    }
-                )
-            }
-        }
-
         val canRecordAudio = supportsAttachments && supportsAudioInput
 
         Layout(
@@ -3221,7 +3865,11 @@ private fun MorphingChatComposer(
             content = {
                 // Slot 0: Input field (stays mounted at fixed tree index to preserve IME focus)
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    inputSlot()
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalComposerTextMaxHeight provides composerTextMaxHeight
+                    ) {
+                        inputSlot()
+                    }
                 }
 
                 // Slot 1: Attachment (+) button
@@ -3290,6 +3938,24 @@ private fun MorphingChatComposer(
                             onExpandedChange = onModelMenuExpandedChange,
                             hazeState = hazeState
                         )
+                    }
+
+                    if (showDraftExpandToggle) {
+                        LiquidGlassButton(
+                            onClick = { showFullscreenEditor = true },
+                            hazeState = hazeState,
+                            modifier = Modifier.size(38.dp),
+                            shape = CircleShape,
+                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Fullscreen,
+                                contentDescription = "Open full-screen editor",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     if (canThink && isThinkingAvailable) {
@@ -3538,6 +4204,223 @@ private fun MorphingChatComposer(
             }
         }
     }
+
+    if (showFullscreenEditor) {
+        ComposerDraftFullscreenEditor(
+            text = text,
+            onTextChange = onDraftTextChange,
+            onDismiss = { showFullscreenEditor = false }
+        )
+    }
+}
+
+/**
+ * Full-screen draft editor opened from the composer's expand button. It edits the same draft as
+ * the chatbox, so closing it returns the prompt to the composer unchanged.
+ */
+@Composable
+private fun ComposerDraftFullscreenEditor(
+    text: String,
+    onTextChange: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val editorScrollState = rememberScrollState()
+    val editorCoroutineScope = rememberCoroutineScope()
+    var textFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = text,
+                selection = TextRange(text.length)
+            )
+        )
+    }
+    LaunchedEffect(text) {
+        if (text != textFieldValue.text) {
+            val clampedCursor = textFieldValue.selection.end.coerceIn(0, text.length)
+            textFieldValue = textFieldValue.copy(
+                text = text,
+                selection = TextRange(clampedCursor)
+            )
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(80)
+        focusRequester.requestFocus()
+        delay(80)
+        keyboardController?.show()
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                WindowCompat.setDecorFitsSystemWindows(this, false)
+                @Suppress("DEPRECATION")
+                run {
+                    statusBarColor = android.graphics.Color.TRANSPARENT
+                    navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.background,
+                            MaterialTheme.colorScheme.surfaceContainerLowest,
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                    )
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Edit prompt",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (textFieldValue.text.isNotEmpty()) {
+                        Text(
+                            text = "${textFieldValue.text.length} chars",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                textFieldValue = TextFieldValue(text = "", selection = TextRange(0))
+                                onTextChange("")
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                0.8.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            )
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Surface(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        border = BorderStroke(
+                            0.8.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(editorScrollState)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                ) {
+                    BasicTextField(
+                        value = textFieldValue,
+                        onValueChange = { updated ->
+                            textFieldValue = updated
+                            if (updated.text != text) {
+                                onTextChange(updated.text)
+                            }
+                        },
+                        onTextLayout = { layoutResult ->
+                            val cursorRect = layoutResult.getCursorRect(
+                                textFieldValue.selection.end.coerceIn(0, textFieldValue.text.length)
+                            )
+                            val targetBottom = cursorRect.bottom.toInt()
+                            val maxVisible = editorScrollState.value + 400
+                            if (targetBottom > maxVisible && editorScrollState.maxValue > 0) {
+                                editorCoroutineScope.launch {
+                                    editorScrollState.animateScrollTo(
+                                        targetBottom.coerceAtMost(editorScrollState.maxValue)
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 24.dp)
+                            .focusRequester(focusRequester),
+                        maxLines = Int.MAX_VALUE,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { innerTextField ->
+                            if (textFieldValue.text.isEmpty()) {
+                                Text(
+                                    text = "Type your prompt…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                )
+                            }
+                            innerTextField()
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Edits are saved to the chatbox draft.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -3552,19 +4435,11 @@ private fun AttachmentInlineMenu(
     onFilesSelect: () -> Unit,
     onKnowledgeBaseSelect: () -> Unit
 ) {
-    val menuShape = RoundedCornerShape(14.dp)
-    val menuTint = MaterialTheme.colorScheme.surfaceContainerHigh
-    Box(
-        modifier = Modifier
-            .widthIn(min = 196.dp, max = 250.dp)
-            .clip(menuShape)
-            .background(menuTint.copy(alpha = 0.36f), menuShape)
-            .border(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.42f), menuShape)
+    // The tray glass card is the only container and border; this column is just scroll content.
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
             val isVisionEnabled = supportsVision && visionDisabledReason == null
             listOf(
                 AttachmentMenuSpec(
@@ -3612,7 +4487,6 @@ private fun AttachmentInlineMenu(
                     onClick = item.onClick
                 )
             }
-        }
     }
 }
 
@@ -3657,7 +4531,7 @@ private fun AttachmentInlineMenuItem(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
-                    maxLines = 1
+                    softWrap = true
                 )
             }
         }
@@ -4049,6 +4923,68 @@ private fun TemporaryChatButton(
     }
 }
 
+/**
+ * Fixed inline composer text viewport limit (`160.dp`, only clamped on very short landscape screens).
+ * Independent of IME visibility so opening/closing the keyboard never resizes the chatbox.
+ */
+@Composable
+private fun rememberComposerViewportHeights(): androidx.compose.ui.unit.Dp {
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val fixedCap = 160.dp
+    return if (screenHeight < 360.dp) (screenHeight * 0.40f).coerceAtLeast(96.dp) else fixedCap
+}
+
+/**
+ * Height cap for the inner composer text viewport, provided by [MorphingChatComposer] so the text
+ * slot is capped without adding parameters to `ChatScreen` itself.
+ */
+private val LocalComposerTextMaxHeight = androidx.compose.runtime.compositionLocalOf { 160.dp }
+
+/**
+ * Built outside `ChatScreen` on purpose: inlining this much is enough to push the composable's
+ * JVM method past the 64 KB method-size limit.
+ */
+private fun buildChatDetailsMetadata(
+    sessionId: String,
+    kind: String,
+    textMessages: List<ChatMessage>,
+    visionMessages: List<com.shounak.localmeshai.ui.viewmodels.VisionChatMessage>
+): com.shounak.localmeshai.features.ChatDetailsMetadata {
+    if (kind == "vision") {
+        val totalChars = visionMessages.sumOf { it.text.length }
+        return com.shounak.localmeshai.features.ChatDetailsMetadata(
+            sessionId = sessionId,
+            typeLabel = "Multimodal (Vision / Audio)",
+            updatedAt = 0L,
+            messageCount = visionMessages.size,
+            userMessageCount = visionMessages.count { it.isUser },
+            assistantMessageCount = visionMessages.count { !it.isUser },
+            attachmentSummary = buildList {
+                if (visionMessages.any { !it.imagePath.isNullOrBlank() || it.bitmap != null }) add("Image")
+                if (visionMessages.any { !it.audioPath.isNullOrBlank() }) add("Audio")
+                if (visionMessages.any { !it.documentName.isNullOrBlank() }) add("Document")
+            }.joinToString(", ").ifBlank { null },
+            estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
+        )
+    }
+    val totalChars = textMessages.sumOf { it.text.length }
+    val attachments = textMessages.mapNotNull { it.documentName?.takeIf { name -> name.isNotBlank() } }.distinct()
+    val images = textMessages.count { !it.imagePath.isNullOrBlank() }
+    return com.shounak.localmeshai.features.ChatDetailsMetadata(
+        sessionId = sessionId,
+        typeLabel = "Text Chat",
+        updatedAt = 0L,
+        messageCount = textMessages.size,
+        userMessageCount = textMessages.count { it.isUser },
+        assistantMessageCount = textMessages.count { !it.isUser },
+        attachmentSummary = buildList {
+            if (attachments.isNotEmpty()) add("${attachments.size} file${if (attachments.size == 1) "" else "s"}")
+            if (images > 0) add("$images generated image${if (images == 1) "" else "s"}")
+        }.joinToString(", ").ifBlank { null },
+        estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
+    )
+}
+
 @Composable
 private fun ChatControlRow(
     onHistory: () -> Unit,
@@ -4058,6 +4994,7 @@ private fun ChatControlRow(
     onToggleTemporary: () -> Unit,
     onNewChat: () -> Unit,
     onFindInChat: (() -> Unit)? = null,
+    onShowChatDetails: (() -> Unit)? = null,
     isPinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
     onDeleteChat: (() -> Unit)? = null,
@@ -4103,6 +5040,7 @@ private fun ChatControlRow(
                     menuExpanded = topMenuExpanded,
                     onMenuExpandedChange = { topMenuExpanded = it },
                     onFindInChat = onFindInChat,
+                    onShowChatDetails = onShowChatDetails,
                     isPinned = isPinned,
                     onTogglePin = onTogglePin,
                     onShareChat = onShareChat,
@@ -4129,6 +5067,7 @@ private fun CombinedChatActionsPill(
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
     onFindInChat: (() -> Unit)?,
+    onShowChatDetails: (() -> Unit)?,
     isPinned: Boolean,
     onTogglePin: (() -> Unit)?,
     onShareChat: (() -> Unit)?,
@@ -4212,6 +5151,22 @@ private fun CombinedChatActionsPill(
                     onClick = {
                         onMenuExpandedChange(false)
                         findAction()
+                    }
+                )
+            }
+            onShowChatDetails?.let { detailsAction ->
+                androidx.compose.material3.DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = AppIcons.Info,
+                            contentDescription = null,
+                            tint = colors.primary
+                        )
+                    },
+                    text = { Text("Chat details") },
+                    onClick = {
+                        onMenuExpandedChange(false)
+                        detailsAction()
                     }
                 )
             }
@@ -4334,11 +5289,19 @@ private fun FindInChatBar(
             }
         )
         if (query.isNotBlank()) {
-            Text(
-                text = if (matchCount > 0) "$currentMatchIndex/$matchCount" else "0/0",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (matchCount > 0) colors.primary else colors.onSurfaceVariant
-            )
+            if (matchCount > 0) {
+                Text(
+                    text = "$currentMatchIndex/$matchCount",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary
+                )
+            } else {
+                Text(
+                    text = "No results found",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.error
+                )
+            }
         }
         IconButton(
             onClick = onPrevious,
@@ -4348,6 +5311,7 @@ private fun FindInChatBar(
             Icon(
                 imageVector = AppIcons.ExpandLess,
                 contentDescription = "Previous match",
+                tint = if (matchCount > 0) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -4359,6 +5323,7 @@ private fun FindInChatBar(
             Icon(
                 imageVector = AppIcons.ExpandMore,
                 contentDescription = "Next match",
+                tint = if (matchCount > 0) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -4528,6 +5493,8 @@ private fun ChatTopControlsOverlay(
     isBusyWithInference: Boolean,
     isNewChat: Boolean,
     isCurrentChatPinned: Boolean,
+    activeSessionKind: String = "text",
+    activeHistorySessionId: String? = null,
     canPin: Boolean,
     canCompact: Boolean,
     showContextIndicator: Boolean,
@@ -4554,6 +5521,22 @@ private fun ChatTopControlsOverlay(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    var showChatDetails by remember { mutableStateOf(false) }
+    // Computed here rather than in ChatScreen so this screen's root method stays under the JVM limit.
+    val activeChatTitle = remember(activeSessionKind, activeHistorySessionId) {
+        activeHistorySessionId?.let { sid ->
+            com.shounak.localmeshai.features.WorkspacePreferences.get(context).title(
+                activeSessionKind,
+                sid,
+                if (activeSessionKind == "vision") "Vision chat" else "Text chat"
+            ).ifBlank { "Untitled session" }
+        }
+    }
+    val activeChatDetails = remember(activeSessionKind, activeHistorySessionId, textMessages, visionMessages) {
+        activeHistorySessionId?.let { sid ->
+            buildChatDetailsMetadata(sid, activeSessionKind, textMessages, visionMessages)
+        }
+    }
     val topScrimTopAlpha by animateFloatAsState(
         targetValue = if (hasMessagesInChat) 0.94f else 0f,
         animationSpec = tween(280),
@@ -4692,6 +5675,7 @@ private fun ChatTopControlsOverlay(
                 onShareChat = onShareChat,
                 onCompactChat = onCompactChat,
                 canCompact = canCompact,
+                onShowChatDetails = if (activeChatDetails != null) ({ showChatDetails = true }) else null,
                 hazeState = hazeState,
                 centerContent = if (appSettingsData.enableTelemetryBar) {
                     {
@@ -4708,6 +5692,24 @@ private fun ChatTopControlsOverlay(
                             npuUnavailableReason = npuSnapshot?.summaryReason,
                             npuWarningReason = npuSnapshot?.npuWarningMessage,
                             onSelectBackendPreference = { backendPref ->
+                                selectedModel?.let { activeModel ->
+                                    val workspacePrefs = com.shounak.localmeshai.features.WorkspacePreferences.get(context)
+                                    val profile = workspacePrefs.profile(activeModel.id)
+                                    if (profile.backendPreference != null) {
+                                        workspacePrefs.setProfile(activeModel.id, profile.copy(backendPreference = backendPref))
+                                    }
+                                    if (backendPref in setOf("NPU", "VULKAN", "GPU", "AUTO")) {
+                                        InitCrashGuard.clearBackendFallback(
+                                            context,
+                                            activeModel.id,
+                                            when (backendPref) {
+                                                "NPU" -> InitCrashGuard.BACKEND_NPU
+                                                "VULKAN", "GPU" -> InitCrashGuard.BACKEND_GPU
+                                                else -> null
+                                            }
+                                        )
+                                    }
+                                }
                                 chatAppSettings.updateSettings { it.copy(llamaBackendPreference = backendPref) }
                             },
                             batteryTempC = batteryTempC,
@@ -4720,6 +5722,18 @@ private fun ChatTopControlsOverlay(
                         )
                     }
                 } else null
+            )
+        }
+
+        if (showChatDetails && activeChatDetails != null) {
+            com.shounak.localmeshai.features.ChatDetailsDialog(
+                title = activeChatTitle ?: "Untitled session",
+                kind = if (effectiveSupportsAttachments) "vision" else "text",
+                sessionId = activeChatDetails.sessionId,
+                pinned = isCurrentChatPinned,
+                details = activeChatDetails,
+                hazeState = hazeState,
+                onDismiss = { showChatDetails = false }
             )
         }
 
@@ -4779,6 +5793,7 @@ private fun ChatVoiceModeSection(
     selectedModelPath: String?,
     selectedT2iModel: com.shounak.localmeshai.ai.image.InstalledOnnxT2iModel?,
     selectedBonsaiModel: com.shounak.localmeshai.ai.image.bonsai.InstalledBonsaiModel?,
+    selectedSdModel: com.shounak.localmeshai.ai.image.InstalledSdGgufModel?,
     selectedSupportsAttachments: Boolean,
     isVisionInitializing: Boolean,
     isInitializing: Boolean,
@@ -4797,7 +5812,8 @@ private fun ChatVoiceModeSection(
         downloadedChatModels.filter { model ->
             model.status == ModelStatus.Available &&
                 !com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) &&
-                !com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model)
+                !com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) &&
+                !com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model)
         }
     }
     LaunchedEffect(
@@ -4806,13 +5822,15 @@ private fun ChatVoiceModeSection(
         isCurrentModelReady,
         selectedModel?.id,
         selectedT2iModel,
-        selectedBonsaiModel
+        selectedBonsaiModel,
+        selectedSdModel
     ) {
         if (!voiceModeState.isOpen) return@LaunchedEffect
         val llmReady = isCurrentModelReady &&
             selectedModel != null &&
             selectedT2iModel == null &&
-            selectedBonsaiModel == null
+            selectedBonsaiModel == null &&
+            selectedSdModel == null
         if (!llmReady) {
             voiceConversationController.onLlmReadinessChanged(false)
         } else if (
@@ -4825,7 +5843,8 @@ private fun ChatVoiceModeSection(
     }
     val activeVoiceModelName = selectedModel?.takeIf {
         !com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) &&
-            !com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(it)
+            !com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(it) &&
+            !com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(it)
     }?.cleanDisplayName
     val isVoiceModelInitializing = if (selectedSupportsAttachments) isVisionInitializing else isInitializing
     HandsFreeVoiceOverlay(
@@ -5001,6 +6020,7 @@ private fun ComposerModelPicker(
                 color = colors.onSurface,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.weight(1f, fill = false)
             )
             Spacer(modifier = Modifier.width(2.dp))
@@ -5105,6 +6125,7 @@ private fun ComposerModelPicker(
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
@@ -5123,6 +6144,7 @@ private fun ComposerModelPicker(
                                         isSelected && isInitializing -> "Initialising / Loading… · Tap to eject"
                                         isSelected -> "Downloaded · Tap to initialize"
                                         com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) -> "Image generation"
+                                        com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model) -> "Image • stable-diffusion.cpp GGUF"
                                         model.supportsVision && model.supportsAudio -> "Images and audio"
                                         model.supportsVision -> "Images"
                                         model.supportsAudio -> "Audio"
@@ -5135,7 +6157,7 @@ private fun ComposerModelPicker(
                                         isSelected -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f)
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val validation = validationStates[model.id]
@@ -5592,6 +6614,114 @@ private fun ScrollHazeFab(
 }
 
 @Composable
+private fun ChatScreenEmptyFallback(
+    isPendingChatHold: Boolean,
+    selectedModelPath: String?,
+    isLocalCatalogReady: Boolean,
+    hasAvailableChatModels: Boolean,
+    canShowChatMessages: Boolean,
+    isCurrentModelBusy: Boolean,
+    isAnyModelInitializingNow: Boolean,
+    modelName: String?,
+    effectiveSupportsAttachments: Boolean,
+    supportsVision: Boolean,
+    supportsAudio: Boolean,
+    hazeState: HazeState,
+    topInset: Dp,
+    bottomInset: Dp,
+    onGoToModels: (() -> Unit)?,
+    onCameraClick: () -> Unit,
+    onPhotosClick: () -> Unit,
+    onFilesClick: () -> Unit,
+    onAudioClick: () -> Unit,
+    onOpenVoiceMode: () -> Unit,
+    onPrefillPrompt: (String) -> Unit,
+    onPromptSelected: (String) -> Unit
+) {
+    when {
+        isPendingChatHold -> {
+            EmptyState(
+                title = "Chat loaded",
+                subtitle = "Initialise a model to continue",
+                hazeState = hazeState,
+                topInset = topInset,
+                bottomInset = bottomInset
+            )
+        }
+        selectedModelPath == null -> {
+            if (!isLocalCatalogReady) {
+                EmptyState(
+                    title = "Checking local models",
+                    subtitle = "Scanning downloaded models on your device…",
+                    hazeState = hazeState,
+                    topInset = topInset,
+                    bottomInset = bottomInset
+                )
+            } else {
+                EmptyState(
+                    title = "No model selected",
+                    subtitle = if (!hasAvailableChatModels) {
+                        "Open Models and download a phone-ready model."
+                    } else {
+                        "Pick a local model to start private offline chat."
+                    },
+                    hazeState = hazeState,
+                    topInset = topInset,
+                    bottomInset = bottomInset,
+                    actionLabel = if (!hasAvailableChatModels) "Open Models" else "Select model",
+                    onActionClick = { onGoToModels?.invoke() }
+                )
+            }
+        }
+        !canShowChatMessages -> {
+            if (isCurrentModelBusy) {
+                ModelInitializingInteractiveState(
+                    hazeState = hazeState,
+                    topInset = topInset,
+                    bottomInset = bottomInset,
+                    modelName = modelName
+                )
+            } else {
+                EmptyState(
+                    title = "Model is not ready",
+                    subtitle = "Send a message to load the selected model.",
+                    hazeState = hazeState,
+                    topInset = topInset,
+                    bottomInset = bottomInset
+                )
+            }
+        }
+        effectiveSupportsAttachments -> {
+            VisionInteractiveEmptyState(
+                hazeState = hazeState,
+                topInset = topInset,
+                bottomInset = bottomInset,
+                isPreparing = isAnyModelInitializingNow,
+                modelName = modelName,
+                supportsVision = supportsVision,
+                supportsAudio = supportsAudio,
+                onCameraClick = onCameraClick,
+                onPhotosClick = onPhotosClick,
+                onFilesClick = onFilesClick,
+                onAudioClick = onAudioClick,
+                onOpenVoiceMode = onOpenVoiceMode,
+                onPrefillPrompt = onPrefillPrompt
+            )
+        }
+        else -> {
+            InteractiveStarterPrompts(
+                hazeState = hazeState,
+                topInset = topInset,
+                bottomInset = bottomInset,
+                isPreparing = isAnyModelInitializingNow,
+                modelName = modelName,
+                onPromptSelected = onPromptSelected
+            )
+        }
+    }
+}
+
+@Composable
 private fun EmptyState(
     title: String,
     subtitle: String,
@@ -5714,7 +6844,7 @@ private fun ThinkingProcessCard(
             isExpanded = true
         }
     }
-    
+
     val cardColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val arrowRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
@@ -5724,7 +6854,7 @@ private fun ThinkingProcessCard(
         ),
         label = "thinking_process_arrow_rotation"
     )
-    
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -5769,7 +6899,7 @@ private fun ThinkingProcessCard(
                     .rotate(arrowRotation)
             )
         }
-        
+
         androidx.compose.animation.AnimatedVisibility(
             visible = isExpanded,
             enter = androidx.compose.animation.expandVertically(
@@ -5785,8 +6915,16 @@ private fun ThinkingProcessCard(
                 )
             ) + androidx.compose.animation.fadeOut()
         ) {
+            val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
+            val isFocusedMatch = findHighlight.query.isNotBlank() &&
+                messageId.isNotEmpty() &&
+                findHighlight.focusedMessageId == messageId
             Text(
-                text = thinkingText,
+                text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
+                    text = thinkingText,
+                    query = findHighlight.query,
+                    isFocusedMessage = isFocusedMatch
+                ),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                 ),
@@ -5993,7 +7131,7 @@ private fun ChatBubble(
                 )
                 .clip(userShape)
                 .combinedClickable(
-                    onClick = { if (showUserActions) showUserActions = false },
+                    onClick = { showUserActions = !showUserActions },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showUserActions = !showUserActions
@@ -6009,6 +7147,9 @@ private fun ChatBubble(
         }
 
         Box(modifier = containerModifier) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId provides messageId
+            ) {
             Column(
                 modifier = contentPaddingModifier,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -6131,11 +7272,7 @@ private fun ChatBubble(
                                 }
                             }
                         }
-                        if (isUser) {
-                            renderMessageContent()
-                        } else {
-                            SelectionContainer { renderMessageContent() }
-                        }
+                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)
@@ -6186,6 +7323,22 @@ private fun ChatBubble(
                                 modifier = Modifier.padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                val classifiedError = remember(effectiveError) {
+                                    com.shounak.localmeshai.utils.ErrorClassifier.classify(effectiveError)
+                                        ?.takeIf { it.category != com.shounak.localmeshai.utils.ErrorCategory.General }
+                                }
+                                if (classifiedError != null) {
+                                    Text(
+                                        text = classifiedError.headline,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isRecoverableNotice) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        }
+                                    )
+                                }
                                 Text(
                                     text = effectiveError,
                                     style = MaterialTheme.typography.bodySmall,
@@ -6195,6 +7348,17 @@ private fun ChatBubble(
                                         MaterialTheme.colorScheme.onErrorContainer
                                     }
                                 )
+                                if (classifiedError != null && classifiedError.suggestion.isNotBlank()) {
+                                    Text(
+                                        text = "Tip: ${classifiedError.suggestion}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isRecoverableNotice) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
+                                        }
+                                    )
+                                }
                                 if (onRetry != null || !isRecoverableNotice) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -6249,7 +7413,7 @@ private fun ChatBubble(
                     }
                 }
             }
-
+            }
 
         }
         if (isUser) {
@@ -6453,8 +7617,17 @@ private fun CodeBlock(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
+                val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
+                val currentMessageId = com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId.current
+                val isFocusedMatch = findHighlight.query.isNotBlank() &&
+                    currentMessageId.isNotEmpty() &&
+                    findHighlight.focusedMessageId == currentMessageId
                 Text(
-                    text = code,
+                    text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
+                        text = code,
+                        query = findHighlight.query,
+                        isFocusedMessage = isFocusedMatch
+                    ),
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = androidx.compose.ui.unit.TextUnit(

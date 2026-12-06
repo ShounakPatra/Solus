@@ -12,7 +12,8 @@ data class ModelProfile(
     val contextTokens: Int? = null,
     val temperature: Float? = null,
     val topP: Float? = null,
-    val topK: Int? = null
+    val topK: Int? = null,
+    val backendPreference: String? = null
 ) {
     fun validate() {
         require(systemPrompt.length <= 16_000) { "System prompt is too long" }
@@ -20,6 +21,7 @@ data class ModelProfile(
         require(temperature == null || temperature.isFinite() && temperature in 0f..2f) { "Temperature must be 0–2" }
         require(topP == null || topP.isFinite() && topP in 0.01f..1f) { "Top P must be 0.01–1" }
         require(topK == null || topK in 1..200) { "Top K must be 1–200" }
+        require(backendPreference == null || backendPreference in VALID_BACKEND_PREFERENCES) { "Unsupported backend preference" }
     }
     fun toJson() = JSONObject().apply {
         put("systemPrompt", systemPrompt)
@@ -27,10 +29,13 @@ data class ModelProfile(
         temperature?.let { put("temperature", it) }
         topP?.let { put("topP", it) }
         topK?.let { put("topK", it) }
+        backendPreference?.let { put("backendPreference", it) }
     }
     companion object {
+        private val VALID_BACKEND_PREFERENCES = setOf("AUTO", "NPU", "VULKAN", "GPU", "CPU")
+
         fun fromJson(json: JSONObject): ModelProfile {
-            val supported = setOf("systemPrompt", "contextTokens", "temperature", "topP", "topK")
+            val supported = setOf("systemPrompt", "contextTokens", "temperature", "topP", "topK", "backendPreference")
             require(json.keys().asSequence().all { it in supported }) { "Unsupported model profile field" }
             require(!json.has("systemPrompt") || json.get("systemPrompt") is String)
             fun integer(key: String): Int? {
@@ -44,8 +49,19 @@ data class ModelProfile(
                 require(json.get(key) is Number) { "Invalid $key" }
                 return json.getDouble(key).toFloat()
             }
-            return ModelProfile(json.optString("systemPrompt", ""), integer("contextTokens"), decimal("temperature"), decimal("topP"), integer("topK"))
-                .also { it.validate() }
+            val backend = if (json.has("backendPreference") && !json.isNull("backendPreference")) {
+                val raw = json.get("backendPreference")
+                require(raw is String) { "Invalid backendPreference" }
+                raw.trim().uppercase().takeIf { it.isNotEmpty() }
+            } else null
+            return ModelProfile(
+                systemPrompt = json.optString("systemPrompt", ""),
+                contextTokens = integer("contextTokens"),
+                temperature = decimal("temperature"),
+                topP = decimal("topP"),
+                topK = integer("topK"),
+                backendPreference = backend
+            ).also { it.validate() }
         }
     }
 }

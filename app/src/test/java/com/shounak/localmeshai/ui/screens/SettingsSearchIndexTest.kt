@@ -163,7 +163,82 @@ class SettingsSearchIndexTest {
     @Test
     fun testEnsureIndexSynchronized() {
         val syncResult = SettingsSearchIndex.ensureIndexSynchronized(context = null)
-        assertTrue(syncResult.totalIndexedCount >= SettingsSearchIndex.BUILT_IN_SETTINGS.size)
+        assertTrue(syncResult.totalIndexedCount >= SettingsSearchIndex.getAllSettings().size)
         assertTrue(syncResult.currentVersionCode >= 1)
+    }
+
+    @Test
+    fun testApiAndLocalServerQueriesSurfaceProviders() {
+        val apiResults = SettingsSearchIndex.search("api")
+        assertFalse("Searching 'api' must return results", apiResults.isEmpty())
+        assertEquals(
+            "Top 'api' result should be Local OpenAI-Compatible API Server",
+            "provider_local_openai_api",
+            apiResults.first().id
+        )
+        assertEquals(SettingsSubMenu.PROVIDERS, apiResults.first().targetSubMenu)
+
+        for (query in listOf("local api", "openai", "lan", "0.0.0.0", "127.0.0.1", "bearer", "/v1/models")) {
+            val hits = SettingsSearchIndex.search(query)
+            assertFalse("Query '$query' should match Local API settings", hits.isEmpty())
+            assertEquals("Top match for '$query' should route to PROVIDERS", SettingsSubMenu.PROVIDERS, hits.first().targetSubMenu)
+        }
+    }
+
+    @Test
+    fun testNewlyIndexedSettingsAndAgentSkillsAreSearchable() {
+        val expected = mapOf(
+            "vlm" to SettingsSubMenu.RAG,
+            "pdf figures" to SettingsSubMenu.RAG,
+            "soc" to SettingsSubMenu.STORAGE,
+            "qr code" to SettingsSubMenu.AGENT_TOOLS,
+            "unit converter" to SettingsSubMenu.AGENT_TOOLS,
+            "sha-256" to SettingsSubMenu.AGENT_TOOLS,
+            "wikipedia" to SettingsSubMenu.AGENT_TOOLS,
+            "mood tracker" to SettingsSubMenu.AGENT_TOOLS,
+            "schedule reminder" to SettingsSubMenu.AGENT_TOOLS,
+            "text statistics" to SettingsSubMenu.AGENT_TOOLS,
+            "code auditor" to SettingsSubMenu.PERSONAS,
+            "include attachments" to SettingsSubMenu.BACKUP,
+            "other works" to SettingsSubMenu.ABOUT
+        )
+        for ((query, subMenu) in expected) {
+            val hits = SettingsSearchIndex.search(query)
+            assertFalse("Expected results for '$query'", hits.isEmpty())
+            assertEquals("Top hit for '$query' ('${hits.first().title}') should route to $subMenu", subMenu, hits.first().targetSubMenu)
+        }
+    }
+
+    @Test
+    fun testHyphenatedAndPunctuatedQueriesMatch() {
+        for (query in listOf("top-p", "top-k", "auto-unload", "vlm-enhanced", "json-rpc", "on-device")) {
+            assertFalse("Punctuated query '$query' should return hits", SettingsSearchIndex.search(query).isEmpty())
+        }
+    }
+
+    @Test
+    fun testDynamicCustomSkillsMcpAndRevisionIncrement() {
+        val initialRev = SettingsSearchIndex.indexRevision.value
+        val customJson = """[{"id":"custom_daily_brief","title":"Daily Brief","description":"Summarize morning tasks","instructions":"Summarize"}]"""
+        val mcpJson = """[{"id":"mcp_1","name":"Notes Server","url":"http://127.0.0.1:9000","enabled":true,"bearerToken":""}]"""
+
+        SettingsSearchIndex.syncCustomToolSkills(customJson)
+        SettingsSearchIndex.syncMcpServers(mcpJson)
+
+        assertTrue(SettingsSearchIndex.indexRevision.value > initialRev)
+
+        val skillHits = SettingsSearchIndex.search("daily brief")
+        assertTrue(skillHits.any { it.id == "custom_tool_skill_custom_daily_brief" && it.targetSubMenu == SettingsSubMenu.AGENT_TOOLS })
+
+        val mcpHits = SettingsSearchIndex.search("notes server")
+        assertTrue(mcpHits.any { it.id == "mcp_endpoint_mcp_1" && it.targetSubMenu == SettingsSubMenu.AGENT_TOOLS })
+    }
+
+    @Test
+    fun testUnimplementedPhantomSettingsAreExcluded() {
+        val ids = SettingsSearchIndex.getAllSettings().map { it.id }.toSet()
+        assertFalse(ids.contains("app_pure_black_oled"))
+        assertFalse(ids.contains("voice_auto_speak_responses"))
+        assertFalse(ids.contains("access_high_contrast"))
     }
 }

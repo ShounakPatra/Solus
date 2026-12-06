@@ -650,7 +650,9 @@ private fun HuggingFaceImportSection(
                     com.shounak.localmeshai.utils.RepositoryFileSelection.plan(repoInfo, state.variants,
                         selectedPaths.intersect(repoInfo.files.map { it.path }.toSet()))
                 }
-                val modelPaths = remember(state.variants) { state.variants.flatMap { it.mainFiles }.map { it.path }.toSet() }
+                val variantByMainPath = remember(state.variants) {
+                    state.variants.flatMap { variant -> variant.mainFiles.map { it.path to variant } }.toMap()
+                }
                 val filtered = remember(state.browseFiles, fileFilter) {
                     state.browseFiles.filter { it.path.contains(fileFilter, ignoreCase = true) }
                 }
@@ -694,9 +696,10 @@ private fun HuggingFaceImportSection(
                                     Column(Modifier.weight(1f)) {
                                         Text(file.path, style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal)
+                                        val variant = variantByMainPath[file.path]
                                         val category = when {
                                             automatic -> "Included automatically"
-                                            file.path in modelPaths -> "${file.format?.backendLabel ?: "Model bundle"} • checked before download"
+                                            variant != null -> "${variant.backendDisplayLabel} • checked before download"
                                             file.isProjector -> "Vision projector companion"
                                             else -> "Files only / companion"
                                         }

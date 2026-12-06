@@ -27,4 +27,21 @@ class BenchmarkAdmissionTest {
         BenchmarkAdmission.run("second") { assertEquals("second",ModelRuntimeCoordinator.getActiveStableModelId(ModelRuntimeOwner.Benchmark)) }
         assertFalse(ModelRuntimeCoordinator.isRuntimeBusy.value)
     }
+    @Test fun staleNoOpReleaseTransitionsCleanlyAndShutdownResultsFormatCleanly() = runBlocking {
+        assertEquals("ShutdownResult.TimedOut", ShutdownResult.TimedOut.toString())
+        assertEquals("ShutdownResult.StaleNoOp", ShutdownResult.StaleNoOp.toString())
+        assertTrue(ShutdownResult.Failed(IllegalStateException("boom")).toString().contains("boom"))
+
+        ModelRuntimeCoordinator.register(ModelRuntimeOwner.Vision, requestStop={}, release={ ShutdownResult.StaleNoOp })
+        ModelRuntimeCoordinator.register(ModelRuntimeOwner.Chat, requestStop={}, release={ ShutdownResult.Success })
+        try {
+            ModelRuntimeCoordinator.activate(ModelRuntimeOwner.Vision)
+            ModelRuntimeCoordinator.withRuntime(ModelRuntimeOwner.Chat) {
+                assertTrue(ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat))
+            }
+        } finally {
+            ModelRuntimeCoordinator.unregister(ModelRuntimeOwner.Vision)
+            ModelRuntimeCoordinator.unregister(ModelRuntimeOwner.Chat)
+        }
+    }
 }

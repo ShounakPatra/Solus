@@ -195,7 +195,7 @@ fun WorkspaceKnowledgeTab(
                                         text = ws.name,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
@@ -317,7 +317,7 @@ fun WorkspaceKnowledgeTab(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(doc.documentName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(doc.documentName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 Text("${doc.chunkCount} chunks · ${doc.totalChars} chars", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                                             }
                                             IconButton(onClick = {

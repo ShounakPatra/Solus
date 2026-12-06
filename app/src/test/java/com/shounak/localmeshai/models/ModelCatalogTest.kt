@@ -94,4 +94,25 @@ class ModelCatalogTest {
             assertTrue(model.status == ModelStatus.NotDownloaded || model.status == ModelStatus.Available)
         }
     }
+
+    @Test
+    fun tokForgeDreamShaperLcmQ4IsRegisteredInImageGenerationCatalog() {
+        val model = ModelCatalog.defaultModels.single {
+            it.id == com.shounak.localmeshai.ai.image.StableDiffusionCatalog.DREAMSHAPER_LCM_Q4_MODEL_ID
+        }
+        assertEquals("DreamShaper 7 LCM (Q4_0 GGUF)", model.name)
+        assertEquals("dreamshaper-7-lcm-q4_0.gguf", model.fileName)
+        assertEquals(
+            "https://huggingface.co/darkmaniac7/TokForge-DreamShaper-LCM-GGUF-q4/resolve/main/dreamshaper-7-lcm-q4_0.gguf?download=true",
+            model.url
+        )
+        assertEquals(
+            "8b080d29432a3185936585971cca09236eea3a018161dd0af11b6f59b5dc4dfb",
+            model.sha256
+        )
+        assertEquals(1_625_041_920L, model.expectedFileSizeBytes)
+        assertEquals(ModelTask.ImageGeneration, model.downloadSpec?.capabilities?.task)
+        assertEquals(ModelFormat.GGUF, model.downloadSpec?.effectiveFormat)
+        assertTrue(com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model))
+    }
 }

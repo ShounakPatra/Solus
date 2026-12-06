@@ -55,9 +55,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val RoseAccent = Color(0xFFFF7AA2)
-private val SkyAccent = Color(0xFF38BDF8)
-private val VioletAccent = Color(0xFFA855F7)
+private val BlueGlow = Color(0xFF5CC8FF)
+private val DeepBlueGlow = Color(0xFF007EAE)
 
 @Composable
 fun ImageGenerationProgressCard(
@@ -73,7 +72,7 @@ fun ImageGenerationProgressCard(
     val elapsedText = genState?.let { gen ->
         String.format(Locale.US, "%.1fs", gen.elapsedMs / 1000.0)
     }
-    val progressTarget = genState?.progressFraction?.coerceIn(0.03f, 1f)
+    val progressTarget = genState?.progressFraction?.coerceIn(0.03f, 0.98f)
     val animatedFraction by animateFloatAsState(
         targetValue = progressTarget ?: 0f,
         animationSpec = tween(durationMillis = 360),
@@ -81,23 +80,15 @@ fun ImageGenerationProgressCard(
     )
 
     val infinite = rememberInfiniteTransition(label = "diffusion_wave")
+    // Full 0..2π loop with integer harmonics (k * t) so frame 2π == frame 0 cleanly with zero jump.
     val phase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "diffusion_phase"
-    )
-    val sweep by infinite.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "diffusion_sweep"
     )
 
     val previewWidth = state.targetWidth.coerceAtLeast(1)
@@ -120,65 +111,101 @@ fun ImageGenerationProgressCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Animated latent diffusion preview matching target generated image aspect/size
+            // Subtle frosted Solus slate/blue latent preview matching target output aspect ratio
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(previewAspect)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0A0D18))
+                    .background(Color(0xFF0A1118))
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val t = if (reduceMotion) 0.4f else phase
-                    val s = if (reduceMotion) 0.5f else sweep
                     val w = size.width
                     val h = size.height
                     val orbScale = maxOf(w, h)
+                    val progressBoost = (animatedFraction * 0.14f).coerceIn(0f, 0.14f)
 
-                    val orb1 = Offset(w * (0.28f + 0.16f * cos(t)), h * (0.48f + 0.22f * sin(t)))
-                    val orb2 = Offset(w * (0.72f + 0.15f * sin(t * 0.8f)), h * (0.52f + 0.20f * cos(t * 1.1f)))
-                    val orb3 = Offset(w * (0.50f + 0.18f * cos(t * 1.3f)), h * (0.45f - 0.18f * sin(t * 0.9f)))
+                    // Only integer harmonics of t so cos/sin wrap seamlessly at 2π -> 0.
+                    val primaryCenter = Offset(
+                        x = w * (0.50f + 0.14f * cos(t)),
+                        y = h * (0.48f + 0.12f * sin(t))
+                    )
+                    val secondaryCenter = Offset(
+                        x = w * (0.50f - 0.16f * sin(t)),
+                        y = h * (0.52f + 0.14f * cos(2f * t) * 0.5f)
+                    )
 
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(RoseAccent.copy(alpha = 0.46f), Color.Transparent),
-                            center = orb1,
-                            radius = orbScale * 0.52f
+                            colors = listOf(
+                                DeepBlueGlow.copy(alpha = 0.24f + progressBoost * 0.5f),
+                                Color.Transparent
+                            ),
+                            center = primaryCenter,
+                            radius = orbScale * 0.65f
                         ),
-                        radius = orbScale * 0.52f,
-                        center = orb1
+                        radius = orbScale * 0.65f,
+                        center = primaryCenter
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(SkyAccent.copy(alpha = 0.42f), Color.Transparent),
-                            center = orb2,
+                            colors = listOf(
+                                BlueGlow.copy(alpha = 0.16f + progressBoost),
+                                Color.Transparent
+                            ),
+                            center = secondaryCenter,
                             radius = orbScale * 0.48f
                         ),
                         radius = orbScale * 0.48f,
-                        center = orb2
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(VioletAccent.copy(alpha = 0.38f), Color.Transparent),
-                            center = orb3,
-                            radius = orbScale * 0.45f
-                        ),
-                        radius = orbScale * 0.45f,
-                        center = orb3
+                        center = secondaryCenter
                     )
 
                     if (!reduceMotion) {
-                        val sweepX = w * s
+                        val pulseAlpha = 0.04f + 0.04f * (0.5f - 0.5f * cos(t))
+                        val sweepOffset = 0.5f + 0.42f * sin(t)
+                        val sweepX = w * sweepOffset
                         drawRect(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.White.copy(alpha = 0.14f),
+                                    BlueGlow.copy(alpha = pulseAlpha),
                                     Color.Transparent
                                 ),
-                                startX = sweepX - w * 0.22f,
-                                endX = sweepX + w * 0.22f
+                                startX = sweepX - w * 0.28f,
+                                endX = sweepX + w * 0.28f
                             )
+                        )
+                    }
+                }
+
+                // Subtle centered generation badge
+                Surface(
+                    modifier = Modifier.align(Alignment.Center),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFF0E1822).copy(alpha = 0.72f),
+                    border = BorderStroke(0.8.dp, BlueGlow.copy(alpha = 0.30f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.AutoAwesome,
+                            contentDescription = null,
+                            tint = BlueGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = genState?.stageLabel ?: when (state) {
+                                is ImageGenerationState.UnloadingChatModel -> "Freeing memory…"
+                                is ImageGenerationState.LoadingEngine -> "Loading weights…"
+                                else -> "Generating…"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
                         )
                     }
                 }
@@ -192,44 +219,33 @@ fun ImageGenerationProgressCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.48f),
-                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.22f))
+                        color = Color.Black.copy(alpha = 0.46f),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.18f))
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.AutoAwesome,
-                                contentDescription = null,
-                                tint = RoseAccent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = when {
-                                    genState != null && genState.totalSteps > 0 && genState.stepIndex > 0 ->
-                                        "${previewWidth}×${previewHeight} • Step ${genState.stepIndex}/${genState.totalSteps}"
-                                    else -> "${previewWidth}×${previewHeight}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
+                        Text(
+                            text = when {
+                                genState != null && genState.totalSteps > 0 && genState.stepIndex > 0 ->
+                                    "${previewWidth}×${previewHeight} • Step ${genState.stepIndex}/${genState.totalSteps}"
+                                else -> "${previewWidth}×${previewHeight}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
 
                     if (elapsedText != null) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color.Black.copy(alpha = 0.48f),
-                            border = BorderStroke(0.6.dp, SkyAccent.copy(alpha = 0.32f))
+                            color = Color.Black.copy(alpha = 0.46f),
+                            border = BorderStroke(0.6.dp, BlueGlow.copy(alpha = 0.32f))
                         ) {
                             Text(
                                 text = elapsedText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = SkyAccent,
+                                color = BlueGlow,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -244,7 +260,7 @@ fun ImageGenerationProgressCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                    color = RoseAccent,
+                    color = BlueGlow,
                     trackColor = colors.surfaceContainerHighest.copy(alpha = 0.65f)
                 )
             } else {
@@ -253,7 +269,7 @@ fun ImageGenerationProgressCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                    color = RoseAccent,
+                    color = BlueGlow,
                     trackColor = colors.surfaceContainerHighest.copy(alpha = 0.65f)
                 )
             }
@@ -269,7 +285,7 @@ fun ImageGenerationProgressCard(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     val subtitle = when (state) {
@@ -449,10 +465,10 @@ fun GeneratedImageBubbleContent(
                     .weight(1f)
                     .height(34.dp),
                 shape = RoundedCornerShape(10.dp),
-                tintColor = RoseAccent.copy(alpha = 0.18f),
+                tintColor = BlueGlow.copy(alpha = 0.18f),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Icon(AppIcons.Refresh, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(15.dp))
+                Icon(AppIcons.Refresh, contentDescription = null, tint = BlueGlow, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("New Seed", style = MaterialTheme.typography.labelSmall, color = colors.onSurface, maxLines = 1)
             }
@@ -596,7 +612,7 @@ fun GeneratedImageFullscreenDialog(
                                 .clip(RoundedCornerShape(16.dp))
                         )
                     } else {
-                        CircularProgressIndicator(color = RoseAccent)
+                        CircularProgressIndicator(color = BlueGlow)
                     }
                 }
 

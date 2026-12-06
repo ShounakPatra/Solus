@@ -341,6 +341,14 @@ fun MainNavigation(mainViewModel: MainViewModel) {
             mainViewModel.dismissShareLinkError()
         }
     }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.shounak.localmeshai.data.StartupCoordinator.getInstance(context).awaitCrashGuardChecked()
+        }
+        InitCrashGuard.consumeFallbackNotice(context)?.let { notice ->
+            android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     val scrollToAboutRequested by mainViewModel.scrollToAboutRequested.collectAsState()
     val initialSettingsSubMenu by mainViewModel.initialSettingsSubMenu.collectAsState()
     val appSettingsData by mainViewModel.appSettingsData.collectAsState()

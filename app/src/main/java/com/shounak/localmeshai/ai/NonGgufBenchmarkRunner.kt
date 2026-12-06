@@ -83,6 +83,13 @@ object NonGgufBenchmarkRunner {
         reportProgress("Starting LiteRT Benchmark", "Initializing cold model load")
 
         val runtimeCacheDir = LiteRtRuntimeCache.prepare(context, modelId, InferenceBackend.LITERT_CPU, file.absolutePath)
+        val cpuThreads = RuntimeExecutionPolicy.liteRtCpuThreads(context, modelId)
+        runCatching {
+            Engine.setNativeMinLogSeverity(
+                if (com.shounak.localmeshai.BuildConfig.DEBUG) com.google.ai.edge.litertlm.LogSeverity.INFO
+                else com.google.ai.edge.litertlm.LogSeverity.WARNING
+            )
+        }
         var coldLoadFtMs = 0.0
         val warmTtftList = mutableListOf<Double>()
         val decodeTokPerSecList = mutableListOf<Double>()
@@ -97,7 +104,7 @@ object NonGgufBenchmarkRunner {
                 coldEngine = Engine(
                     EngineConfig(
                         modelPath = file.absolutePath,
-                        backend = Backend.CPU(),
+                        backend = Backend.CPU(cpuThreads),
                         maxNumTokens = 2048,
                         cacheDir = runtimeCacheDir.absolutePath
                     )
@@ -126,7 +133,7 @@ object NonGgufBenchmarkRunner {
                 warmEngine = Engine(
                     EngineConfig(
                         modelPath = file.absolutePath,
-                        backend = Backend.CPU(),
+                        backend = Backend.CPU(cpuThreads),
                         maxNumTokens = 2048,
                         cacheDir = runtimeCacheDir.absolutePath
                     )

@@ -158,7 +158,6 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val sessionId = _currentSessionId.value ?: return
         val index = messages.indexOfFirst { it.isUser && it.id == userMessageId }
         if (index < 0 || replacement != null && replacement.isBlank()) return
-        if (currentModelPath == null) { _error.value = "Choose a model before editing this conversation."; return }
         val original = messages[index]
         val prefix = messages.take(index + 1)
         val priorImage = prefix.lastOrNull { it.isUser && !it.imagePath.isNullOrBlank() }
@@ -167,7 +166,12 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             _error.value = "A required attachment is missing. The conversation was preserved."
             return
         }
-        if ((!original.imagePath.isNullOrBlank() || !original.audioPath.isNullOrBlank() || priorImage != null || priorAudio != null) && !ChatRuntimePolicy.supportsAttachments(currentModelPath!!, inferenceManager.runtimeCapabilities?.capabilities ?: currentBundle?.capabilities)) {
+        val modelPath = currentModelPath
+        if (replacement == null && modelPath == null) {
+            _error.value = "Choose a model before regenerating this conversation."
+            return
+        }
+        if (modelPath != null && (!original.imagePath.isNullOrBlank() || !original.audioPath.isNullOrBlank() || priorImage != null || priorAudio != null) && !ChatRuntimePolicy.supportsAttachments(modelPath, inferenceManager.runtimeCapabilities?.capabilities ?: currentBundle?.capabilities)) {
             _error.value = "Choose a model that supports this attachment before editing."; return
         }
         val revised = try { com.shounak.localmeshai.features.ConversationEdits.vision(messages.toList(), userMessageId, replacement) }
@@ -182,6 +186,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             documentName = revised.lastOrNull { it.isUser && it.documentName != null }?.documentName, updatedAt = System.currentTimeMillis())
         resetRuntimeConversationBeforeNextAsk = true
         persistSessions()
+        if (modelPath == null) {
+            _error.value = "Prompt updated. Choose a model to generate a new response."
+            return
+        }
         retryMessage(sessionId, userMessageId)
     }
 
@@ -552,17 +560,25 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelStagedDocument() = documentPreparation.cancel()
 
 
+    private fun isModelWorking(): Boolean =
+        _isAnalyzing.value ||
+            _isInitializing.value ||
+            _isStopping.value ||
+            analysisJob?.isActive == true ||
+            initJob?.isActive == true ||
+            ModelRuntimeCoordinator.isRuntimeBusy.value
+
     fun resetAutoUnloadTimer() {
         autoUnloadJob?.cancel()
         autoUnloadJob = null
 
         val timeoutMinutes = appSettings.settings.value.autoUnloadMinutes
         if (timeoutMinutes <= 0) return
-        if (!_isModelReady.value || _isAnalyzing.value || _isInitializing.value || _isStopping.value) return
+        if (!_isModelReady.value || isModelWorking()) return
 
         autoUnloadJob = viewModelScope.launch {
             delay(timeoutMinutes * 60 * 1000L)
-            if (_isModelReady.value && !_isAnalyzing.value && !_isInitializing.value && !_isStopping.value) {
+            if (_isModelReady.value && !isModelWorking()) {
                 Log.i("VisionViewModel", "Auto-unloading idle vision model after $timeoutMinutes minute(s) of inactivity")
                 releaseModel(clearCoordinator = true, clearSelection = false)
             }
@@ -627,10 +643,16 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            combine(isModelReady, isAnalyzing, isInitializing) { ready, analyzing, initializing ->
-                Triple(ready, analyzing, initializing)
-            }.distinctUntilChanged().collect { (ready, analyzing, initializing) ->
-                if (ready && !analyzing && !initializing) {
+            combine(
+                isModelReady,
+                isAnalyzing,
+                isInitializing,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy
+            ) { ready, analyzing, initializing, stopping, runtimeBusy ->
+                ready && !analyzing && !initializing && !stopping && !runtimeBusy
+            }.distinctUntilChanged().collect { shouldArm ->
+                if (shouldArm && !isModelWorking()) {
                     resetAutoUnloadTimer()
                 } else {
                     autoUnloadJob?.cancel()
@@ -779,13 +801,16 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         bundle: ModelBundle? = null
     ) {
         defaultProfileContext = contextWindowTokens
-        val configuredProfileContext = com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication()).profile(modelId.ifBlank { bundle?.id ?: File(path).nameWithoutExtension }).contextTokens ?: contextWindowTokens
+        val effectiveProfileId = modelId.ifBlank { bundle?.id ?: File(path).nameWithoutExtension }
+        val modelProfile = com.shounak.localmeshai.features.WorkspacePreferences.get(getApplication()).profile(effectiveProfileId)
+        val configuredProfileContext = modelProfile.contextTokens ?: contextWindowTokens
 
         val resolvedContextWindowTokens = configuredProfileContext
             ?: inferContextWindowTokens(path)
             ?: DEFAULT_VISION_CONTEXT_WINDOW_TOKENS
 
-        val currentBackendPref = appSettings.settings.value.llamaBackendPreference
+        val currentBackendPref = modelProfile.backendPreference?.takeIf { it.isNotBlank() }
+            ?: appSettings.settings.value.llamaBackendPreference
         val file = File(path)
         val isGguf = bundle?.isGguf ?: path.endsWith(".gguf", ignoreCase = true)
         val identity = if (bundle != null) {
@@ -3041,6 +3066,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun releaseModel(clearCoordinator: Boolean, clearSelection: Boolean = false) {
+        lastShutdownResult = null
         pendingClearSelection = pendingClearSelection || clearSelection
         autoUnloadJob?.cancel()
         autoUnloadJob = null
@@ -3070,10 +3096,14 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.Main.immediate) {
                 activeRequestId = null
             }
-            val result = ioMutex.withLock {
-                val res = inferenceManager.close()
-                AppCacheCleaner.clearAppCache(getApplication())
-                res
+            val result = try {
+                ioMutex.withLock {
+                    val res = inferenceManager.close()
+                    AppCacheCleaner.clearAppCache(getApplication())
+                    res
+                }
+            } catch (t: Throwable) {
+                com.shounak.localmeshai.ai.ShutdownResult.Failed(t)
             }
             lastShutdownResult = result
             if (!result.isSuccess) {
