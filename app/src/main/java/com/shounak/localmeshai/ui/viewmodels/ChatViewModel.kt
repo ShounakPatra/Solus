@@ -106,7 +106,8 @@ data class ChatMessage(
     val imageSeed: Long? = null,
     val imageGenerationTimeMs: Long? = null,
     val imageModelName: String? = null,
-    val imageStageTimings: String? = null
+    val imageStageTimings: String? = null,
+    val modelName: String? = null
 )
 
 @Immutable
@@ -452,7 +453,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             requestId = newRequestId,
             progress = initialProgress,
             terminalStatus = null,
-            errorMessage = null
+            errorMessage = null,
+            modelName = currentModelName.takeIf { it.isNotBlank() }
         )
 
         val actualAssistantIndex = if (assistantIndex >= 0 && assistantIndex < messages.size) {
@@ -2605,7 +2607,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             userMessageId = userMsgId,
             progress = initialProgress,
             requestId = requestId,
-            attemptId = 1
+            attemptId = 1,
+            modelName = currentModelName.takeIf { it.isNotBlank() }
         )
         messages.add(assistantMessage)
         saveCurrentSession()

@@ -14,16 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material3.*
@@ -325,6 +316,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
     val isKeyboardOpen = WindowInsets.isImeVisible
 
     val pendingCrashReport by mainViewModel.pendingCrashPrompt.collectAsState()
+    val pendingRamWarning by mainViewModel.pendingRamWarning.collectAsState()
     val settingsDialogVisible by mainViewModel.settingsDialogVisible.collectAsState()
     val pendingSharedChat by mainViewModel.pendingSharedChat.collectAsState()
     val shareLinkError by mainViewModel.shareLinkError.collectAsState()
@@ -377,6 +369,15 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                 onCancel = {
                     mainViewModel.dismissPendingCrashPrompt()
                 }
+            )
+        }
+
+        pendingRamWarning?.let { warning ->
+            RamWarningGlassDialog(
+                warning = warning,
+                hazeState = remember { HazeState() },
+                onProceed = { mainViewModel.confirmPendingRamWarning() },
+                onClose = { mainViewModel.dismissPendingRamWarning() }
             )
         }
 
@@ -772,6 +773,170 @@ private fun LiquidTabItem(
                 maxLines = 1,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
+        }
+    }
+}
+
+private fun formatMemoryBytes(bytes: Long): String {
+    if (bytes <= 0L) return "Unknown"
+    val gb = bytes / 1_000_000_000.0
+    return if (gb >= 1.0) String.format(java.util.Locale.US, "%.2f GB", gb)
+    else String.format(java.util.Locale.US, "%.0f MB", bytes / 1_000_000.0)
+}
+
+@Composable
+private fun RamWarningGlassDialog(
+    warning: MainViewModel.PendingRamWarning,
+    hazeState: HazeState,
+    onProceed: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val warnAccent = androidx.compose.ui.graphics.Color(0xFFF59E0B)
+    com.shounak.localmeshai.ui.components.SolusDialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            GlassDispersionCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .widthIn(max = 520.dp)
+                    .fluidReveal(initialScale = 0.92f, initialYOffset = 14.dp)
+                    .animatedGlassHalo(alpha = 0.08f, durationMillis = 4_800),
+                hazeState = hazeState,
+                cornerRadius = 24.dp,
+                blurRadius = 32.dp,
+                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.72f),
+                borderAlpha = 0.50f,
+                contentPadding = PaddingValues(20.dp),
+                animatedCaustics = true
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = warnAccent.copy(alpha = 0.18f)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Memory,
+                                contentDescription = null,
+                                tint = warnAccent,
+                                modifier = Modifier.padding(10.dp).size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Low Available RAM Warning",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = warning.modelName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceContainerLow.copy(alpha = 0.75f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Available RAM right now: ${formatMemoryBytes(warning.availableRamBytes)}" +
+                                    if (warning.totalRamBytes > 0L) " (of ${formatMemoryBytes(warning.totalRamBytes)} total)" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = warnAccent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (warning.modelSizeBytes > 0L) {
+                                Text(
+                                    text = "Model size: ${formatMemoryBytes(warning.modelSizeBytes)}" +
+                                        if (warning.estimatedRequiredBytes > warning.modelSizeBytes)
+                                            " • Runtime needs ~${formatMemoryBytes(warning.estimatedRequiredBytes)} free RAM"
+                                        else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            warning.reasonSummary?.takeIf { it.isNotBlank() }?.let { reason ->
+                                Text(
+                                    text = reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = if (warning.isDownload) {
+                            "What may happen: Downloading uses storage only and will save the file, but loading this model while available RAM is below its size may cause severe lag, Android killing background apps, or Out-Of-Memory initialization failure."
+                        } else {
+                            "What may happen: Loading a model larger than currently available RAM can freeze the UI, cause Android to terminate background apps or Solus (Out-Of-Memory), or fail native initialization."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface
+                    )
+
+                    Text(
+                        text = "What to do next: Close heavy background apps to free RAM, lower context length in Settings → Model Profiles, or pick a smaller quantization (e.g. Q4_K_M / E2B).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                    ) {
+                        LiquidGlassButton(
+                            onClick = onClose,
+                            hazeState = hazeState,
+                            modifier = Modifier.height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = colors.surfaceContainerHighest.copy(alpha = 0.55f),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                        ) {
+                            Text("Close", color = colors.onSurface)
+                        }
+                        LiquidGlassButton(
+                            onClick = onProceed,
+                            hazeState = hazeState,
+                            modifier = Modifier.height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = warnAccent.copy(alpha = 0.28f),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = if (warning.isDownload) "Download anyway" else "Initialise anyway",
+                                color = warnAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

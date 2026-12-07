@@ -2262,6 +2262,7 @@ fun VisionChatBubble(
     ragChunkCount: Int = 0,
     ragTopMatchPct: Int = 0,
     errorMessage: String? = null,
+    modelName: String? = null,
     onRetry: (() -> Unit)? = null,
     onFullscreenClick: () -> Unit
 ) {
@@ -2792,6 +2793,10 @@ fun VisionChatBubble(
                                 as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("message", ModelOutputSanitizer.clean(text)))
                         }
+                    )
+                    com.shounak.localmeshai.features.MessageModelInfoButton(
+                        modelName = modelName,
+                        hazeState = hazeState
                     )
                 }
             }

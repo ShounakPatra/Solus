@@ -15,6 +15,15 @@ import java.util.Locale
 internal object ModelMemoryAssessment {
     private const val GIB = 1073741824.0
     data class Estimate(val requiredGiB: Double, val source: String)
+
+    data class AvailableRamAssessment(
+        val exceedsAvailableRam: Boolean,
+        val availableRamBytes: Long,
+        val totalRamBytes: Long,
+        val modelSizeBytes: Long,
+        val estimatedRequiredBytes: Long,
+        val lowMemory: Boolean
+    )
     private data class HeaderKey(val path: String, val size: Long, val modified: Long)
     private val headerCache = object : LinkedHashMap<HeaderKey, Double?>(32, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HeaderKey, Double?>?) = size > 32
@@ -144,6 +153,70 @@ internal object ModelMemoryAssessment {
             return false to msg
         }
         return true to ""
+    }
+
+    fun resolveDeclaredModelBytes(model: ModelInfo): Long {
+        val artifacts = model.bundle?.allArtifacts.orEmpty().filter { artifact ->
+            val name = artifact.displayName.lowercase(Locale.ROOT)
+            !name.endsWith(".json") && !name.endsWith(".txt") && !name.endsWith(".model")
+        }
+        val recordedBytes = artifacts.sumOf { artifact ->
+            val file = (artifact.source as? ArtifactSource.AppManaged)?.path?.let(::File)
+            if (file?.isFile == true) file.length() else artifact.sizeBytes.coerceAtLeast(0L)
+        }
+        val localFileBytes = model.localPath?.let { File(it) }?.let { f ->
+            when {
+                f.isFile -> f.length()
+                f.isDirectory -> f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                else -> 0L
+            }
+        } ?: 0L
+        return when {
+            recordedBytes > 0L -> recordedBytes
+            localFileBytes > 0L -> localFileBytes
+            (model.downloadSpec?.totalExpectedBytes ?: 0L) > 0L -> model.downloadSpec!!.totalExpectedBytes
+            model.expectedFileSizeBytes > 0L -> model.expectedFileSizeBytes
+            model.downloadedBytes > 0L && model.progress >= 1f -> model.downloadedBytes
+            else -> parseDeclaredSizeBytes(model.size) ?: 0L
+        }
+    }
+
+    fun assessAvailableRam(
+        availableBytes: Long,
+        totalBytes: Long,
+        lowMemory: Boolean,
+        model: ModelInfo,
+        isDownload: Boolean,
+        isNpuBackend: Boolean = false
+    ): AvailableRamAssessment {
+        val modelBytes = resolveDeclaredModelBytes(model)
+        val format = model.bundle?.format ?: model.downloadSpec?.effectiveFormat ?: ModelFormat.fromFileName(model.fileName)
+        val estimatedRequiredBytes = if (modelBytes > 0L) {
+            when {
+                format == ModelFormat.TensorFlowLite -> maxOf((modelBytes * 1.65).toLong(), modelBytes + 900L * 1024L * 1024L)
+                isNpuBackend -> maxOf((modelBytes * 1.32).toLong(), modelBytes + 800L * 1024L * 1024L)
+                else -> maxOf((modelBytes * 1.22).toLong(), modelBytes + 400L * 1024L * 1024L)
+            }
+        } else {
+            0L
+        }
+        val exceeds = if (availableBytes <= 0L) {
+            lowMemory
+        } else if (isDownload) {
+            lowMemory || (modelBytes > 0L && modelBytes > availableBytes)
+        } else {
+            lowMemory ||
+                (modelBytes > 0L && modelBytes > availableBytes) ||
+                (estimatedRequiredBytes > 0L && estimatedRequiredBytes > availableBytes)
+        }
+        return AvailableRamAssessment(
+            exceedsAvailableRam = exceeds,
+            availableRamBytes = availableBytes,
+            totalRamBytes = totalBytes,
+            modelSizeBytes = modelBytes,
+            estimatedRequiredBytes = estimatedRequiredBytes,
+            lowMemory = lowMemory
+        )
     }
 
     internal fun parseDeclaredSizeBytes(text: String): Long? = sizeBytes(text)?.toLong()

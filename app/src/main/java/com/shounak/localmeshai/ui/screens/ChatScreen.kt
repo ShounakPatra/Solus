@@ -1543,6 +1543,7 @@ fun ChatScreen(
                                             ragChunkCount = message.ragChunkCount,
                                             ragTopMatchPct = message.ragTopMatchPct,
                                             errorMessage = message.errorMessage,
+                                            modelName = message.modelName,
                                             onRetry = if (!message.isUser && index == visionMessages.lastIndex && (message.errorMessage != null || message.terminalStatus == RequestTerminalStatus.Failed || message.text.startsWith("⚠️ Error:"))) {
                                                 val userMsgId = message.userMessageId ?: visionMessages.take(index).lastOrNull { it.isUser }?.id
                                                 {
@@ -1662,6 +1663,7 @@ fun ChatScreen(
                                             imageSeed = message.imageSeed,
                                             imageGenerationTimeMs = message.imageGenerationTimeMs,
                                             imageModelName = message.imageModelName,
+                                            modelName = message.modelName ?: message.imageModelName,
                                             imageStageTimings = message.imageStageTimings,
                                             canRegenerateImage = canRegenImg,
                                             onRegenerateImage = imageRegenAction,
@@ -7042,6 +7044,7 @@ private fun ChatBubble(
     imageSeed: Long? = null,
     imageGenerationTimeMs: Long? = null,
     imageModelName: String? = null,
+    modelName: String? = null,
     imageStageTimings: String? = null,
     canRegenerateImage: Boolean = false,
     onRegenerateImage: (() -> Unit)? = null,
@@ -7527,6 +7530,10 @@ private fun ChatBubble(
                             val copyText = if (isUser) text else ModelOutputSanitizer.clean(text)
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("message", copyText))
                         }
+                    )
+                    com.shounak.localmeshai.features.MessageModelInfoButton(
+                        modelName = modelName ?: imageModelName,
+                        hazeState = hazeState
                     )
                 }
             }

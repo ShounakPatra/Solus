@@ -123,7 +123,8 @@ data class VisionChatMessage(
     val responseFormatVersion: Int = 0,
     val toolUses: List<com.shounak.localmeshai.ai.tools.ToolUse> = emptyList(),
     val ragPassages: List<com.shounak.localmeshai.features.RagPassage> = emptyList(),
-    val ragDocumentId: String? = null
+    val ragDocumentId: String? = null,
+    val modelName: String? = null
 )
 
 class VisionViewModel(application: Application) : AndroidViewModel(application) {
@@ -444,7 +445,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             requestId = newRequestId,
             progress = initialProgress,
             terminalStatus = null,
-            errorMessage = null
+            errorMessage = null,
+            modelName = currentModelName.takeIf { it.isNotBlank() }
         )
 
         val actualAssistantIndex = if (assistantIndex >= 0 && assistantIndex < messages.size) {
@@ -1347,7 +1349,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     progress = initialProgress,
                     userMessageId = userMessageId,
                     requestId = requestId,
-                    attemptId = targetAttemptId
+                    attemptId = targetAttemptId,
+                    modelName = currentModelName.takeIf { it.isNotBlank() }
                 )
             )
 

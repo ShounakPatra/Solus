@@ -904,8 +904,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val customModelStore = CustomModelStore(application.filesDir)
 
+    data class PendingRamWarning(
+        val modelId: String,
+        val modelName: String,
+        val isDownload: Boolean,
+        val availableRamBytes: Long,
+        val totalRamBytes: Long,
+        val modelSizeBytes: Long,
+        val estimatedRequiredBytes: Long,
+        val reasonSummary: String? = null,
+        val onProceed: () -> Unit
+    )
+
     val availableModels = mutableStateListOf(*ModelCatalog.defaultModels.toTypedArray())
     val unsafeInitOverrideIds = mutableStateListOf<String>()
+    private val _pendingRamWarning = MutableStateFlow<PendingRamWarning?>(null)
+    val pendingRamWarning = _pendingRamWarning.asStateFlow()
+    fun dismissPendingRamWarning() {
+        _pendingRamWarning.value = null
+    }
+    fun confirmPendingRamWarning() {
+        val pending = _pendingRamWarning.value ?: return
+        _pendingRamWarning.value = null
+        pending.onProceed()
+    }
+    fun runWithAvailableRamCheck(
+        modelId: String,
+        modelName: String,
+        declaredBytes: Long,
+        isDownload: Boolean,
+        onProceed: () -> Unit
+    ) {
+        val assessment = DeviceUtils.assessAvailableRamForDeclaredSize(getApplication(), declaredBytes, isDownload)
+        if (assessment.exceedsAvailableRam) {
+            _pendingRamWarning.value = PendingRamWarning(
+                modelId = modelId,
+                modelName = modelName,
+                isDownload = isDownload,
+                availableRamBytes = assessment.availableRamBytes,
+                totalRamBytes = assessment.totalRamBytes,
+                modelSizeBytes = assessment.modelSizeBytes,
+                estimatedRequiredBytes = assessment.estimatedRequiredBytes,
+                onProceed = onProceed
+            )
+        } else {
+            onProceed()
+        }
+    }
     val modelRetryRevisions = mutableStateMapOf<String, Int>()
     val retryingModelIds = mutableStateListOf<String>()
     val removingModelIds = mutableStateListOf<String>()
@@ -1366,8 +1411,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun selectTextModel(path: String) {
-        if (validateSelection(path, ::selectTextModel)) return
+    fun selectTextModel(path: String) = selectTextModelInternal(path, bypassRamCheck = false)
+
+    private fun selectTextModelInternal(path: String, bypassRamCheck: Boolean) {
+        if (!bypassRamCheck && validateSelection(path, ::selectTextModel)) return
         ++selectionRequestRevision
         val model = availableModels.firstOrNull { it.id == path || it.localPath == path }
         if (model != null && ModelArtifactStorage.isRecoveryRequired(model.id)) {
@@ -1385,8 +1432,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isCrashBlocked = model != null && InitCrashGuard.isModelBlocked(getApplication(), model.id)
         val isRuntimeBlocked = model?.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility ||
             model?.bundle?.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility
-        val isUnsafeAllowed = model != null && !isRuntimeBlocked && (InitCrashGuard.hasSuccessfulRetry(getApplication(), model.id) ||
-            unsafeInitOverrideIds.contains(model.id) && (!isCrashBlocked || InitCrashGuard.isRetryAuthorized(getApplication(), model.id)))
+        val isUnsafeAllowed = bypassRamCheck || (model != null && !isRuntimeBlocked && (InitCrashGuard.hasSuccessfulRetry(getApplication(), model.id) ||
+            unsafeInitOverrideIds.contains(model.id) && (!isCrashBlocked || InitCrashGuard.isRetryAuthorized(getApplication(), model.id))))
+        val ramAssessment = if (!bypassRamCheck && model != null) {
+            DeviceUtils.assessAvailableRamForModel(getApplication(), model, isDownload = false)
+        } else null
+        val isRamBlocked = model?.status == ModelStatus.Blocked &&
+            model.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.DeviceCompatibility &&
+            !isUnsafeAllowed
+        if (!bypassRamCheck && model != null && (ramAssessment?.exceedsAvailableRam == true || isRamBlocked)) {
+            val target = model.localPath ?: model.id
+            _pendingRamWarning.value = PendingRamWarning(
+                modelId = model.id,
+                modelName = model.cleanDisplayName,
+                isDownload = false,
+                availableRamBytes = ramAssessment?.availableRamBytes ?: 0L,
+                totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
+                modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
+                estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
+                reasonSummary = if (isRamBlocked) model.loadRestriction?.reason else null,
+                onProceed = {
+                    if (!unsafeInitOverrideIds.contains(model.id)) unsafeInitOverrideIds.add(model.id)
+                    if (isCrashBlocked) InitCrashGuard.authorizeRetry(getApplication(), model.id)
+                    validatedSelectionPermit = model.id
+                    if (model.isMultimodal) selectVisionModelInternal(target, bypassRamCheck = true)
+                    else selectTextModelInternal(target, bypassRamCheck = true)
+                }
+            )
+            return
+        }
+        if (bypassRamCheck && model != null && !unsafeInitOverrideIds.contains(model.id)) {
+            unsafeInitOverrideIds.add(model.id)
+        }
         if (model != null && (model.status == ModelStatus.Failed || (model.status == ModelStatus.Blocked && !isUnsafeAllowed))) {
             _selectedTextModelPath.value = null
             textSelectionRevision.incrementAndGet()
@@ -1406,8 +1483,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         visionSelectionRevision.incrementAndGet()
     }
 
-    fun selectVisionModel(path: String) {
-        if (validateSelection(path, ::selectVisionModel)) return
+    fun selectVisionModel(path: String) = selectVisionModelInternal(path, bypassRamCheck = false)
+
+    private fun selectVisionModelInternal(path: String, bypassRamCheck: Boolean) {
+        if (!bypassRamCheck && validateSelection(path, ::selectVisionModel)) return
         ++selectionRequestRevision
         val model = availableModels.firstOrNull { it.id == path || it.localPath == path }
         if (model != null && ModelArtifactStorage.isRecoveryRequired(model.id)) {
@@ -1425,8 +1504,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isCrashBlocked = model != null && InitCrashGuard.isModelBlocked(getApplication(), model.id)
         val isRuntimeBlocked = model?.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility ||
             model?.bundle?.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.RuntimeIncompatibility
-        val isUnsafeAllowed = model != null && !isRuntimeBlocked && (InitCrashGuard.hasSuccessfulRetry(getApplication(), model.id) ||
-            unsafeInitOverrideIds.contains(model.id) && (!isCrashBlocked || InitCrashGuard.isRetryAuthorized(getApplication(), model.id)))
+        val isUnsafeAllowed = bypassRamCheck || (model != null && !isRuntimeBlocked && (InitCrashGuard.hasSuccessfulRetry(getApplication(), model.id) ||
+            unsafeInitOverrideIds.contains(model.id) && (!isCrashBlocked || InitCrashGuard.isRetryAuthorized(getApplication(), model.id))))
+        val ramAssessment = if (!bypassRamCheck && model != null) {
+            DeviceUtils.assessAvailableRamForModel(getApplication(), model, isDownload = false)
+        } else null
+        val isRamBlocked = model?.status == ModelStatus.Blocked &&
+            model.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.DeviceCompatibility &&
+            !isUnsafeAllowed
+        if (!bypassRamCheck && model != null && (ramAssessment?.exceedsAvailableRam == true || isRamBlocked)) {
+            val target = model.localPath ?: model.id
+            _pendingRamWarning.value = PendingRamWarning(
+                modelId = model.id,
+                modelName = model.cleanDisplayName,
+                isDownload = false,
+                availableRamBytes = ramAssessment?.availableRamBytes ?: 0L,
+                totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
+                modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
+                estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
+                reasonSummary = if (isRamBlocked) model.loadRestriction?.reason else null,
+                onProceed = {
+                    if (!unsafeInitOverrideIds.contains(model.id)) unsafeInitOverrideIds.add(model.id)
+                    if (isCrashBlocked) InitCrashGuard.authorizeRetry(getApplication(), model.id)
+                    validatedSelectionPermit = model.id
+                    if (!model.isMultimodal) selectTextModelInternal(target, bypassRamCheck = true)
+                    else selectVisionModelInternal(target, bypassRamCheck = true)
+                }
+            )
+            return
+        }
+        if (bypassRamCheck && model != null && !unsafeInitOverrideIds.contains(model.id)) {
+            unsafeInitOverrideIds.add(model.id)
+        }
         if (model != null && (model.status == ModelStatus.Failed || (model.status == ModelStatus.Blocked && !isUnsafeAllowed))) {
             _selectedVisionModelPath.value = null
             visionSelectionRevision.incrementAndGet()
@@ -1583,7 +1692,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appSettings.updateSettings { it.copy(huggingFaceToken = token.trim()) }
     }
 
-    fun startDownload(modelId: String): Result<Unit> {
+    fun startDownload(modelId: String): Result<Unit> = startDownloadInternal(modelId, bypassRamCheck = false)
+
+    private fun startDownloadInternal(modelId: String, bypassRamCheck: Boolean): Result<Unit> {
         val model = availableModels.firstOrNull { it.id == modelId }
             ?: return Result.failure(IllegalArgumentException("Model not found: $modelId"))
         if (com.shounak.localmeshai.utils.ModelRemovalCoordinator.isReserved(modelId) || com.shounak.localmeshai.utils.ModelRemovalCoordinator.getDeletionRecord(modelId)?.isPending == true) {
@@ -1637,6 +1748,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             return Result.failure(java.io.IOException(msg))
+        }
+
+        if (!bypassRamCheck) {
+            val assessment = DeviceUtils.assessAvailableRamForModel(getApplication(), model, isDownload = true)
+            if (assessment.exceedsAvailableRam) {
+                _pendingRamWarning.value = PendingRamWarning(
+                    modelId = model.id,
+                    modelName = model.cleanDisplayName,
+                    isDownload = true,
+                    availableRamBytes = assessment.availableRamBytes,
+                    totalRamBytes = assessment.totalRamBytes,
+                    modelSizeBytes = assessment.modelSizeBytes,
+                    estimatedRequiredBytes = assessment.estimatedRequiredBytes,
+                    onProceed = { startDownloadInternal(modelId, bypassRamCheck = true) }
+                )
+                return Result.success(Unit)
+            }
         }
 
         if (!com.shounak.localmeshai.utils.ModelRemovalCoordinator.prepareExplicitDownload(getApplication(), modelId)) {
@@ -1698,8 +1826,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!unsafeInitOverrideIds.contains(validated.id)) unsafeInitOverrideIds.add(validated.id)
                 validatedSelectionPermit = validated.id
                 when (validated.type) {
-                    ModelType.Text -> selectTextModel(targetPath)
-                    ModelType.Vision -> selectVisionModel(targetPath)
+                    ModelType.Text -> selectTextModelInternal(targetPath, bypassRamCheck = true)
+                    ModelType.Vision -> selectVisionModelInternal(targetPath, bypassRamCheck = true)
                 }
                 modelRetryRevisions[validated.id] = (modelRetryRevisions[validated.id] ?: 0) + 1
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1734,7 +1862,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun resumeDownload(modelId: String) {
+    fun resumeDownload(modelId: String) = resumeDownloadInternal(modelId, bypassRamCheck = false)
+
+    private fun resumeDownloadInternal(modelId: String, bypassRamCheck: Boolean) {
         val model = availableModels.firstOrNull { it.id == modelId } ?: return
         if (!com.shounak.localmeshai.utils.NetworkUtils.isConnected(getApplication())) {
             updateModel(modelId) {
@@ -1743,6 +1873,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             return
+        }
+        if (!bypassRamCheck) {
+            val assessment = DeviceUtils.assessAvailableRamForModel(getApplication(), model, isDownload = true)
+            if (assessment.exceedsAvailableRam) {
+                _pendingRamWarning.value = PendingRamWarning(
+                    modelId = model.id,
+                    modelName = model.cleanDisplayName,
+                    isDownload = true,
+                    availableRamBytes = assessment.availableRamBytes,
+                    totalRamBytes = assessment.totalRamBytes,
+                    modelSizeBytes = assessment.modelSizeBytes,
+                    estimatedRequiredBytes = assessment.estimatedRequiredBytes,
+                    onProceed = { resumeDownloadInternal(modelId, bypassRamCheck = true) }
+                )
+                return
+            }
         }
         val downloadUrl = model.url ?: model.downloadSpec?.artifacts?.firstOrNull()?.downloadUrl
         if (downloadUrl.isNullOrBlank()) {

@@ -963,6 +963,12 @@ fun ModelManagerScreen(
                             } else {
                                 mainViewModel.selectTextModel(model.localPath)
                             }
+                        } else if (model.status == ModelStatus.Blocked && model.localPath != null) {
+                            if (model.isMultimodal) {
+                                mainViewModel.selectVisionModel(model.localPath)
+                            } else {
+                                mainViewModel.selectTextModel(model.localPath)
+                            }
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
@@ -1014,6 +1020,8 @@ fun ModelManagerScreen(
                             if (model.type == ModelType.Text) {
                                 mainViewModel.selectTextModel(model.localPath)
                             }
+                        } else if (model.status == ModelStatus.Blocked && model.localPath != null) {
+                            mainViewModel.selectTextModel(model.localPath)
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
@@ -1060,6 +1068,8 @@ fun ModelManagerScreen(
                     onAction = {
                         if (model.status == ModelStatus.Available && model.localPath != null) {
                             mainViewModel.selectTextModel(model.localPath)
+                        } else if (model.status == ModelStatus.Blocked && model.localPath != null) {
+                            mainViewModel.selectTextModel(model.localPath)
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
@@ -1105,6 +1115,8 @@ fun ModelManagerScreen(
                     onOpenPage = model.modelPageUrl?.let { url -> { openUrl(context, url) } },
                     onAction = {
                         if (model.status == ModelStatus.Available && model.localPath != null) {
+                            mainViewModel.selectVisionModel(model.localPath)
+                        } else if (model.status == ModelStatus.Blocked && model.localPath != null) {
                             mainViewModel.selectVisionModel(model.localPath)
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
@@ -3284,11 +3296,14 @@ fun ModelItem(
                     )
                 }
 
-                val isButtonEnabled = when {
+                    val hasUnsafeTryOrFallback = canTryAnyway ||
+                        (model.status == ModelStatus.Blocked &&
+                            model.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.DeviceCompatibility)
+                    val isButtonEnabled = when {
                     isUnloading -> false
                     isSelected -> onUnload != null
                     isFuturePlaceholder -> false
-                    model.status == ModelStatus.Blocked -> canTryAnyway
+                    model.status == ModelStatus.Blocked -> hasUnsafeTryOrFallback
                     else -> true
                 }
 
@@ -3298,6 +3313,7 @@ fun ModelItem(
                             isSelected -> onUnload?.invoke()
                             model.status == ModelStatus.Downloading -> onPause()
                             canTryAnyway -> showRiskyTryConfirm = true
+                            model.status == ModelStatus.Blocked && hasUnsafeTryOrFallback -> onAction()
                             model.requiresHuggingFaceToken && isHfTokenBlank && model.localPath == null -> showHfTokenPromptDialog = true
                             else -> onAction()
                         }
@@ -3337,6 +3353,7 @@ fun ModelItem(
                             model.status == ModelStatus.Available -> "Select"
                             model.status == ModelStatus.Failed -> "Retry"
                             canTryAnyway -> "Try Anyway"
+                            model.status == ModelStatus.Blocked && hasUnsafeTryOrFallback -> "Initialise anyway"
                             model.status == ModelStatus.Blocked -> "Blocked"
                             isFuturePlaceholder && model.status == ModelStatus.NeedsConversion -> "Future"
                             isFuturePlaceholder && model.status == ModelStatus.ComingSoon -> "Soon"

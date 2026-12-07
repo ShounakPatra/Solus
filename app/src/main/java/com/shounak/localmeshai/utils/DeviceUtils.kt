@@ -211,6 +211,67 @@ object DeviceUtils {
         )
     }
 
+    internal fun assessAvailableRamForModel(
+        context: Context,
+        model: ModelInfo,
+        isDownload: Boolean,
+        isNpuBackend: Boolean = false
+    ): ModelMemoryAssessment.AvailableRamAssessment {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return ModelMemoryAssessment.AvailableRamAssessment(
+                exceedsAvailableRam = false,
+                availableRamBytes = 0L,
+                totalRamBytes = 0L,
+                modelSizeBytes = ModelMemoryAssessment.resolveDeclaredModelBytes(model),
+                estimatedRequiredBytes = 0L,
+                lowMemory = false
+            )
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        return ModelMemoryAssessment.assessAvailableRam(
+            availableBytes = memoryInfo.availMem,
+            totalBytes = memoryInfo.totalMem,
+            lowMemory = memoryInfo.lowMemory,
+            model = model,
+            isDownload = isDownload,
+            isNpuBackend = isNpuBackend
+        )
+    }
+
+    internal fun assessAvailableRamForDeclaredSize(
+        context: Context,
+        modelBytes: Long,
+        isDownload: Boolean
+    ): ModelMemoryAssessment.AvailableRamAssessment {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return ModelMemoryAssessment.AvailableRamAssessment(
+                exceedsAvailableRam = false,
+                availableRamBytes = 0L,
+                totalRamBytes = 0L,
+                modelSizeBytes = modelBytes,
+                estimatedRequiredBytes = modelBytes,
+                lowMemory = false
+            )
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        val requiredBytes = if (modelBytes > 0L) maxOf((modelBytes * 1.22).toLong(), modelBytes + 400L * 1024L * 1024L) else 0L
+        val exceeds = if (memoryInfo.availMem <= 0L) {
+            memoryInfo.lowMemory
+        } else if (isDownload) {
+            memoryInfo.lowMemory || (modelBytes > 0L && modelBytes > memoryInfo.availMem)
+        } else {
+            memoryInfo.lowMemory || (modelBytes > 0L && (modelBytes > memoryInfo.availMem || requiredBytes > memoryInfo.availMem))
+        }
+        return ModelMemoryAssessment.AvailableRamAssessment(
+            exceedsAvailableRam = exceeds,
+            availableRamBytes = memoryInfo.availMem,
+            totalRamBytes = memoryInfo.totalMem,
+            modelSizeBytes = modelBytes,
+            estimatedRequiredBytes = requiredBytes,
+            lowMemory = memoryInfo.lowMemory
+        )
+    }
+
     fun canUseGemma4LiteRtCpuFallback(
         context: Context,
         modelId: String,

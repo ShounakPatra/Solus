@@ -55,6 +55,7 @@ object SessionCodec {
                 if (msg.imageGenerationTimeMs != null) mObj.put("imageGenerationTimeMs", msg.imageGenerationTimeMs)
                 if (!msg.imageModelName.isNullOrBlank()) mObj.put("imageModelName", msg.imageModelName)
                 if (!msg.imageStageTimings.isNullOrBlank()) mObj.put("imageStageTimings", msg.imageStageTimings)
+                if (!msg.modelName.isNullOrBlank()) mObj.put("modelName", msg.modelName)
                 if (!msg.ragDocumentId.isNullOrBlank()) mObj.put("ragDocumentId", msg.ragDocumentId)
 
                 if (msg.ragSources.isNotEmpty()) {
@@ -122,7 +123,7 @@ object SessionCodec {
                 val message = messages.getJSONObject(j)
                 require(message.get("text") is String && message.get("isUser") is Boolean) { "Invalid message text or role" }
                 validateStrings(message, listOf("id", "userMessageId", "requestId", "reasoningText", "documentName", "documentPath", "ragDocumentId",
-                    "imagePath", "imageModelName", "imageStageTimings", "audioPath", "audioName", "terminalStatus", "errorMessage", "emptyReason"))
+                    "imagePath", "imageModelName", "imageStageTimings", "modelName", "audioPath", "audioName", "terminalStatus", "errorMessage", "emptyReason"))
                 validateIntegers(message, listOf("attemptId", "responseFormatVersion", "ragChunkCount", "ragTopMatchPct", "audioDurationMs", "imageSeed", "imageGenerationTimeMs"))
                 if (!legacy) require(message.get("id") is String && message.getString("id").isNotBlank()) { "Invalid message ID" }
                 if (message.has("ragSources")) {
@@ -204,6 +205,7 @@ object SessionCodec {
                 val imageGenerationTimeMs = if (mObj.has("imageGenerationTimeMs") && !mObj.isNull("imageGenerationTimeMs")) mObj.optLong("imageGenerationTimeMs") else null
                 val imageModelName = mObj.optString("imageModelName").takeIf { it.isNotBlank() }
                 val imageStageTimings = mObj.optString("imageStageTimings").takeIf { it.isNotBlank() }
+                val modelName = mObj.optString("modelName").takeIf { it.isNotBlank() }
 
                 val responseFormatVersion = mObj.optInt("responseFormatVersion", 0)
                 val statusStr = mObj.optString("terminalStatus").takeIf { it.isNotBlank() }
@@ -268,6 +270,7 @@ object SessionCodec {
                         imageGenerationTimeMs = imageGenerationTimeMs,
                         imageModelName = imageModelName,
                         imageStageTimings = imageStageTimings,
+                        modelName = modelName,
                         ragDocumentId = mObj.optString("ragDocumentId").takeIf { it.isNotBlank() },
                         terminalStatus = terminalStatus,
                         errorMessage = errorMsg,
@@ -384,6 +387,7 @@ object SessionCodec {
                 if (msg.audioDurationMs > 0L) mObj.put("audioDurationMs", msg.audioDurationMs)
                 if (!msg.documentName.isNullOrBlank()) mObj.put("documentName", msg.documentName)
                 if (!msg.documentPath.isNullOrBlank()) mObj.put("documentPath", msg.documentPath)
+                if (!msg.modelName.isNullOrBlank()) mObj.put("modelName", msg.modelName)
                 if (!msg.ragDocumentId.isNullOrBlank()) mObj.put("ragDocumentId", msg.ragDocumentId)
 
                 if (msg.ragSources.isNotEmpty()) {
@@ -525,7 +529,8 @@ object SessionCodec {
                             toolUses = com.shounak.localmeshai.ai.tools.ToolUseCodec.decode(mObj.optJSONArray("toolUses")),
                             userMessageId = userMessageId,
                             emptyReason = emptyReason,
-                            responseFormatVersion = responseFormatVersion
+                            responseFormatVersion = responseFormatVersion,
+                            modelName = mObj.optString("modelName").takeIf { it.isNotBlank() }
                         )
                     )
                 }
