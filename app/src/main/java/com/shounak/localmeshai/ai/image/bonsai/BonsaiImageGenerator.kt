@@ -169,6 +169,10 @@ class BonsaiImageGenerator private constructor(private val appContext: Context) 
         if (missing.isNotEmpty()) throw BonsaiPipeline.MissingModels(missing)
 
         return@withLock withContext(Dispatchers.Default) {
+            val (ramOk, ramWarning) = DeviceUtils.checkBonsaiAvailableRam(appContext, size)
+            if (!ramOk) {
+                throw IllegalStateException(ramWarning)
+            }
             val t0 = System.currentTimeMillis()
             val pipeline = BonsaiPipeline(model.modelsDir, meta)
             activePipeline = pipeline
@@ -355,6 +359,11 @@ class BonsaiImageGenerator private constructor(private val appContext: Context) 
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: BonsaiImageGenerator(context.applicationContext).also { INSTANCE = it }
             }
+        }
+
+        fun isBusyIfInitialized(): Boolean {
+            val existing = INSTANCE ?: return false
+            return existing.genMutex.isLocked || existing.activePipeline != null
         }
     }
 }

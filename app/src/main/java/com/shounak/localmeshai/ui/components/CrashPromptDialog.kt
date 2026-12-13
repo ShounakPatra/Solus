@@ -45,6 +45,25 @@ fun CrashPromptDialog(
     val context = LocalContext.current
     val dialogShape = RoundedCornerShape(24.dp)
     var showDetails by remember { mutableStateOf(false) }
+    val explanation = remember(report.title, report.details) {
+        ErrorClassifier.explainCrashReport(report.title, report.details)
+    }
+    val canSendToRepo = explanation.isReportableBug
+    val dialogHeadline = when {
+        canSendToRepo -> "App Crash Detected"
+        explanation.categoryBadge == "LOW MEMORY" -> "Low Memory Termination"
+        else -> "Session Stopped"
+    }
+    val dialogSubtitle = if (canSendToRepo) {
+        "Solus crashed on its previous run (${report.formattedDate})"
+    } else {
+        "Solus exited on its previous run (${report.formattedDate})"
+    }
+    val dialogPromptText = if (canSendToRepo) {
+        "Solus captured the full crash debug log (logcat) and complete device hardware specs. Would you like to send this full report to our GitHub repo to help fix the issue?"
+    } else {
+        "Solus saved diagnostic details for this session. Review the guidance below or export the log locally if needed."
+    }
 
     SolusDialog(
         onDismissRequest = onCancel,
@@ -101,13 +120,13 @@ fun CrashPromptDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "App Crash Detected",
+                            text = dialogHeadline,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.onSurface
                         )
                         Text(
-                            text = "Solus crashed on its previous run (${report.formattedDate})",
+                            text = dialogSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
@@ -122,13 +141,9 @@ fun CrashPromptDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val explanation = remember(report.title, report.details) {
-                        ErrorClassifier.explainCrashReport(report.title, report.details)
-                    }
-
                     // Prompt description
                     Text(
-                        text = "Solus captured the full crash debug log (logcat) and complete device hardware specs. Would you like to send this full report to our GitHub repo to help fix the issue?",
+                        text = dialogPromptText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
@@ -296,22 +311,28 @@ fun CrashPromptDialog(
                                 .weight(1f)
                                 .height(44.dp)
                         ) {
-                            Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                            Text(
+                                text = if (canSendToRepo) "Cancel" else "Close",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurface
+                            )
                         }
 
-                        LiquidGlassButton(
-                            onClick = onSend,
-                            hazeState = hazeState,
-                            shape = RoundedCornerShape(12.dp),
-                            tintColor = colors.primary.copy(alpha = 0.22f),
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .height(44.dp)
-                                .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        ) {
-                            Icon(AppIcons.Bug, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Send to Repo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                        if (canSendToRepo) {
+                            LiquidGlassButton(
+                                onClick = onSend,
+                                hazeState = hazeState,
+                                shape = RoundedCornerShape(12.dp),
+                                tintColor = colors.primary.copy(alpha = 0.22f),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .height(44.dp)
+                                    .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(AppIcons.Bug, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send to Repo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                            }
                         }
                     } else {
                         OutlinedButton(
@@ -321,20 +342,25 @@ fun CrashPromptDialog(
                                 .weight(1f)
                                 .height(44.dp)
                         ) {
-                            Text("Cancel", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = if (canSendToRepo) "Cancel" else "Close",
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
 
-                        Button(
-                            onClick = onSend,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .height(44.dp)
-                        ) {
-                            Icon(AppIcons.Bug, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Send to Repo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.onPrimary)
+                        if (canSendToRepo) {
+                            Button(
+                                onClick = onSend,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .height(44.dp)
+                            ) {
+                                Icon(AppIcons.Bug, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send to Repo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.onPrimary)
+                            }
                         }
                     }
                 }

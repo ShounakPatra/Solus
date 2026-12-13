@@ -1,6 +1,7 @@
 package com.shounak.localmeshai.utils
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -136,6 +137,7 @@ class ErrorClassifierTest {
             """.trimIndent()
         )
         assertTrue(fg.isMostReportedIssue)
+        assertFalse(fg.isReportableBug)
         assertEquals("Out of RAM (Android Low Memory Kill)", fg.headline)
         assertTrue(fg.recommendation.contains("Context Length", ignoreCase = true))
 
@@ -147,7 +149,58 @@ class ErrorClassifierTest {
             """.trimIndent()
         )
         assertTrue(bg.isMostReportedIssue)
+        assertFalse(bg.isReportableBug)
         assertEquals("Closed by Android in Background (Low Memory)", bg.headline)
         assertTrue(bg.recommendation.contains("Auto-Unload", ignoreCase = true))
+    }
+
+    @Test
+    fun disablesRepoReportForNormalCrashesAndAllowsGenuineBugs() {
+        val oom = ErrorClassifier.explainCrashReport(
+            title = "OutOfMemoryError: Failed to allocate a 268435468 byte allocation",
+            details = "java.lang.OutOfMemoryError: pthread_create (1040KB stack) failed"
+        )
+        assertFalse(oom.isReportableBug)
+
+        val userStop = ErrorClassifier.explainCrashReport(
+            title = "Unexpected Exit",
+            details = "Exit Reason: REASON_EXCESSIVE_RESOURCE_USAGE (code=9, status=0)"
+        )
+        assertFalse(userStop.isReportableBug)
+
+        val storageFull = ErrorClassifier.explainCrashReport(
+            title = "Model Runtime Crash",
+            details = "ErrnoException: write failed: ENOSPC (No space left on device)"
+        )
+        assertFalse(storageFull.isReportableBug)
+
+        val switchConflict = ErrorClassifier.explainCrashReport(
+            title = "Runtime Error",
+            details = "MediaPipe Vision native runtime cannot be safely closed while active"
+        )
+        assertFalse(switchConflict.isReportableBug)
+
+        val nativeSegv = ErrorClassifier.explainCrashReport(
+            title = "Unexpected App Crash: SIGSEGV in libllama.so",
+            details = """
+                Exit Reason: Native Crash (SIGSEGV/SIGABRT) (code=5, status=11)
+                Crashing Library: libllama.so
+                Signal: SIGSEGV
+                Process: com.shounak.localmeshai (importance=100)
+            """.trimIndent()
+        )
+        assertTrue(nativeSegv.isReportableBug)
+
+        val jvmNpe = ErrorClassifier.explainCrashReport(
+            title = "NullPointerException: Attempt to invoke virtual method",
+            details = "java.lang.NullPointerException at com.shounak.localmeshai.ui.MainViewModel"
+        )
+        assertTrue(jvmNpe.isReportableBug)
+
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Out of memory allocating tensor"))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Low Memory Process Kill (LMK)"))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("ENOSPC: No space left on device"))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Generation was interrupted; retry available."))
+        assertTrue(ErrorClassifier.shouldAllowRepoReportForInlineError("OrtException: Invalid graph node shape mismatch"))
     }
 }

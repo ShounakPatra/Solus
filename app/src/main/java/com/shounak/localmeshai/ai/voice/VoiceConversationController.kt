@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -160,6 +161,7 @@ class VoiceConversationController(
     private val resourceMutex = Mutex()
     private val _uiState = MutableStateFlow(VoiceModeUiState())
     val uiState: StateFlow<VoiceModeUiState> = _uiState.asStateFlow()
+    private val mutedFlow = MutableStateFlow(false)
 
     private val vadTurnState = VadTurnStateMachine()
     private val vadLock = Any()
@@ -481,9 +483,42 @@ class VoiceConversationController(
             synchronized(vadLock) {
                 vadTurnState.reset()
             }
-        }
-        _uiState.update { state ->
-            state.copy(isMuted = muted, micLevel = if (muted) 0f else state.micLevel)
+            val inSttOnly = activeVoiceRequestId == null &&
+                !isLlmStreamingForVoice &&
+                _uiState.value.phase == VoiceModePhase.Transcribing
+            if (inSttOnly) {
+                whisperRecognizer?.cancelActive()
+                turnJob?.cancel()
+                turnJob = null
+            }
+            mutedFlow.value = true
+            _uiState.update { state ->
+                state.copy(
+                    isMuted = true,
+                    micLevel = 0f,
+                    phase = if (inSttOnly && state.phase == VoiceModePhase.Transcribing) {
+                        VoiceModePhase.Listening
+                    } else {
+                        state.phase
+                    }
+                )
+            }
+            controllerScope.launch {
+                runCatching {
+                    val rec = audioRecord
+                    if (rec != null && rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        rec.stop()
+                    }
+                }
+            }
+        } else {
+            synchronized(vadLock) {
+                vadTurnState.reset()
+            }
+            _uiState.update { state ->
+                state.copy(isMuted = false)
+            }
+            mutedFlow.value = false
         }
     }
 
@@ -491,10 +526,26 @@ class VoiceConversationController(
         speechDispatcherOverride = dispatcher
     }
 
+    internal fun isCaptureLoopPausedForMute(): Boolean = _uiState.value.isMuted
+
     internal fun feedVadFrameForTest(frame: FloatArray, speechProbability: Float, assistantBusy: Boolean): List<VadTurnEvent> {
+        if (_uiState.value.isMuted) return emptyList()
         return synchronized(vadLock) {
             vadTurnState.processFrame(frame, speechProbability, assistantBusy)
         }
+    }
+
+    internal fun processVadFrameAndDispatchForTest(frame: FloatArray, speechProbability: Float): List<VadTurnEvent> {
+        if (_uiState.value.isMuted) return emptyList()
+        val curPhase = _uiState.value.phase
+        val assistantBusy = curPhase == VoiceModePhase.Thinking ||
+            curPhase == VoiceModePhase.Speaking ||
+            curPhase == VoiceModePhase.Transcribing
+        val events = synchronized(vadLock) {
+            vadTurnState.processFrame(frame, speechProbability, assistantBusy = assistantBusy)
+        }
+        handleVadEvents(events)
+        return events
     }
 
     internal suspend fun submitCleanTranscriptForTurn(cleanTranscript: String): Boolean {
@@ -653,75 +704,87 @@ class VoiceConversationController(
 
                 val activeRecorder = audioRecord ?: return@launch
                 val activeVad = vadDetector ?: return@launch
-                activeRecorder.startRecording()
+                val pcmFloats = FloatArray(SileroVadDetector.FRAME_SAMPLES)
+                var lastLevelEmitAt = 0L
 
-                _uiState.update {
-                    it.copy(
-                        phase = VoiceModePhase.Listening,
+                _uiState.update { cur ->
+                    val keepBusyPhase = cur.phase == VoiceModePhase.Transcribing ||
+                        cur.phase == VoiceModePhase.Thinking ||
+                        cur.phase == VoiceModePhase.Speaking
+                    cur.copy(
+                        phase = if (keepBusyPhase) cur.phase else VoiceModePhase.Listening,
                         micLevel = 0f
                     )
                 }
 
-                val pcmFloats = FloatArray(SileroVadDetector.FRAME_SAMPLES)
-                var lastLevelEmitAt = 0L
-                var wasMuted = _uiState.value.isMuted
-
-                pumpPcmFrames(
-                    frameSamples = SileroVadDetector.FRAME_SAMPLES,
-                    source = PcmReadSource { dst, offsetInShorts, sizeInShorts ->
-                        activeRecorder.read(dst, offsetInShorts, sizeInShorts)
-                    },
-                    shouldContinue = { isActive && sessionOpen.get() && isLlmInitialized() }
-                ) { pcmShorts ->
-                    val muted = _uiState.value.isMuted
-                    if (muted && !wasMuted) {
+                while (isActive && sessionOpen.get() && isLlmInitialized()) {
+                    if (_uiState.value.isMuted) {
+                        runCatching {
+                            if (activeRecorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                activeRecorder.stop()
+                            }
+                        }
                         synchronized(vadLock) {
                             vadTurnState.reset()
                         }
-                    }
-                    wasMuted = muted
-
-                    var sumSq = 0.0
-                    for (i in 0 until pcmShorts.size) {
-                        val s = if (muted) 0f else (pcmShorts[i] / 32768.0f).coerceIn(-1f, 1f)
-                        pcmFloats[i] = s
-                        sumSq += (s * s).toDouble()
+                        _uiState.update { it.copy(micLevel = 0f) }
+                        mutedFlow.first { !it || !isActive || !sessionOpen.get() || !isLlmInitialized() }
+                        continue
                     }
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastLevelEmitAt >= 48L) {
-                        lastLevelEmitAt = now
-                        val rawRms = if (muted || pcmShorts.isEmpty()) 0.0 else sqrt(sumSq / pcmShorts.size)
-                        val visualLevel = if (muted || rawRms < 0.004) {
-                            0f
-                        } else {
-                            (rawRms.pow(0.68) * 3.8).toFloat().coerceIn(0f, 1f)
+                    synchronized(vadLock) {
+                        vadTurnState.reset()
+                    }
+                    activeRecorder.startRecording()
+
+                    pumpPcmFrames(
+                        frameSamples = SileroVadDetector.FRAME_SAMPLES,
+                        source = PcmReadSource { dst, offsetInShorts, sizeInShorts ->
+                            activeRecorder.read(dst, offsetInShorts, sizeInShorts)
+                        },
+                        shouldContinue = {
+                            isActive && sessionOpen.get() && isLlmInitialized() && !_uiState.value.isMuted
                         }
-                        _uiState.update { it.copy(micLevel = visualLevel) }
-                    }
+                    ) { pcmShorts ->
+                        if (_uiState.value.isMuted) return@pumpPcmFrames
 
-                    if (muted) return@pumpPcmFrames
+                        var sumSq = 0.0
+                        for (i in 0 until pcmShorts.size) {
+                            val s = (pcmShorts[i] / 32768.0f).coerceIn(-1f, 1f)
+                            pcmFloats[i] = s
+                            sumSq += (s * s).toDouble()
+                        }
 
-                    val speechProb = activeVad.predictProbability(pcmFloats)
-                    val curPhase = _uiState.value.phase
-                    val assistantBusy = curPhase == VoiceModePhase.Thinking ||
-                        curPhase == VoiceModePhase.Speaking ||
-                        curPhase == VoiceModePhase.Transcribing
-
-                    val events = synchronized(vadLock) {
-                        vadTurnState.processFrame(pcmFloats, speechProb, assistantBusy = assistantBusy)
-                    }
-                    for (ev in events) {
-                        when (ev) {
-                            VadTurnEvent.BargeInDetected -> triggerBargeIn()
-                            VadTurnEvent.SpeechStarted -> {
-                                if (_uiState.value.phase != VoiceModePhase.Listening) {
-                                    _uiState.update { it.copy(phase = VoiceModePhase.Listening) }
-                                }
+                        val now = System.currentTimeMillis()
+                        if (now - lastLevelEmitAt >= 48L) {
+                            lastLevelEmitAt = now
+                            val rawRms = if (pcmShorts.isEmpty()) 0.0 else sqrt(sumSq / pcmShorts.size)
+                            val visualLevel = if (rawRms < 0.004) {
+                                0f
+                            } else {
+                                (rawRms.pow(0.68) * 3.8).toFloat().coerceIn(0f, 1f)
                             }
-                            is VadTurnEvent.SpeechCommitted -> handleCommittedSpeech(ev.samples)
+                            _uiState.update { it.copy(micLevel = visualLevel) }
                         }
+
+                        val speechProb = activeVad.predictProbability(pcmFloats)
+                        if (_uiState.value.isMuted) return@pumpPcmFrames
+
+                        val curPhase = _uiState.value.phase
+                        val assistantBusy = curPhase == VoiceModePhase.Thinking ||
+                            curPhase == VoiceModePhase.Speaking ||
+                            curPhase == VoiceModePhase.Transcribing
+
+                        val events = synchronized(vadLock) {
+                            vadTurnState.processFrame(pcmFloats, speechProb, assistantBusy = assistantBusy)
+                        }
+                        handleVadEvents(events)
                     }
+
+                    if (_uiState.value.isMuted) {
+                        continue
+                    }
+                    break
                 }
                 if (sessionOpen.get() && !isLlmInitialized() && _uiState.value.phase != VoiceModePhase.MissingAssets) {
                     runCatching { TinyVocaManager.getInstance(appContext).stop() }
@@ -751,6 +814,20 @@ class VoiceConversationController(
                     runCatching { pendingTurn?.join() }
                     releaseCaptureResourcesLocked()
                 }
+            }
+        }
+    }
+
+    private fun handleVadEvents(events: List<VadTurnEvent>) {
+        for (ev in events) {
+            when (ev) {
+                VadTurnEvent.BargeInDetected -> triggerBargeIn()
+                VadTurnEvent.SpeechStarted -> {
+                    if (_uiState.value.phase != VoiceModePhase.Listening) {
+                        _uiState.update { it.copy(phase = VoiceModePhase.Listening) }
+                    }
+                }
+                is VadTurnEvent.SpeechCommitted -> handleCommittedSpeech(ev.samples)
             }
         }
     }
@@ -940,9 +1017,16 @@ class VoiceConversationController(
     internal fun onTtsUtteranceCompletedForSync(utteranceId: String) {
         if (!sessionOpen.get()) return
         val snapshot = captionTracker.onUtteranceCompleted(utteranceId) ?: return
+        val finishedTurnInOverrideMode = speechDispatcherOverride != null &&
+            !isLlmStreamingForVoice &&
+            !captionTracker.hasUncompletedUtterances()
+        if (finishedTurnInOverrideMode) {
+            activeVoiceRequestId = null
+        }
         _uiState.update {
             if (!sessionOpen.get()) return@update it
             it.copy(
+                phase = if (finishedTurnInOverrideMode) VoiceModePhase.Listening else it.phase,
                 spokenDisplayText = snapshot.spokenDisplayText,
                 activeSentenceText = snapshot.activeSentenceText,
                 activeWordRange = snapshot.activeWordRange,
@@ -1047,6 +1131,7 @@ class VoiceConversationController(
         val activeAudio = audioRecord
         val activeWhisper = whisperRecognizer
 
+        mutedFlow.value = false
         _uiState.value = VoiceModeUiState(isOpen = false, phase = VoiceModePhase.Idle)
 
         dlJob?.cancel()

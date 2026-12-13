@@ -158,4 +158,28 @@ class CrashReportManagerTest {
         assertTrue(decodedBody.contains("NativeEngine.step0"))
         println("SAMPLE_DECODED_GITHUB_BODY_START\n$decodedBody\nSAMPLE_DECODED_GITHUB_BODY_END")
     }
+
+    @Test
+    fun crashDialogSuppressionCoversForegroundVisibleServiceAndCachedImportanceLevels() {
+        val lmk = android.app.ApplicationExitInfo.REASON_LOW_MEMORY
+        val nativeCrash = android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
+
+        // Foreground (100) and visible (200) must still surface the crash dialog
+        assertFalse(CrashReportManager.shouldSuppressCrashPromptForExit(lmk, 100))
+        assertFalse(CrashReportManager.shouldSuppressCrashPromptForExit(lmk, 200))
+        assertFalse(CrashReportManager.shouldSuppressCrashPromptForExit(nativeCrash, 100))
+        assertFalse(CrashReportManager.shouldSuppressCrashPromptForExit(nativeCrash, 200))
+
+        // Service (300) and cached (400, e.g. Issue #85) must suppress the crash dialog
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(lmk, 300))
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(lmk, 400))
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(nativeCrash, 300))
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(nativeCrash, 400))
+
+        // Report details check cleans up any legacy saved background kill prompt
+        assertFalse(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=100)"))
+        assertFalse(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=200)"))
+        assertTrue(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=300)"))
+        assertTrue(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=400)"))
+    }
 }

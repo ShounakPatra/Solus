@@ -203,9 +203,29 @@ static void ensure_logging_and_backend_initialized() {
                 const std::string native_lib_dir = so_path.substr(0, last_slash);
                 ggml_backend_load_all_from_path(native_lib_dir.c_str());
                 LOGI("SolusLlamaJNI: Loaded dynamic ggml backends from %s", native_lib_dir.c_str());
+            } else {
+                ggml_backend_load_all();
             }
         } else {
             ggml_backend_load_all();
+        }
+        // When native libs are stored unextracted inside an APK/split bundle (base.apk!/lib/<abi>),
+        // directory_iterator fails on the virtual zip path. Fall back to bare SONAMEs so Bionic's
+        // linker namespace can resolve them directly.
+        if (ggml_backend_reg_by_name("Vulkan") == nullptr) {
+            ggml_backend_load("libggml-vulkan.so");
+        }
+        static const char * const kCpuSonameFallbacks[] = {
+            "libggml-cpu-android_armv8.2_2.so",
+            "libggml-cpu-android_armv8.0_1.so",
+            "libggml-cpu.so"
+        };
+        for (const char * soname : kCpuSonameFallbacks) {
+            if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr) break;
+            ggml_backend_load(soname);
+        }
+        if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+            LOGE("SolusLlamaJNI: No ggml CPU backend registered (reg_count=%zu)", ggml_backend_reg_count());
         }
 #endif
         llama_backend_init();
@@ -918,6 +938,11 @@ static bool format_and_tokenize_prompt(
 
 static bool is_vulkan_supported_internal() {
     ensure_logging_and_backend_initialized();
+
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+        set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -8, "No ggml CPU backend library loaded");
+        return 0;
+    }
 #if defined(GGML_USE_VULKAN) || defined(GGML_BACKEND_DL)
     ggml_backend_reg_t reg = ggml_backend_reg_by_name("Vulkan");
 #ifdef GGML_USE_VULKAN
@@ -1295,6 +1320,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGetVulkanDeviceInfo(
         JNIEnv *env,
         jclass /*clazz*/) {
     ensure_logging_and_backend_initialized();
+
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+        set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -8, "No ggml CPU backend library loaded");
+        return 0;
+    }
     std::ostringstream json;
     json << "{";
 #if defined(GGML_USE_VULKAN) || defined(GGML_BACKEND_DL)
@@ -1433,6 +1463,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     }
 
     ensure_logging_and_backend_initialized();
+
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) == nullptr) {
+        set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -8, "No ggml CPU backend library loaded");
+        return 0;
+    }
 
     {
         std::lock_guard<std::mutex> lock(g_log_mutex);
@@ -1611,6 +1646,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         holder->model = nullptr;
         holder->vocab = nullptr;
         model = load_model_helper(mparams);
+        if (!model) {
+            mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+            model = load_model_helper(mparams);
+        }
         if (model) {
             vocab = llama_model_get_vocab(model);
             holder->model = model;
@@ -1619,19 +1658,24 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         }
     }
 
-    if (!ctx && model && effective_ctx > 1024) {
-        cparams.n_ctx = 1024;
-        if (llama_model_has_encoder(model)) {
-            uint32_t prompt_budget = cparams.n_ctx > 128u
-                ? cparams.n_ctx - output_token_reserve(cparams.n_ctx, 0)
-                : cparams.n_ctx;
-            cparams.n_batch = prompt_budget;
-            cparams.n_ubatch = prompt_budget;
-        } else {
-            cparams.n_batch = std::min(eff_batch, 128u);
-            cparams.n_ubatch = std::min(eff_ubatch, 64u);
+    if (!ctx && model) {
+        const uint32_t fallback_ctxs[] = { 1024u, 512u };
+        for (uint32_t fallback_ctx : fallback_ctxs) {
+            if (cparams.n_ctx <= fallback_ctx) continue;
+            cparams.n_ctx = fallback_ctx;
+            if (llama_model_has_encoder(model)) {
+                uint32_t prompt_budget = cparams.n_ctx > 128u
+                    ? cparams.n_ctx - output_token_reserve(cparams.n_ctx, 0)
+                    : cparams.n_ctx;
+                cparams.n_batch = prompt_budget;
+                cparams.n_ubatch = prompt_budget;
+            } else {
+                cparams.n_batch = std::min(eff_batch, fallback_ctx <= 512u ? 64u : 128u);
+                cparams.n_ubatch = std::min(eff_ubatch, fallback_ctx <= 512u ? 32u : 64u);
+            }
+            ctx = llama_init_from_model(model, cparams);
+            if (ctx) break;
         }
-        ctx = llama_init_from_model(model, cparams);
     }
 
     if (!ctx) {

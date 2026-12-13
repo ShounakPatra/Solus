@@ -14,11 +14,15 @@ import java.util.Locale
 /** A conservative memory estimate, not a claim that a chipset or model is incompatible. */
 internal object ModelMemoryAssessment {
     private const val GIB = 1073741824.0
+    // Bonsai Image 4B (~3.97 GiB weights) peaks at ~4.6-5.0 GiB on XNNPACK CPU; guard actual free RAM.
+    const val BONSAI_MIN_AVAILABLE_RAM_BYTES_256 = 4_939_212_390L // 4.6 GiB
+    const val BONSAI_MIN_AVAILABLE_RAM_BYTES_512 = 5_153_960_755L // 4.8 GiB
     data class Estimate(val requiredGiB: Double, val source: String)
 
     data class AvailableRamAssessment(
         val exceedsAvailableRam: Boolean,
         val availableRamBytes: Long,
+        val reclaimableRamBytes: Long,
         val totalRamBytes: Long,
         val modelSizeBytes: Long,
         val estimatedRequiredBytes: Long,
@@ -99,12 +103,24 @@ internal object ModelMemoryAssessment {
             estimate.requiredGiB, estimate.source, totalRamGiB, budget)
     }
 
+    /**
+     * Estimates how much extra RAM Android can free beyond ActivityManager.availMem by
+     * compressing pages (zRAM) and terminating cached background apps.
+     */
+    fun estimateReclaimableRamBytes(availableBytes: Long, totalBytes: Long): Long {
+        if (totalBytes <= 0L || availableBytes <= 0L) return 0L
+        val safeSystemCap = (totalBytes * 0.85).toLong()
+        val rawExtra = minOf((totalBytes * 0.15).toLong(), 768L * 1024L * 1024L)
+        return rawExtra.coerceAtMost((safeSystemCap - availableBytes).coerceAtLeast(0L))
+    }
+
     fun checkAvailableRam(
         availableBytes: Long,
         lowMemory: Boolean,
         modelBytes: Long,
         format: ModelFormat? = null,
-        isNpuBackend: Boolean = false
+        isNpuBackend: Boolean = false,
+        reclaimableBytes: Long = 0L
     ): Pair<Boolean, String> {
         if (availableBytes <= 0L) {
             return if (lowMemory) {
@@ -113,6 +129,7 @@ internal object ModelMemoryAssessment {
                 true to ""
             }
         }
+        val effectiveAvailableBytes = availableBytes + reclaimableBytes.coerceAtLeast(0L)
         val requiredBytes = if (modelBytes > 0L) {
             when {
                 format == ModelFormat.TensorFlowLite -> maxOf((modelBytes * 1.65).toLong(), modelBytes + 900L * 1024L * 1024L)
@@ -122,7 +139,7 @@ internal object ModelMemoryAssessment {
         } else {
             0L
         }
-        if (lowMemory || (requiredBytes > 0L && availableBytes < requiredBytes)) {
+        if (lowMemory || (requiredBytes > 0L && effectiveAvailableBytes < requiredBytes)) {
             val availGb = availableBytes / 1_000_000_000.0
             val reqGb = (requiredBytes.coerceAtLeast(availableBytes)) / 1_000_000_000.0
             val modelGb = modelBytes / 1_000_000_000.0
@@ -150,6 +167,47 @@ internal object ModelMemoryAssessment {
                     suffix
                 )
             }
+            return false to msg
+        }
+        return true to ""
+    }
+
+    /**
+     * Pre-flight available-RAM guard for Bonsai Image 4B (LiteRT CompiledModel + XNNPACK CPU).
+     * Unlike total-RAM checks, this inspects actual free [availableBytes] after competing models
+     * are unloaded so devices with high total RAM (e.g. 11-12 GiB) but low free headroom (~3.1 GiB)
+     * fail cleanly before calling into `liblitert_jni.so`.
+     */
+    fun checkBonsaiAvailableRam(
+        availableBytes: Long,
+        lowMemory: Boolean = false,
+        size: Int = 256
+    ): Pair<Boolean, String> {
+        val requiredBytes = if (size >= 512) {
+            BONSAI_MIN_AVAILABLE_RAM_BYTES_512
+        } else {
+            BONSAI_MIN_AVAILABLE_RAM_BYTES_256
+        }
+        if (availableBytes <= 0L) {
+            return if (lowMemory) {
+                false to "Not enough free RAM to load Bonsai Image 4B (device reports low memory; at least ${String.format(Locale.US, "%.1f", requiredBytes / GIB)} GiB free RAM required on XNNPACK CPU). Close background apps and try again, or use MiniT2I B/16."
+            } else {
+                true to ""
+            }
+        }
+        if (lowMemory || availableBytes < requiredBytes) {
+            val freeGiB = availableBytes / GIB
+            val freeMiB = availableBytes / (1024L * 1024L)
+            val reqGiB = requiredBytes / GIB
+            val reqMiB = requiredBytes / (1024L * 1024L)
+            val msg = String.format(
+                Locale.US,
+                "Not enough free RAM to load Bonsai Image 4B (%.2f GiB / %d MiB free; %.1f GiB / %d MiB free RAM required on XNNPACK CPU). Close background apps and try again, or use MiniT2I B/16.",
+                freeGiB,
+                freeMiB,
+                reqGiB,
+                reqMiB
+            )
             return false to msg
         }
         return true to ""
@@ -200,18 +258,21 @@ internal object ModelMemoryAssessment {
         } else {
             0L
         }
+        val reclaimableBytes = if (isDownload) 0L else estimateReclaimableRamBytes(availableBytes, totalBytes)
+        val effectiveAvailableBytes = availableBytes + reclaimableBytes
         val exceeds = if (availableBytes <= 0L) {
             lowMemory
         } else if (isDownload) {
             lowMemory || (modelBytes > 0L && modelBytes > availableBytes)
         } else {
             lowMemory ||
-                (modelBytes > 0L && modelBytes > availableBytes) ||
-                (estimatedRequiredBytes > 0L && estimatedRequiredBytes > availableBytes)
+                (modelBytes > 0L && modelBytes > effectiveAvailableBytes) ||
+                (estimatedRequiredBytes > 0L && estimatedRequiredBytes > effectiveAvailableBytes)
         }
         return AvailableRamAssessment(
             exceedsAvailableRam = exceeds,
             availableRamBytes = availableBytes,
+            reclaimableRamBytes = reclaimableBytes,
             totalRamBytes = totalBytes,
             modelSizeBytes = modelBytes,
             estimatedRequiredBytes = estimatedRequiredBytes,

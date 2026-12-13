@@ -211,11 +211,12 @@ fun SettingsDialog(
         )
     }
 
-    var activeAboutDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
-    activeAboutDialog?.let { (title, content) ->
+    var activeAboutDialog by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    activeAboutDialog?.let { (title, content, onlineUrl) ->
         AboutInfoDialog(
             title = title,
             content = content,
+            onlineUrl = onlineUrl,
             hazeState = hazeState,
             onDismiss = { activeAboutDialog = null }
         )
@@ -2185,13 +2186,14 @@ fun SettingsDialog(
                                                     icon = AppIcons.AutoAwesome,
                                                     title = "What is new",
                                                     onClick = {
-                                                        activeAboutDialog = Pair(
-                                                            "What is New in Solus v7.0.7",
-                                                            "• Offline Image Generation (GGUF): Import and run quantized Stable Diffusion and LCM checkpoints completely offline with live step progress and automatic memory handoff.\n\n" +
-                                                            "• Smarter MediaTek NPU & Crash Recovery: Custom LiteRT models safely route away from unsupported NPU paths, automatically falling back across NPU → GPU → CPU if initialization fails.\n\n" +
-                                                            "• GGUF & Gemma 4 Reliability: Fixed duplicate start tokens, improved structured tool fallback, repaired message role ordering, and added automatic blank-response recovery.\n\n" +
-                                                            "• Liquid Glass & Chat Polish: Added match highlighting and empty-state feedback to Find in Chat, steady chatbox height and expand button visibility, cleaner Settings submenus, and scrollable release notes.\n\n" +
-                                                            "• Unified NPU Release Build: Streamlined releases around the hardware-accelerated NPU build."
+                                                        activeAboutDialog = Triple(
+                                                            "What is New in Solus v7.0.8",
+                                                            "• Smarter Pre-Flight RAM Protection & Runtime Cleanup: Enforced available-RAM headrooms across Bonsai Image 4B (unloading competing LLM/ONNX runtimes first), GGUF, MediaPipe, and LiteRT models—blocking unsafe loads with clear low-RAM guidance instead of crashing.\n\n" +
+                                                            "• Noise-Free Crash Reporting & Better Tombstones: Suppressed bogus crash popups for normal background Android memory reclaims (importance ≥ 300), hid 'Send to Repo' on LMK and expected system/storage stops, ignored SELinux labels in tombstone abort parsing, and stopped reporting cancelled image runs as crashes.\n\n" +
+                                                            "• Background Idle Unload & Correct Helio NPU Detection: Added an idle background auto-unload policy wired to your Auto-Unload timer (without touching active inference), fixed onTrimMemory scale checks, and fixed MediaTek MT6769V/CZ (Helio G8x) chipset NPU detection.\n\n" +
+                                                            "• Hands-Free Voice Mute Independence: Muting in Hands-Free Voice now pauses only microphone capture, Silero VAD, Whisper listening, and barge-in—keeping active LLM generation, TinyVoca speech playback, and live captions running uninterrupted.\n\n" +
+                                                            "• Aurora Glass Rename Dialog & Build Pipeline Upgrades: Converted the Rename Model dialog to frosted Aurora Glass UI, externalized large unpatched native C++ trees into pinned Git submodules, and added ARM64 emulator instrumentation CI plus weekly native drift audits.",
+                                                            null
                                                         )
                                                     }
                                                 )
@@ -2200,7 +2202,7 @@ fun SettingsDialog(
                                                     icon = AppIcons.Article,
                                                     title = "Licenses",
                                                     onClick = {
-                                                        activeAboutDialog = Pair(
+                                                        activeAboutDialog = Triple(
                                                             "Open Source Licenses",
                                                             "Solus is free open-source software licensed under the Apache License, Version 2.0.\n\n" +
                                                             "Key Open Source Components:\n" +
@@ -2209,7 +2211,8 @@ fun SettingsDialog(
                                                             "• Jetpack Compose & AndroidX — Apache 2.0 (Google LLC)\n" +
                                                             "• Haze & LiquidGlass — Chris Banes / Solus Project\n" +
                                                             "• ONNX Runtime — MIT License (Microsoft Corp)\n" +
-                                                            "• Kotlin & Coroutines — Apache 2.0 (JetBrains)"
+                                                            "• Kotlin & Coroutines — Apache 2.0 (JetBrains)",
+                                                            null
                                                         )
                                                     }
                                                 )
@@ -2354,13 +2357,14 @@ fun SettingsDialog(
                                                     title = "Privacy policy",
                                                     subtitle = "100% on-device & private: no data leaves device",
                                                     onClick = {
-                                                        activeAboutDialog = Pair(
+                                                        activeAboutDialog = Triple(
                                                             "Privacy Policy",
                                                             "Solus is built with a zero-telemetry, 100% offline-first architecture:\n\n" +
                                                             "• Local Processing: All AI inference, neural embeddings, document indexing, and speech synthesis occur strictly on your physical device hardware.\n\n" +
                                                             "• Zero Data Collection: We do not collect, transmit, or monetize your chats, prompts, documents, or personal data.\n\n" +
                                                             "• No External Trackers: Solus contains zero third-party telemetry, ad frameworks, or tracking SDKs.\n\n" +
-                                                            "• Diagnostic Reports: Crash logs are created only upon application errors and are never sent automatically — they are only submitted when you explicitly tap 'Send to Repo'."
+                                                            "• Diagnostic Reports: Crash logs are created only upon application errors and are never sent automatically — they are only submitted when you explicitly tap 'Send to Repo'.",
+                                                            "https://shounakpatra.github.io/Solus/privacy-policy.html"
                                                         )
                                                     }
                                                 )
@@ -2370,11 +2374,12 @@ fun SettingsDialog(
                                                     title = "Terms of use",
                                                     subtitle = "Apache 2.0 Open Source License",
                                                     onClick = {
-                                                        activeAboutDialog = Pair(
+                                                        activeAboutDialog = Triple(
                                                             "Terms of Use",
                                                             "Licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this file except in compliance with the License.\n\n" +
                                                             "Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n\n" +
-                                                            "See the License for the specific language governing permissions and limitations under the License."
+                                                            "See the License for the specific language governing permissions and limitations under the License.",
+                                                            null
                                                         )
                                                     }
                                                 )
@@ -3028,20 +3033,22 @@ private fun CrashReportsDialog(
                                 Text("Delete", style = MaterialTheme.typography.labelMedium, color = colors.error)
                             }
 
-                            LiquidGlassButton(
-                                onClick = { onSendReport(report) },
-                                hazeState = hazeState,
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(42.dp)
-                                    .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
-                                shape = RoundedCornerShape(12.dp),
-                                tintColor = colors.primary.copy(alpha = 0.22f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Send to Repo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                            if (explanation.isReportableBug) {
+                                LiquidGlassButton(
+                                    onClick = { onSendReport(report) },
+                                    hazeState = hazeState,
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .height(42.dp)
+                                        .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = colors.primary.copy(alpha = 0.22f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Send to Repo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                                }
                             }
                         }
 
@@ -3204,10 +3211,12 @@ private fun AboutFeatureItem(
 private fun AboutInfoDialog(
     title: String,
     content: String,
+    onlineUrl: String? = null,
     hazeState: HazeState,
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val contentScrollState = rememberScrollState()
 
     com.shounak.localmeshai.ui.components.SolusDialog(
@@ -3220,8 +3229,7 @@ private fun AboutInfoDialog(
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center
         ) {
-            val dialogMaxHeight = maxHeight * 0.78f
-            val bodyMaxHeight = (dialogMaxHeight - 140.dp).coerceAtLeast(160.dp)
+            val dialogMaxHeight = (maxHeight * 0.80f).coerceAtLeast(280.dp)
 
             GlassDispersionCard(
                 hazeState = hazeState,
@@ -3231,7 +3239,7 @@ private fun AboutInfoDialog(
                     .heightIn(max = dialogMaxHeight),
                 cornerRadius = 24.dp,
                 blurRadius = 30.dp,
-                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.60f),
+                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.72f),
                 borderAlpha = 0.45f,
                 contentPadding = PaddingValues(20.dp)
             ) {
@@ -3271,11 +3279,11 @@ private fun AboutInfoDialog(
                     }
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.30f), thickness = 0.8.dp)
 
-                    // Scrollable Content (explicit bounded viewport so tall/small screens always scroll)
+                    // Scrollable Content (weight(1f, fill = false) keeps action buttons pinned and unclipped)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = bodyMaxHeight)
+                            .weight(1f, fill = false)
                             .verticalScroll(contentScrollState)
                     ) {
                         Text(
@@ -3291,22 +3299,50 @@ private fun AboutInfoDialog(
 
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
 
-                    // Close Button (Pinned)
-                    LiquidGlassButton(
-                        onClick = onDismiss,
-                        hazeState = hazeState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        tintColor = colors.primary.copy(alpha = 0.25f)
+                    // Action Buttons (Pinned)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            "Close",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary
-                        )
+                        if (!onlineUrl.isNullOrBlank()) {
+                            LiquidGlassButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(onlineUrl)))
+                                    }
+                                },
+                                hazeState = hazeState,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.45f)
+                            ) {
+                                Text(
+                                    "Open Online",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface
+                                )
+                            }
+                        }
+
+                        LiquidGlassButton(
+                            onClick = onDismiss,
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = colors.primary.copy(alpha = 0.25f)
+                        ) {
+                            Text(
+                                "Close",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary
+                            )
+                        }
                     }
                 }
             }

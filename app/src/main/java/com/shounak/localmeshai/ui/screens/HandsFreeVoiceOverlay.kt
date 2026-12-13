@@ -198,6 +198,8 @@ fun HandsFreeVoiceOverlay(
             // Status Pill
             val statusLabel = when {
                 state.phase == VoiceModePhase.Listening && state.isMuted -> "Muted"
+                (state.phase == VoiceModePhase.Thinking || state.phase == VoiceModePhase.Speaking) && state.isMuted ->
+                    "${state.phase.displayLabel} · Mic muted"
                 state.phase == VoiceModePhase.Idle && isModelInitializing -> "Waiting for LLM…"
                 state.phase == VoiceModePhase.Idle && !isModelReady -> "Idle · LLM not ready"
                 else -> state.phase.displayLabel
@@ -452,6 +454,7 @@ fun HandsFreeVoiceOverlay(
                                         color = colors.error
                                     )
                                 }
+                                val displayCaption = state.spokenDisplayText.ifBlank { state.streamingAssistantText }
                                 if (state.lastUserTranscript.isNotBlank()) {
                                     Text(
                                         text = "You: ${state.lastUserTranscript}",
@@ -459,7 +462,7 @@ fun HandsFreeVoiceOverlay(
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.onSurface
                                     )
-                                } else if (state.phase == VoiceModePhase.Idle) {
+                                } else if (state.phase == VoiceModePhase.Idle && displayCaption.isBlank()) {
                                     val idleText = when {
                                         !activeModelName.isNullOrBlank() && isModelInitializing ->
                                             "Initializing $activeModelName… Silero VAD, Whisper STT, and TinyVoca TTS sit idle until the LLM is ready."
@@ -475,7 +478,7 @@ fun HandsFreeVoiceOverlay(
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                } else if (state.phase == VoiceModePhase.Initializing) {
+                                } else if (state.phase == VoiceModePhase.Initializing && displayCaption.isBlank()) {
                                     Text(
                                         text = "Initializing Silero VAD, Whisper STT, and TinyVoca voice engines…",
                                         style = MaterialTheme.typography.bodySmall,
@@ -483,16 +486,19 @@ fun HandsFreeVoiceOverlay(
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                } else if (state.phase == VoiceModePhase.Listening) {
+                                } else if (state.phase == VoiceModePhase.Listening && displayCaption.isBlank()) {
                                     Text(
-                                        text = "Speak naturally — Solus listens with Silero VAD, transcribes locally with Whisper, and interrupts immediately if you speak over it.",
+                                        text = if (state.isMuted) {
+                                            "Microphone is muted — tap the mic button below to resume listening with Silero VAD and Whisper."
+                                        } else {
+                                            "Speak naturally — Solus listens with Silero VAD, transcribes locally with Whisper, and interrupts immediately if you speak over it."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                val displayCaption = state.spokenDisplayText.ifBlank { state.streamingAssistantText }
                                 if (displayCaption.isNotBlank()) {
                                     val annotatedCaption = remember(
                                         displayCaption,

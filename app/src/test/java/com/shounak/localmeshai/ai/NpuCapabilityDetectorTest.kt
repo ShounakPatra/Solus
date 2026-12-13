@@ -104,6 +104,26 @@ class NpuCapabilityDetectorTest {
     }
 
     @Test
+    fun `MediaTek MT6769V CZ Helio SoC is never classified as NPU capable`() {
+        val mt6769 = NpuCapabilityDetector.evaluate(
+            manufacturer = "MediaTek",
+            socModel = "MT6769V/CZ",
+            cpuInfoHardware = "MT6769V/CZ",
+            hasQnnLibs = false,
+            hasHexagonGgufBackend = false,
+            hasNeuroPilotLibs = true,
+            hasOrtQnnEp = false
+        )
+        assertEquals(NpuVendor.MEDIATEK, mt6769.vendor)
+        assertFalse(mt6769.anyNpuSupported)
+        assertFalse(mt6769.litertLm.supported)
+        assertEquals(NpuBackendSupport.UNSUPPORTED_SOC, mt6769.litertLm.status)
+        assertFalse(mt6769.gguf.supported)
+        assertFalse(mt6769.onnx.supported)
+        assertFalse(mt6769.primaryBadgeLabel.contains("APU", ignoreCase = true))
+    }
+
+    @Test
     fun `image generation states preserve target dimensions for preview sizing`() {
         val unloading = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(256, 256)
         assertEquals(256, unloading.targetWidth)

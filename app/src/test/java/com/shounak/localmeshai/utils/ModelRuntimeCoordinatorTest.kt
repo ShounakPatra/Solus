@@ -249,4 +249,25 @@ class ModelRuntimeCoordinatorTest {
         assertTrue("Active mmap session must release synchronously before deletion", released.get())
         assertFalse(ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat))
     }
+
+    @Test
+    fun testIsInitializingAndRequestStop_clearsInitializingStateImmediately() {
+        val initializing = AtomicBoolean(true)
+        val stopped = AtomicBoolean(false)
+
+        ModelRuntimeCoordinator.register(
+            owner = ModelRuntimeOwner.Vision,
+            isInitializingProvider = { initializing.get() },
+            requestStop = {
+                stopped.set(true)
+                initializing.set(false)
+            },
+            release = { ShutdownResult.Success }
+        )
+
+        assertTrue(ModelRuntimeCoordinator.isInitializing(ModelRuntimeOwner.Vision))
+        ModelRuntimeCoordinator.requestStop(ModelRuntimeOwner.Vision)
+        assertTrue(stopped.get())
+        assertFalse(ModelRuntimeCoordinator.isInitializing(ModelRuntimeOwner.Vision))
+    }
 }

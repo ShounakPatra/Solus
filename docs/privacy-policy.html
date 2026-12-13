@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solus Privacy Policy</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #121a2b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #20c997;
+      --border: rgba(148, 163, 184, 0.22);
+    }
+    body {
+      margin: 0;
+      padding: 32px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+    }
+    h1, h2 {
+      color: #ffffff;
+    }
+    h1 {
+      margin-top: 0;
+      font-size: 1.9rem;
+    }
+    h2 {
+      margin-top: 28px;
+      font-size: 1.2rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    a {
+      color: var(--accent);
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Solus Privacy Policy</h1>
+    <p class="meta">Package ID: <code>com.shounak.localmeshai</code> · Effective Date: December 13, 2026 · Maintainer: Shounak Patra</p>
+
+    <p>
+      <strong>Solus</strong> is built with an offline-first, zero-telemetry architecture. All AI model inference,
+      document retrieval (RAG), image generation, voice activity detection, speech-to-text, and text-to-speech
+      run locally on your physical Android device.
+    </p>
+
+    <h2>1. Data We Do Not Collect</h2>
+    <ul>
+      <li>Solus does <strong>not</strong> require accounts, logins, or cloud subscriptions.</li>
+      <li>Solus contains <strong>zero</strong> third-party analytics, advertising, or crash-telemetry SDKs (Firebase Analytics, DataTransport, Play Services Measurement, and similar SDKs are explicitly excluded).</li>
+      <li>Your chat conversations, prompts, personas, uploaded documents, voice recordings, generated images, and local API traffic never leave your device automatically.</li>
+    </ul>
+
+    <h2>2. Device Permissions &amp; On-Device Usage</h2>
+    <ul>
+      <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Accessed strictly while Solus is open in the foreground and only when you tap the composer voice button or open Hands-Free Voice Mode. Audio capture pauses automatically when you mute or minimize Solus. Audio stays on-device for Whisper / Silero VAD / multimodal prompts.</li>
+      <li><strong>Calendar (<code>READ_CALENDAR</code>, optional):</strong> Requested only when you opt in to the Calendar assistant tool in <em>Manage Skills</em>. Calendar events are read locally for on-device responses and never transmitted to external servers.</li>
+      <li><strong>Files, Photos &amp; Media Picker:</strong> Uses Android's system document/image picker (<code>OpenDocument</code> / <code>GetContent</code>) strictly for user-selected model weights, PDFs, DOCX files, and images processed locally.</li>
+      <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>) &amp; Foreground Services:</strong> Used to display active model download progress, reminder notifications you schedule, and status controls when you enable the Local OpenAI-Compatible API Server.</li>
+    </ul>
+
+    <h2>3. User-Initiated Network Connections</h2>
+    <p>Network access occurs only when explicitly triggered or enabled by you:</p>
+    <ul>
+      <li><strong>Model Downloads:</strong> Downloading open-weight models or voice/RAG assets from Hugging Face or custom URLs you supply. Optional Hugging Face tokens are stored encrypted using Android Keystore.</li>
+      <li><strong>Optional Web Search / MCP Tools:</strong> Sending search queries (e.g., DuckDuckGo / Wikipedia) or connecting to user-configured MCP endpoints when explicitly enabled.</li>
+      <li><strong>Optional Update Checks:</strong> Checking GitHub Releases for newer Solus versions when enabled in Settings.</li>
+      <li><strong>User-Initiated Bug Reports:</strong> Crash logs and device specifications remain saved privately on-device. Nothing is uploaded automatically; diagnostics are shared only if you explicitly choose <strong>"Send to Repo"</strong> or export the <code>.txt</code> log yourself.</li>
+    </ul>
+
+    <h2>4. Data Retention &amp; Deletion</h2>
+    <p>
+      All chats, RAG workspaces, downloaded models, and crash logs are stored inside Solus's private app storage
+      and excluded from cloud backups (<code>android:allowBackup="false"</code>). You can delete chats, workspaces,
+      models, crash reports, or memory databases at any time inside Solus, or erase all data by uninstalling the app.
+    </p>
+
+    <h2>5. Children's Privacy</h2>
+    <p>
+      Solus does not knowingly collect personal information from children under 13 (or applicable age in your jurisdiction).
+    </p>
+
+    <h2>6. Contact</h2>
+    <p>
+      Questions or privacy requests: <a href="mailto:shounakpatra68@gmail.com">shounakpatra68@gmail.com</a> ·
+      Source code &amp; issues: <a href="https://github.com/ShounakPatra/Solus">github.com/ShounakPatra/Solus</a>
+    </p>
+  </main>
+</body>
+</html>

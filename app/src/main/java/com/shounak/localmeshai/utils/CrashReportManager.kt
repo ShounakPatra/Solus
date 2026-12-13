@@ -200,6 +200,8 @@ object CrashReportManager {
         } else {
             "Native Engine Crash: ${CrashLogSanitizer.sanitizeModelName(modelId)}"
         }
+        val suppressPrompt = exitCapture != null &&
+            shouldSuppressCrashPromptForExit(exitCapture.exitReason, exitCapture.importance)
         val report = buildCompleteCrashReportString(
             context = context,
             title = title,
@@ -211,7 +213,10 @@ object CrashReportManager {
             breadcrumb = breadcrumb
         )
         NativeBreadcrumbStore.markIdle(context)
-        saveReport(context, report, isNative = true)
+        if (suppressPrompt) {
+            Log.i(TAG, "Suppressing crash dialog for background native exit (reason=${exitCapture?.exitReason}, importance=${exitCapture?.importance})")
+        }
+        saveReport(context, report, isNative = true, promptUser = !suppressPrompt)
     }
 
     private fun recordJvmCrash(context: Context, thread: Thread, throwable: Throwable) {
@@ -303,19 +308,59 @@ object CrashReportManager {
         return File(context.filesDir, "crash_reports").apply { mkdirs() }
     }
 
-    private fun saveReport(context: Context, content: String, isNative: Boolean, timestampMs: Long = System.currentTimeMillis()): File? {
+    internal const val BACKGROUND_IMPORTANCE_THRESHOLD = 300
+    private val IMPORTANCE_REGEX = Regex("""\bimportance=(\d+)\b""")
+
+    /**
+     * Suppresses the user-facing "Unexpected App Crash" dialog when Android terminates a
+     * backgrounded process (`importance >= 300`, i.e., `IMPORTANCE_SERVICE`, `IMPORTANCE_CACHED`,
+     * etc.), such as OEM Low Memory Killer (LMK) reclaims. Foreground (`100`) and visible (`200`)
+     * crashes continue to surface the prompt.
+     */
+    internal fun shouldSuppressCrashPromptForExit(
+        reason: Int,
+        importance: Int
+    ): Boolean {
+        if (importance < BACKGROUND_IMPORTANCE_THRESHOLD) return false
+        return reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+            reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ||
+            reason == ApplicationExitInfo.REASON_SIGNALED ||
+            reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+            reason == ApplicationExitInfo.REASON_CRASH ||
+            reason == ApplicationExitInfo.REASON_ANR
+    }
+
+    internal fun isBackgroundExitReport(reportDetails: String): Boolean {
+        val importance = IMPORTANCE_REGEX.find(reportDetails)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return false
+        return importance >= BACKGROUND_IMPORTANCE_THRESHOLD
+    }
+
+    private fun saveReport(
+        context: Context,
+        content: String,
+        isNative: Boolean,
+        timestampMs: Long = System.currentTimeMillis(),
+        promptUser: Boolean = true
+    ): File? {
         return try {
             val dir = getReportsDir(context)
             val prefix = if (isNative) "native_crash_" else "jvm_crash_"
             val file = File(dir, "$prefix$timestampMs.txt")
             file.writeText(content)
 
-            // Flag for user prompt on next app launch
-            prefs(context).edit()
-                .putBoolean(KEY_HAS_UNPROMPTED_CRASH, true)
-                .putString(KEY_PENDING_CRASH_FILE, file.absolutePath)
-                .putLong(KEY_LAST_SAVED_REPORT_TS, timestampMs)
-                .commit()
+            if (promptUser) {
+                // Flag for user prompt on next app launch
+                prefs(context).edit()
+                    .putBoolean(KEY_HAS_UNPROMPTED_CRASH, true)
+                    .putString(KEY_PENDING_CRASH_FILE, file.absolutePath)
+                    .putLong(KEY_LAST_SAVED_REPORT_TS, timestampMs)
+                    .commit()
+            } else {
+                prefs(context).edit()
+                    .putLong(KEY_LAST_SAVED_REPORT_TS, timestampMs)
+                    .commit()
+            }
 
             val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".txt") }
                 ?.sortedByDescending { it.lastModified() }
@@ -377,6 +422,7 @@ object CrashReportManager {
         val reasonLabel: String,
         val isNative: Boolean,
         val pid: Int,
+        val importance: Int,
         val timestamp: Long,
         val tombstone: NativeTombstoneSummary,
         val formattedDetails: String
@@ -453,6 +499,7 @@ object CrashReportManager {
                 reasonLabel = reasonLabel,
                 isNative = isNative,
                 pid = candidate.pid,
+                importance = candidate.importance,
                 timestamp = candidate.timestamp,
                 tombstone = tombstone,
                 formattedDetails = formatted.trim()
@@ -515,7 +562,20 @@ object CrashReportManager {
                 breadcrumb = breadcrumb
             )
             NativeBreadcrumbStore.markIdle(context)
-            saveReport(context, report, isNative = capture.isNative, timestampMs = capture.timestamp)
+            val suppressPrompt = shouldSuppressCrashPromptForExit(capture.exitReason, capture.importance)
+            if (suppressPrompt) {
+                Log.i(
+                    TAG,
+                    "Suppressing crash dialog for background process reclaim (reason=${capture.exitReason}, importance=${capture.importance})"
+                )
+            }
+            saveReport(
+                context = context,
+                content = report,
+                isNative = capture.isNative,
+                timestampMs = capture.timestamp,
+                promptUser = !suppressPrompt
+            )
         } else {
             NativeBreadcrumbStore.markIdle(context)
         }
@@ -536,16 +596,18 @@ object CrashReportManager {
                 if (report != null) {
                     val isSyntheticInitOnly = report.details.contains("Native initialization crash detected by InitCrashGuard.") &&
                         !report.details.contains("Exit Reason:")
-                    if (isSyntheticInitOnly) {
+                    if (isSyntheticInitOnly || isBackgroundExitReport(report.details)) {
                         clearPendingCrashPrompt(context)
-                        runCatching { file.delete() }
+                        if (isSyntheticInitOnly) {
+                            runCatching { file.delete() }
+                        }
                         return null
                     }
                     return report
                 }
             }
         }
-        return getAllReports(context).firstOrNull()
+        return getAllReports(context).firstOrNull { !isBackgroundExitReport(it.details) }
     }
 
     fun clearPendingCrashPrompt(context: Context) {

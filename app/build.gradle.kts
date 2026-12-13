@@ -86,10 +86,11 @@ android {
         applicationId = "com.shounak.localmeshai"
         minSdk = 30
         targetSdk = 37
-        versionCode = 14
-        versionName = "7.0.7"
+        versionCode = 15
+        versionName = "7.0.8"
         buildConfigField("String", "NATIVE_BUILD_ID", "\"$nativeSourceDigest\"")
         buildConfigField("String", "LITERT_RUNTIME_VERSION", "\"${libs.versions.litertLm.get()}\"")
+        buildConfigField("boolean", "ALLOW_IN_APP_APK_INSTALL", "true")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -174,6 +175,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("playRelease") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            // Play Store builds rely on Google Play updates and strip REQUEST_INSTALL_PACKAGES via src/playRelease/AndroidManifest.xml.
+            buildConfigField("boolean", "ALLOW_IN_APP_APK_INSTALL", "false")
         }
     }
     lint {
@@ -368,6 +375,9 @@ androidComponents {
         tasks.matching { it.name == "assemble$variantTaskSuffix" }.configureEach {
             dependsOn(verifyTask)
         }
+    }
+    onVariants(selector().withBuildType("playRelease")) { variant ->
+        variant.packaging.dex.useLegacyPackaging.set(true)
     }
     onVariants(selector().withBuildType("debug")) { variant ->
         val variantTaskSuffix = variant.name.replaceFirstChar { it.uppercaseChar() }

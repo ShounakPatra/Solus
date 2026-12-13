@@ -167,10 +167,11 @@ object NpuCapabilityDetector {
             qualcommMatch.startsWith("QCS") ||
             qualcommMatch.startsWith("QCM")
 
-        val mtkNpuChip = mediatekMatch == null ||
+        val mtkNpuChip = mediatekMatch != null && (
             mediatekMatch.startsWith("MT68") ||
-            mediatekMatch.startsWith("MT69") ||
-            mediatekMatch.startsWith("MT8")
+                mediatekMatch.startsWith("MT69") ||
+                mediatekMatch.startsWith("MT8")
+            )
 
         val litertCap = evaluateLiteRt(vendor, exactNpuName, qcomNpuChip, mtkNpuChip, hasQnnLibs, hasNeuroPilotLibs)
         val ggufCap = evaluateGguf(vendor, exactNpuName, qcomNpuChip, hasHexagonGgufBackend)
@@ -220,7 +221,7 @@ object NpuCapabilityDetector {
                 if (!qcomCode.isNullOrBlank()) "Hexagon NPU ($qcomCode)" else "Hexagon NPU"
             }
             NpuVendor.MEDIATEK -> when {
-                mtkCode == null -> if (socModelRaw.isNotBlank()) "MediaTek APU (${socModelRaw.uppercase(Locale.US)})" else "MediaTek NeuroPilot APU"
+                mtkCode == null -> if (socModelRaw.isNotBlank()) "MediaTek (${socModelRaw.uppercase(Locale.US)})" else "MediaTek CPU"
                 mtkCode.startsWith("MT6991") -> "MediaTek NPU 890"
                 mtkCode.startsWith("MT6989") -> "MediaTek APU 790"
                 mtkCode.startsWith("MT6985") -> "MediaTek APU 690"

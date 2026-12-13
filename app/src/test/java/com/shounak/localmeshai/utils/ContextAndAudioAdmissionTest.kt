@@ -16,11 +16,11 @@ class ContextAndAudioAdmissionTest {
     @Test(expected=IllegalArgumentException::class) fun longerAudioMustNotSilentlyTruncate() {
         AudioUtils.validateImportedAudioDuration(60000,30000)
     }
-    @Test fun availableRamAssessmentFlagsOversizedDownloadAndInit() {
+    @Test fun availableRamAssessmentFlagsOversizedDownloadAndAllowsReclaimableHeadroom() {
         val model = com.shounak.localmeshai.models.ModelInfo(
             id = "test_large",
             name = "Large Model 4B",
-            size = "3.0 GB",
+            size = "4.10 GB",
             status = com.shounak.localmeshai.models.ModelStatus.NotDownloaded,
             type = com.shounak.localmeshai.models.ModelType.Text,
             fileName = "large-q4.gguf",
@@ -28,9 +28,10 @@ class ContextAndAudioAdmissionTest {
             backend = "GGUF",
             deviceTarget = "All"
         )
-        // Available RAM < 3.0 GB -> warns on both download and init
+        // 8 GB total -> +768 MiB (~805 MB) reclaimable headroom on init, 0 on download.
+        // 2.8 GB avail vs 4.10 GB model -> warns on download directly against available RAM!
         val lowDownload = ModelMemoryAssessment.assessAvailableRam(
-            availableBytes = 2_000_000_000L,
+            availableBytes = 2_800_000_000L,
             totalBytes = 8_000_000_000L,
             lowMemory = false,
             model = model,
@@ -38,17 +39,31 @@ class ContextAndAudioAdmissionTest {
         )
         assertTrue(lowDownload.exceedsAvailableRam)
 
-        // Available RAM 3.2 GB -> download ok, init exceeds (~3.66 GB runtime needed)
+        // 4.5 GB avail -> download ok
         val downloadOk = ModelMemoryAssessment.assessAvailableRam(
-            availableBytes = 3_200_000_000L,
+            availableBytes = 4_500_000_000L,
             totalBytes = 8_000_000_000L,
             lowMemory = false,
             model = model,
             isDownload = true
         )
         assertFalse(downloadOk.exceedsAvailableRam)
+
+        // Small model 3.0 GB on 3.0 GB avail + 768 MiB reclaimable -> init (~3.66 GB) fits via background app compression
+        val slightOverAvail = model.copy(size = "3.0 GB")
+        val reclaimableOk = ModelMemoryAssessment.assessAvailableRam(
+            availableBytes = 3_000_000_000L,
+            totalBytes = 8_000_000_000L,
+            lowMemory = false,
+            model = slightOverAvail,
+            isDownload = false
+        )
+        assertFalse(reclaimableOk.exceedsAvailableRam)
+        assertTrue(reclaimableOk.reclaimableRamBytes > 0L)
+
+        // 2.8 GB avail vs 4.10 GB model (~5.0 GB runtime) -> init warns cleanly
         val initWarn = ModelMemoryAssessment.assessAvailableRam(
-            availableBytes = 3_200_000_000L,
+            availableBytes = 2_800_000_000L,
             totalBytes = 8_000_000_000L,
             lowMemory = false,
             model = model,

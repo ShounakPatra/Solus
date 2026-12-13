@@ -37,6 +37,7 @@ object ModelRuntimeCoordinator {
         val stableModelIdProvider: (() -> String)? = null,
         val modelPathProvider: (() -> String)? = null,
         val loadOperationIdProvider: (() -> String)? = null,
+        val isInitializingProvider: (() -> Boolean)? = null,
         var onReleased: ((RegistrationToken) -> Unit)?
     )
     private val registrations = mutableMapOf<ModelRuntimeOwner, Registration>()
@@ -49,6 +50,7 @@ object ModelRuntimeCoordinator {
         stableModelIdProvider: (() -> String)? = null,
         modelPathProvider: (() -> String)? = null,
         loadOperationIdProvider: (() -> String)? = null,
+        isInitializingProvider: (() -> Boolean)? = null,
         requestStop: () -> Unit = {},
         release: suspend () -> ShutdownResult
     ): RegistrationToken {
@@ -62,6 +64,7 @@ object ModelRuntimeCoordinator {
                 stableModelIdProvider = stableModelIdProvider,
                 modelPathProvider = modelPathProvider,
                 loadOperationIdProvider = loadOperationIdProvider,
+                isInitializingProvider = isInitializingProvider,
                 onReleased = onReleased
             )
         }
@@ -192,6 +195,10 @@ object ModelRuntimeCoordinator {
     }
 
     fun isActive(owner: ModelRuntimeOwner): Boolean = synchronized(lock) { activeOwner == owner }
+
+    fun isInitializing(owner: ModelRuntimeOwner): Boolean = synchronized(lock) {
+        registrations[owner]?.isInitializingProvider?.invoke() == true
+    }
 
     suspend fun releaseIfActive(
         owner: ModelRuntimeOwner,

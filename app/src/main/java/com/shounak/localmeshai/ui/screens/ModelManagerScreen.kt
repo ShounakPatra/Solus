@@ -42,7 +42,6 @@ import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.animatedGlassHalo
 import com.shounak.localmeshai.utils.fluidReveal
-import com.shounak.localmeshai.utils.jellyOnTouch
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -75,6 +74,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -710,6 +710,7 @@ fun ModelManagerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .zIndex(2f)
                     .background(MaterialTheme.colorScheme.background)
                     .padding(vertical = 4.dp)
             ) {
@@ -1302,6 +1303,18 @@ fun ModelManagerScreen(
     }
 }
 
+    com.shounak.localmeshai.features.LazyListFastScrollbar(
+        state = listState,
+        modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .statusBarsPadding()
+            .padding(
+                top = 68.dp,
+                bottom = if (isKeyboardOpen) 24.dp else maxOf(bottomContentInset + 104.dp, 120.dp),
+                end = 2.dp
+            )
+    )
+
     // Opaque status bar backdrop scoped only to ModelManagerScreen.
     Box(
         modifier = Modifier
@@ -1490,7 +1503,8 @@ private fun SearchAndFilterRow(
             onSelect = { onSourceFilterChange(ModelSourceFilter.entries[it]) },
             hazeState = hazeState,
             cornerRadius = 12.dp,
-            verticalPadding = 8.dp
+            verticalPadding = 8.dp,
+            containerTintColor = MaterialTheme.colorScheme.surfaceContainer
         )
 
         val hasActiveFilters = selectedCategoryFilter != ModelCategoryFilter.All || selectedTier != SizeTier.All
@@ -2024,13 +2038,6 @@ fun ModelItem(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = 1f + selectionMotion * 0.012f
-                scaleY = 1f + selectionMotion * 0.012f
-                translationY = -selectionMotion * 2.5f * density
-                rotationZ = selectionMotion * -0.18f
-            }
-            .jellyOnTouch(sensitivity = 1.45f)
             .glassEffect(
                 hazeState = hazeState,
                 shape = itemShape,
@@ -2090,65 +2097,153 @@ fun ModelItem(
                 var showRenameDialog by remember { mutableStateOf(false) }
                 if (showRenameDialog && renameController != null) {
                     var draftName by remember(model.id, model.name) { mutableStateOf(cleanModelName) }
-                    GlassContentDialog(
+                    val dialogColors = MaterialTheme.colorScheme
+                    val valid = draftName.trim().isNotEmpty()
+                    com.shounak.localmeshai.ui.components.SolusDialog(
                         onDismissRequest = { showRenameDialog = false },
-                        hazeState = hazeState,
-                        title = {
-                            Text(
-                                text = "Rename Model",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Choose any display name (1–120 characters). Applies across Model Manager, Chat, Telemetry, and Settings.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                OutlinedTextField(
-                                    value = draftName,
-                                    onValueChange = { if (it.length <= 120) draftName = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    label = { Text("Model name") }
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            val valid = draftName.trim().isNotEmpty()
-                            LiquidGlassButton(
-                                enabled = valid,
-                                onClick = {
-                                    renameController.onRename(model, draftName)
-                                    showRenameDialog = false
-                                },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .imePadding()
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GlassDispersionCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .wrapContentHeight()
+                                    .widthIn(max = 520.dp)
+                                    .fluidReveal(initialScale = 0.92f, initialYOffset = 14.dp)
+                                    .animatedGlassHalo(alpha = 0.08f, durationMillis = 4_800)
+                                    .border(
+                                        width = 1.dp,
+                                        brush = Brush.linearGradient(
+                                            listOf(
+                                                dialogColors.outline.copy(alpha = 0.52f),
+                                                dialogColors.outlineVariant.copy(alpha = 0.28f),
+                                                dialogColors.primary.copy(alpha = 0.34f)
+                                            )
+                                        ),
+                                        shape = RoundedCornerShape(24.dp)
+                                    ),
                                 hazeState = hazeState,
-                                tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (valid) 0.35f else 0.14f),
-                                shape = RoundedCornerShape(12.dp)
+                                cornerRadius = 24.dp,
+                                blurRadius = 32.dp,
+                                tintColor = dialogColors.surfaceContainerHigh.copy(alpha = 0.72f),
+                                borderAlpha = 0.50f,
+                                contentPadding = PaddingValues(20.dp),
+                                animatedCaustics = true
                             ) {
-                                Text("Save", fontWeight = FontWeight.SemiBold)
-                            }
-                        },
-                        dismissButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (hasCustomName) {
-                                    TextButton(
-                                        onClick = {
-                                            renameController.onReset(model)
-                                            showRenameDialog = false
-                                        }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text("Reset")
+                                        Surface(
+                                            shape = androidx.compose.foundation.shape.CircleShape,
+                                            color = dialogColors.primary.copy(alpha = 0.16f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = AppIcons.Edit,
+                                                    contentDescription = null,
+                                                    tint = dialogColors.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Rename Model",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = dialogColors.onSurface
+                                        )
                                     }
-                                }
-                                TextButton(onClick = { showRenameDialog = false }) {
-                                    Text("Cancel")
+
+                                    Text(
+                                        text = "Choose any display name (1–120 characters). Applies across Model Manager, Chat, Telemetry, and Settings.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = dialogColors.onSurfaceVariant
+                                    )
+
+                                    OutlinedTextField(
+                                        value = draftName,
+                                        onValueChange = { if (it.length <= 120) draftName = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        label = { Text("Model name") },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = dialogColors.surfaceContainerLow.copy(alpha = 0.65f),
+                                            unfocusedContainerColor = dialogColors.surfaceContainerLow.copy(alpha = 0.45f),
+                                            focusedBorderColor = dialogColors.primary,
+                                            unfocusedBorderColor = dialogColors.outline.copy(alpha = 0.45f),
+                                            focusedLabelColor = dialogColors.primary,
+                                            unfocusedLabelColor = dialogColors.onSurfaceVariant,
+                                            focusedTextColor = dialogColors.onSurface,
+                                            unfocusedTextColor = dialogColors.onSurface
+                                        )
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (hasCustomName) {
+                                            LiquidGlassButton(
+                                                onClick = {
+                                                    renameController.onReset(model)
+                                                    showRenameDialog = false
+                                                },
+                                                hazeState = hazeState,
+                                                modifier = Modifier.height(42.dp),
+                                                shape = RoundedCornerShape(12.dp),
+                                                tintColor = dialogColors.surfaceContainerHighest.copy(alpha = 0.42f),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Reset", color = dialogColors.onSurfaceVariant)
+                                            }
+                                        }
+                                        LiquidGlassButton(
+                                            onClick = { showRenameDialog = false },
+                                            hazeState = hazeState,
+                                            modifier = Modifier.height(42.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            tintColor = dialogColors.surfaceContainerHighest.copy(alpha = 0.55f),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Cancel", color = dialogColors.onSurface)
+                                        }
+                                        LiquidGlassButton(
+                                            enabled = valid,
+                                            onClick = {
+                                                renameController.onRename(model, draftName)
+                                                showRenameDialog = false
+                                            },
+                                            hazeState = hazeState,
+                                            modifier = Modifier.height(42.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            tintColor = dialogColors.primary.copy(alpha = if (valid) 0.30f else 0.12f),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(
+                                                text = "Save",
+                                                color = if (valid) dialogColors.primary else dialogColors.onSurface.copy(alpha = 0.45f),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    )
+                    }
                 }
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -2358,9 +2453,10 @@ fun ModelItem(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2374,7 +2470,8 @@ fun ModelItem(
                                     text = classified?.headline ?: "Error",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 2
                                 )
                             }
                             classified?.category?.categoryName?.let { catName ->
@@ -2387,7 +2484,9 @@ fun ModelItem(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.error
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -3229,16 +3328,24 @@ fun ModelItem(
                     }
                 }
 
-                if (
-                    model.status == ModelStatus.Downloading &&
-                    onCancel != null
-                ) {
-                    var localCancelling by remember { mutableStateOf(false) }
+                val canCancelDownload = onCancel != null && (
+                    model.status == ModelStatus.Downloading ||
+                    (
+                        model.localPath == null &&
+                        !model.isStorageImport &&
+                        (
+                            model.status == ModelStatus.Failed ||
+                            (model.status == ModelStatus.NotDownloaded && !model.errorMessage.isNullOrBlank())
+                        )
+                    )
+                )
+                if (canCancelDownload) {
+                    var localCancelling by remember(model.id, model.status, model.errorMessage) { mutableStateOf(false) }
                     val activeCancelling = isCancelling || localCancelling
                     LiquidGlassButton(
                         onClick = {
                             localCancelling = true
-                            onCancel()
+                            onCancel?.invoke()
                         },
                         enabled = !activeCancelling,
                         hazeState = hazeState,
@@ -3309,9 +3416,12 @@ fun ModelItem(
 
                 LiquidGlassButton(
                     onClick = {
+                        val isDeviceCompatWarning = model.status == ModelStatus.Blocked &&
+                            model.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.DeviceCompatibility
                         when {
                             isSelected -> onUnload?.invoke()
                             model.status == ModelStatus.Downloading -> onPause()
+                            isDeviceCompatWarning -> onAction()
                             canTryAnyway -> showRiskyTryConfirm = true
                             model.status == ModelStatus.Blocked && hasUnsafeTryOrFallback -> onAction()
                             model.requiresHuggingFaceToken && isHfTokenBlank && model.localPath == null -> showHfTokenPromptDialog = true

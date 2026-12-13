@@ -202,12 +202,29 @@ object DeviceUtils {
             ?: ModelMemoryAssessment.parseDeclaredSizeBytes(modelSize)
             ?: 0L
         val resolvedFormat = format ?: bundle?.format ?: modelPath.takeIf { it.isNotBlank() }?.let { ModelFormat.fromFileName(it) }
+        val reclaimableBytes = ModelMemoryAssessment.estimateReclaimableRamBytes(memoryInfo.availMem, memoryInfo.totalMem)
         return ModelMemoryAssessment.checkAvailableRam(
             availableBytes = memoryInfo.availMem,
             lowMemory = memoryInfo.lowMemory,
             modelBytes = fileBytes,
             format = resolvedFormat,
-            isNpuBackend = isNpuBackend
+            isNpuBackend = isNpuBackend,
+            reclaimableBytes = reclaimableBytes
+        )
+    }
+
+    fun checkBonsaiAvailableRam(
+        context: Context,
+        size: Int = 256
+    ): Pair<Boolean, String> {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return true to ""
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        return ModelMemoryAssessment.checkBonsaiAvailableRam(
+            availableBytes = memoryInfo.availMem,
+            lowMemory = memoryInfo.lowMemory,
+            size = size
         )
     }
 
@@ -221,6 +238,7 @@ object DeviceUtils {
             ?: return ModelMemoryAssessment.AvailableRamAssessment(
                 exceedsAvailableRam = false,
                 availableRamBytes = 0L,
+                reclaimableRamBytes = 0L,
                 totalRamBytes = 0L,
                 modelSizeBytes = ModelMemoryAssessment.resolveDeclaredModelBytes(model),
                 estimatedRequiredBytes = 0L,
@@ -247,6 +265,7 @@ object DeviceUtils {
             ?: return ModelMemoryAssessment.AvailableRamAssessment(
                 exceedsAvailableRam = false,
                 availableRamBytes = 0L,
+                reclaimableRamBytes = 0L,
                 totalRamBytes = 0L,
                 modelSizeBytes = modelBytes,
                 estimatedRequiredBytes = modelBytes,
@@ -255,16 +274,19 @@ object DeviceUtils {
         val memoryInfo = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memoryInfo)
         val requiredBytes = if (modelBytes > 0L) maxOf((modelBytes * 1.22).toLong(), modelBytes + 400L * 1024L * 1024L) else 0L
+        val reclaimableBytes = if (isDownload) 0L else ModelMemoryAssessment.estimateReclaimableRamBytes(memoryInfo.availMem, memoryInfo.totalMem)
+        val effectiveAvailable = memoryInfo.availMem + reclaimableBytes
         val exceeds = if (memoryInfo.availMem <= 0L) {
             memoryInfo.lowMemory
         } else if (isDownload) {
             memoryInfo.lowMemory || (modelBytes > 0L && modelBytes > memoryInfo.availMem)
         } else {
-            memoryInfo.lowMemory || (modelBytes > 0L && (modelBytes > memoryInfo.availMem || requiredBytes > memoryInfo.availMem))
+            memoryInfo.lowMemory || (modelBytes > 0L && (modelBytes > effectiveAvailable || requiredBytes > effectiveAvailable))
         }
         return ModelMemoryAssessment.AvailableRamAssessment(
             exceedsAvailableRam = exceeds,
             availableRamBytes = memoryInfo.availMem,
+            reclaimableRamBytes = reclaimableBytes,
             totalRamBytes = memoryInfo.totalMem,
             modelSizeBytes = modelBytes,
             estimatedRequiredBytes = requiredBytes,

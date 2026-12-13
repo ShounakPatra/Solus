@@ -347,6 +347,18 @@ class VisionInferenceManager(context: Context) {
                 )
                 var engine = LlamaCppEngine(context)
                 var selectedBackend = decision.selectedBackend
+                if (!allowUnsafeOverride) {
+                    val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                        context = context,
+                        modelPath = file?.absolutePath ?: modelPath,
+                        modelSize = modelSize,
+                        bundle = bundle,
+                        format = ModelFormat.GGUF
+                    )
+                    if (!ramOk) {
+                        throw IllegalStateException(ramReason)
+                    }
+                }
                 activeModelFormatName = "GGUF"
                 fun initializeCandidate() {
                   NativeBreadcrumbStore.withBreadcrumb(
@@ -588,6 +600,18 @@ class VisionInferenceManager(context: Context) {
             }
             detectedFormat == ModelFormat.MediaPipeTask -> {
                 val resolvedModelPath = effectiveFile?.absolutePath ?: modelPath
+                if (!allowUnsafeOverride) {
+                    val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                        context = context,
+                        modelPath = resolvedModelPath,
+                        modelSize = modelSize,
+                        bundle = bundle,
+                        format = ModelFormat.MediaPipeTask
+                    )
+                    if (!ramOk) {
+                        throw IllegalStateException(ramReason)
+                    }
+                }
                 val mpBackendPref = AppSettings.getInstance(context).settings.value.llamaBackendPreference
                 activeBackendDisplayName = initializeMediaPipeVision(
                     resolvedModelPath,

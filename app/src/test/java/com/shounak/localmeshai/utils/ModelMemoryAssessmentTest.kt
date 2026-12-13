@@ -88,4 +88,33 @@ class ModelMemoryAssessmentTest {
         assertTrue(ModelMemoryAssessment.estimate(declared)!!.source.contains("declared"))
         assertNull(ModelMemoryAssessment.estimate(model().copy(size = "Unknown (70B)")))
     }
+
+    @Test fun bonsaiPreflightBlocksLowAvailableRamEvenOnHighTotalRamDevices() {
+        // Issue #89: 11.0 GiB total RAM but only 3176 MiB free RAM -> must block before liblitert_jni.so
+        val available3176MiB = 3176L * 1024L * 1024L
+        val blocked = ModelMemoryAssessment.checkBonsaiAvailableRam(
+            availableBytes = available3176MiB,
+            lowMemory = false,
+            size = 256
+        )
+        assertFalse(blocked.first)
+        assertTrue(blocked.second.contains("3176 MiB"))
+        assertTrue(blocked.second.contains("MiniT2I B/16"))
+        assertTrue(blocked.second.contains("background apps", ignoreCase = true))
+        assertTrue(ErrorClassifier.isRecoverableInlineError(message = blocked.second))
+
+        val sufficient256 = ModelMemoryAssessment.checkBonsaiAvailableRam(
+            availableBytes = 5_200_000_000L, // ~4.84 GiB
+            lowMemory = false,
+            size = 256
+        )
+        assertTrue(sufficient256.first)
+
+        val blocked512 = ModelMemoryAssessment.checkBonsaiAvailableRam(
+            availableBytes = 5_000_000_000L, // ~4.66 GiB (< 4.8 GiB for 512)
+            lowMemory = false,
+            size = 512
+        )
+        assertFalse(blocked512.first)
+    }
 }

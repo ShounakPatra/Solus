@@ -28,7 +28,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -634,6 +633,10 @@ fun ChatScreen(
     val pendingLibraryDocument = if (effectiveSupportsAttachments) pendingVisionLibraryDocument else pendingTextLibraryDocument
     val audioRecordLimitMs = 30_000L
 
+    LaunchedEffect(temporaryVision, effectiveSupportsAttachments) {
+        chatViewModel.setExternalTemporaryDraftMode(effectiveSupportsAttachments && temporaryVision)
+    }
+
     DisposableEffect(context, visionViewModel) {
         val lifecycleOwner = context.findLifecycleOwner()
         if (lifecycleOwner == null) {
@@ -738,9 +741,9 @@ fun ChatScreen(
         isFindInChatOpen = false
         findInChatQuery = ""
         activeFindMatchIdx = 0
+        chatViewModel.setExternalTemporaryDraftMode(false)
+        if (!chatViewModel.selectChatSession(sessionId)) return
         activeHistoryChatType = HistorySessionType.Text
-        chatViewModel.selectChatSession(sessionId)
-        chatViewModel.clearDraftText()
         selectedBitmap = null
         selectedFileUri = null
         selectedFileName = null
@@ -761,9 +764,10 @@ fun ChatScreen(
         isFindInChatOpen = false
         findInChatQuery = ""
         activeFindMatchIdx = 0
+        if (visionViewModel.selectChatSession(sessionId) == null) return
+        chatViewModel.setExternalTemporaryDraftMode(visionViewModel.temporaryChat.value)
         activeHistoryChatType = HistorySessionType.Vision
-        visionViewModel.selectChatSession(sessionId)
-        chatViewModel.clearDraftText()
+        chatViewModel.selectDraftContext("vision:$sessionId")
         selectedBitmap = null
         selectedFileUri = null
         selectedFileName = null
@@ -777,6 +781,45 @@ fun ChatScreen(
             }
         }
         showHistory = false
+    }
+
+    val startupCoordinator = remember(context) { com.shounak.localmeshai.data.StartupCoordinator.getInstance(context) }
+    val chatStoreState by startupCoordinator.chatStoreState.collectAsState()
+    val visionStoreState by startupCoordinator.visionStoreState.collectAsState()
+    var attemptedDraftRestore by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(chatStoreState, visionStoreState) {
+        if (attemptedDraftRestore) return@LaunchedEffect
+        if (chatStoreState is com.shounak.localmeshai.data.StoreLoadState.Loading ||
+            visionStoreState is com.shounak.localmeshai.data.StoreLoadState.Loading) {
+            return@LaunchedEffect
+        }
+        attemptedDraftRestore = true
+        val target = chatViewModel.takePendingLaunchDraftTarget() ?: return@LaunchedEffect
+        val alreadyInChat = pendingSharedChat != null ||
+            activeHistoryChatType != null ||
+            currentSessionId != null ||
+            pendingSessionId != null ||
+            visionCurrentSessionId != null ||
+            textMessages.isNotEmpty() ||
+            visionMessages.isNotEmpty()
+        if (alreadyInChat) return@LaunchedEffect
+        if (target.startsWith("vision:")) {
+            val visionId = target.removePrefix("vision:")
+            if (visionViewModel.imageChatSessions.any { it.id == visionId }) {
+                openVisionSessionFromUi(visionId)
+            } else {
+                chatViewModel.clearDraftContextIfActive(target)
+                chatViewModel.clearSessionDraft(target)
+            }
+        } else {
+            if (chatViewModel.chatSessions.any { it.id == target }) {
+                openTextSessionFromUi(target)
+            } else {
+                chatViewModel.clearDraftContextIfActive(target)
+                chatViewModel.clearSessionDraft(target)
+            }
+        }
     }
 
     LaunchedEffect(pendingSharedChat) {
@@ -856,7 +899,6 @@ fun ChatScreen(
         activeHistoryChatType = null
         visionViewModel.startNewChat()
         chatViewModel.startNewChat()
-        chatViewModel.clearDraftText()
         selectedBitmap = null
         selectedFileUri = null
         selectedFileName = null
@@ -905,18 +947,20 @@ fun ChatScreen(
                 // If the same model is already selected (e.g. after auto-unload or an error),
                 // selectedVisionModelPath will not change so LaunchedEffect will not re-fire; init once directly.
                 if (isAlreadySelected && !isVisionModelReady) {
-                    val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) || InitCrashGuard.hasSuccessfulRetry(context, model.id)
-                    visionViewModel.initModel(
-                        path = target,
-                        modelId = model.id,
-                        modelName = model.name,
-                        modelSize = model.size,
-                        contextWindowTokens = model.effectiveContextWindowTokens,
-                        supportsAudioInput = model.supportsAudio,
-                        allowUnsafeOverride = unsafeOverride,
-                        forceReload = true,
-                        bundle = model.bundle
-                    )
+                    mainViewModel.confirmOrRunInitWithRamCheck(model) {
+                        val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) || InitCrashGuard.hasSuccessfulRetry(context, model.id)
+                        visionViewModel.initModel(
+                            path = target,
+                            modelId = model.id,
+                            modelName = model.name,
+                            modelSize = model.size,
+                            contextWindowTokens = model.effectiveContextWindowTokens,
+                            supportsAudioInput = model.supportsAudio,
+                            allowUnsafeOverride = unsafeOverride,
+                            forceReload = true,
+                            bundle = model.bundle
+                        )
+                    }
                 }
             } else {
                 mainViewModel.selectTextModel(target)
@@ -924,18 +968,20 @@ fun ChatScreen(
                 // When switching to a new model (!isAlreadySelected), LaunchedEffect(visibleTextModelPath, ...)
                 // fires once cleanly on the next frame; only init directly when re-tapping an unloaded selected model.
                 if (isAlreadySelected && !isModelReady) {
-                    val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) || InitCrashGuard.hasSuccessfulRetry(context, model.id)
-                    chatViewModel.initModel(
-                        path = target,
-                        modelId = model.id,
-                        modelName = model.name,
-                        modelSize = model.size,
-                        contextWindowTokens = model.effectiveContextWindowTokens,
-                        allowUnsafeOverride = unsafeOverride,
-                        bundle = model.bundle,
-                        deferLoad = false,
-                        forceReload = true
-                    )
+                    mainViewModel.confirmOrRunInitWithRamCheck(model) {
+                        val unsafeOverride = mainViewModel.unsafeInitOverrideIds.contains(model.id) || InitCrashGuard.hasSuccessfulRetry(context, model.id)
+                        chatViewModel.initModel(
+                            path = target,
+                            modelId = model.id,
+                            modelName = model.name,
+                            modelSize = model.size,
+                            contextWindowTokens = model.effectiveContextWindowTokens,
+                            allowUnsafeOverride = unsafeOverride,
+                            bundle = model.bundle,
+                            deferLoad = false,
+                            forceReload = true
+                        )
+                    }
                 }
             }
             selectedBitmap = null
@@ -1062,8 +1108,24 @@ fun ChatScreen(
         controllerRef
     }
     val voiceModeState by voiceConversationController.uiState.collectAsState()
-    DisposableEffect(voiceConversationController) {
+    DisposableEffect(context, voiceConversationController) {
+        val lifecycleOwner = context.findLifecycleOwner()
+        val pauseAudioObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (isRecordingAudio || recordingJob?.isActive == true) {
+                    recordingJob?.cancel()
+                    recordingController?.stop()
+                    isRecordingAudio = false
+                    isRecordingPaused = false
+                }
+                if (voiceConversationController.uiState.value.isOpen && !voiceConversationController.uiState.value.isMuted) {
+                    voiceConversationController.setMuted(true)
+                }
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(pauseAudioObserver)
         onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(pauseAudioObserver)
             if (chatViewModel.voiceStreamingObserver === voiceConversationController) {
                 chatViewModel.voiceStreamingObserver = null
             }
@@ -1344,6 +1406,8 @@ fun ChatScreen(
             val sid = activeHistorySessionId
             if (sid != null) {
                 if (effectiveSupportsAttachments) {
+                    chatViewModel.clearDraftContextIfActive("vision:$sid")
+                    chatViewModel.clearSessionDraft("vision:$sid")
                     visionViewModel.deleteChatSession(sid)
                 } else {
                     chatViewModel.deleteChatSession(sid)
@@ -2543,6 +2607,11 @@ fun ChatScreen(
                                     selectedAudioName = null
                                     selectedAudioBytes = null
                                     chatViewModel.clearDraftText()
+                                    if (effectiveSupportsAttachments) {
+                                        visionViewModel.currentSessionId.value?.let { visionSid ->
+                                            chatViewModel.rekeyDraftContext("vision:$visionSid")
+                                        }
+                                    }
                                 }
                             },
                             onStop = {
@@ -2788,7 +2857,15 @@ fun ChatScreen(
                 showHistory = false
             },
             onDeleteTextSession = chatViewModel::deleteChatSession,
-            onDeleteVisionSession = visionViewModel::deleteChatSession,
+            onDeleteVisionSession = { sessionId ->
+                val wasActive = visionCurrentSessionId == sessionId
+                chatViewModel.clearSessionDraft("vision:$sessionId")
+                if (wasActive) {
+                    activeHistoryChatType = null
+                    chatViewModel.clearDraftContextIfActive("vision:$sessionId")
+                }
+                visionViewModel.deleteChatSession(sessionId)
+            },
             onClearAll = { showClearConfirm = true },
             onDismiss = { showHistory = false },
             hazeState = hazeState,
@@ -6187,7 +6264,11 @@ private fun ComposerModelPicker(
                             expanded = false
                             when (model.status) {
                                 ModelStatus.Blocked -> {
-                                    blockedModelForDetails = model
+                                    if (model.loadRestriction?.category == com.shounak.localmeshai.models.LoadRestrictionCategory.DeviceCompatibility) {
+                                        onSelect(model)
+                                    } else {
+                                        blockedModelForDetails = model
+                                    }
                                 }
                                 ModelStatus.Failed -> {
                                     failedModelForDetails = model
@@ -7362,7 +7443,9 @@ private fun ChatBubble(
                                         }
                                     )
                                 }
-                                if (onRetry != null || !isRecoverableNotice) {
+                                val showRepoReportAction = !isRecoverableNotice &&
+                                    com.shounak.localmeshai.utils.ErrorClassifier.shouldAllowRepoReportForInlineError(effectiveError)
+                                if (onRetry != null || showRepoReportAction) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -7383,7 +7466,7 @@ private fun ChatBubble(
                                                 Text("Retry", style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
-                                        if (!isRecoverableNotice) {
+                                        if (showRepoReportAction) {
                                             OutlinedButton(
                                                 onClick = {
                                                     val reports = CrashReportManager.getAllReports(context)
@@ -8151,16 +8234,23 @@ internal fun ChatHistoryDrawer(
                             )
                         }
                     } else {
-                        LazyColumn(
+                        val sidebarListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                        ) {
+                        LazyColumn(
+                            state = sidebarListState,
+                            modifier = Modifier
+                                .fillMaxSize()
                                 .padding(horizontal = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             itemsIndexed(
                                 mergedSessions,
-                                key = { _, item -> "${item.type}_${item.id}" }
+                                key = { _, item -> "${item.type}_${item.id}" },
+                                contentType = { _, item -> item.type.name }
                             ) { _, item ->
                                 val selected = when (item) {
                                     is UnifiedChatSessionItem.TextSession -> item.id == currentTextSessionId && !isVisionModeActive
@@ -8170,51 +8260,55 @@ internal fun ChatHistoryDrawer(
                                 val rowShape = RoundedCornerShape(12.dp)
                                 var showHistoryMenu by remember(item.id) { mutableStateOf(false) }
                                 val haptics = LocalHapticFeedback.current
-                                val details = remember(item, historyQuery) {
-                                    when (item) {
-                                        is UnifiedChatSessionItem.TextSession -> {
-                                            val msgs = item.session.messages
-                                            val totalChars = msgs.sumOf { it.text.length }
-                                            val attachments = msgs.mapNotNull { it.documentName?.takeIf { n -> n.isNotBlank() } }.distinct()
-                                            val images = msgs.count { !it.imagePath.isNullOrBlank() }
-                                            val attachSummary = buildList {
-                                                if (attachments.isNotEmpty()) add("${attachments.size} file${if (attachments.size == 1) "" else "s"}")
-                                                if (images > 0) add("$images generated image${if (images == 1) "" else "s"}")
-                                            }.joinToString(", ").ifBlank { null }
-                                            com.shounak.localmeshai.features.ChatDetailsMetadata(
-                                                sessionId = item.id,
-                                                typeLabel = "Text Chat",
-                                                updatedAt = item.updatedAt,
-                                                messageCount = msgs.size,
-                                                userMessageCount = msgs.count { it.isUser },
-                                                assistantMessageCount = msgs.count { !it.isUser },
-                                                attachmentSummary = attachSummary,
-                                                estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
-                                            )
-                                        }
-                                        is UnifiedChatSessionItem.VisionSession -> {
-                                            val msgs = item.session.messages
-                                            val count = if (msgs.isNotEmpty()) msgs.size else listOf(item.session.question, item.session.answer).count { it.isNotBlank() }
-                                            val userCount = if (msgs.isNotEmpty()) msgs.count { it.isUser } else if (item.session.question.isNotBlank()) 1 else 0
-                                            val assistantCount = if (msgs.isNotEmpty()) msgs.count { !it.isUser } else if (item.session.answer.isNotBlank()) 1 else 0
-                                            val totalChars = if (msgs.isNotEmpty()) msgs.sumOf { it.text.length } else item.session.question.length + item.session.answer.length
-                                            val attachSummary = buildList {
-                                                if (!item.session.imagePath.isNullOrBlank() || msgs.any { !it.imagePath.isNullOrBlank() || it.bitmap != null }) add("Image")
-                                                if (!item.session.audioPath.isNullOrBlank() || msgs.any { !it.audioPath.isNullOrBlank() }) add("Audio")
-                                                if (!item.session.documentName.isNullOrBlank() || msgs.any { !it.documentName.isNullOrBlank() }) add("Document")
-                                            }.joinToString(", ").ifBlank { null }
-                                            com.shounak.localmeshai.features.ChatDetailsMetadata(
-                                                sessionId = item.id,
-                                                typeLabel = "Multimodal (Vision / Audio)",
-                                                updatedAt = item.updatedAt,
-                                                messageCount = count,
-                                                userMessageCount = userCount,
-                                                assistantMessageCount = assistantCount,
-                                                attachmentSummary = attachSummary,
-                                                estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
-                                            )
+                                val details = if (showHistoryMenu) {
+                                    remember(item, historyQuery) {
+                                        when (item) {
+                                            is UnifiedChatSessionItem.TextSession -> {
+                                                val msgs = item.session.messages
+                                                val totalChars = msgs.sumOf { it.text.length }
+                                                val attachments = msgs.mapNotNull { it.documentName?.takeIf { n -> n.isNotBlank() } }.distinct()
+                                                val images = msgs.count { !it.imagePath.isNullOrBlank() }
+                                                val attachSummary = buildList {
+                                                    if (attachments.isNotEmpty()) add("${attachments.size} file${if (attachments.size == 1) "" else "s"}")
+                                                    if (images > 0) add("$images generated image${if (images == 1) "" else "s"}")
+                                                }.joinToString(", ").ifBlank { null }
+                                                com.shounak.localmeshai.features.ChatDetailsMetadata(
+                                                    sessionId = item.id,
+                                                    typeLabel = "Text Chat",
+                                                    updatedAt = item.updatedAt,
+                                                    messageCount = msgs.size,
+                                                    userMessageCount = msgs.count { it.isUser },
+                                                    assistantMessageCount = msgs.count { !it.isUser },
+                                                    attachmentSummary = attachSummary,
+                                                    estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
+                                                )
+                                            }
+                                            is UnifiedChatSessionItem.VisionSession -> {
+                                                val msgs = item.session.messages
+                                                val count = if (msgs.isNotEmpty()) msgs.size else listOf(item.session.question, item.session.answer).count { it.isNotBlank() }
+                                                val userCount = if (msgs.isNotEmpty()) msgs.count { it.isUser } else if (item.session.question.isNotBlank()) 1 else 0
+                                                val assistantCount = if (msgs.isNotEmpty()) msgs.count { !it.isUser } else if (item.session.answer.isNotBlank()) 1 else 0
+                                                val totalChars = if (msgs.isNotEmpty()) msgs.sumOf { it.text.length } else item.session.question.length + item.session.answer.length
+                                                val attachSummary = buildList {
+                                                    if (!item.session.imagePath.isNullOrBlank() || msgs.any { !it.imagePath.isNullOrBlank() || it.bitmap != null }) add("Image")
+                                                    if (!item.session.audioPath.isNullOrBlank() || msgs.any { !it.audioPath.isNullOrBlank() }) add("Audio")
+                                                    if (!item.session.documentName.isNullOrBlank() || msgs.any { !it.documentName.isNullOrBlank() }) add("Document")
+                                                }.joinToString(", ").ifBlank { null }
+                                                com.shounak.localmeshai.features.ChatDetailsMetadata(
+                                                    sessionId = item.id,
+                                                    typeLabel = "Multimodal (Vision / Audio)",
+                                                    updatedAt = item.updatedAt,
+                                                    messageCount = count,
+                                                    userMessageCount = userCount,
+                                                    assistantMessageCount = assistantCount,
+                                                    attachmentSummary = attachSummary,
+                                                    estimatedTokens = (totalChars / 4).coerceAtLeast(if (totalChars > 0) 1 else 0)
+                                                )
+                                            }
                                         }
                                     }
+                                } else {
+                                    null
                                 }
 
                                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -8304,6 +8398,13 @@ internal fun ChatHistoryDrawer(
                                     }
                                 }
                             }
+                        }
+                        com.shounak.localmeshai.features.LazyListFastScrollbar(
+                            state = sidebarListState,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(vertical = 6.dp)
+                        )
                         }
                     }
 

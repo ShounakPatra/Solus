@@ -210,6 +210,13 @@ class LocalOpenAiServerService : Service() {
         )
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppSettings.getInstance(applicationContext).updateSettings { it.copy(localApiEnabled = false) }
+        stopHttpServer()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelfResult(startId)
+    }
+
     override fun onDestroy() {
         stopHttpServer()
         super.onDestroy()

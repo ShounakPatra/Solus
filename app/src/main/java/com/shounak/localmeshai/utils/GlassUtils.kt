@@ -616,6 +616,7 @@ fun GlassDropdownMenu(
     transformOrigin: TransformOrigin = TransformOrigin(0.14f, 0f),
     properties: PopupProperties = PopupProperties(focusable = false),
     centerUnderAnchor: Boolean = false,
+    tintColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -653,6 +654,22 @@ fun GlassDropdownMenu(
         label = "glass_dropdown_alpha"
     ) { isVisible -> if (isVisible) 1f else 0f }
 
+    val gradientColors = if (tintColor != null) {
+        val highBase = colors.surfaceContainerHigh.copy(alpha = 0.76f)
+        val midBase = colors.surfaceContainer.copy(alpha = 0.70f)
+        listOf(
+            tintColor.copy(alpha = 0.14f).compositeOver(highBase),
+            tintColor.copy(alpha = 0.08f).compositeOver(midBase),
+            tintColor.copy(alpha = 0.14f).compositeOver(highBase)
+        )
+    } else {
+        listOf(
+            colors.surfaceContainerHigh.copy(alpha = 0.96f),
+            colors.surfaceContainer.copy(alpha = 0.93f),
+            colors.surfaceContainerHigh.copy(alpha = 0.96f)
+        )
+    }
+
     val glassModifier = modifier
         .graphicsLayer {
             scaleX = menuScale
@@ -662,13 +679,7 @@ fun GlassDropdownMenu(
         }
         .clip(shape)
         .background(
-            brush = Brush.linearGradient(
-                listOf(
-                    colors.surfaceContainerHigh.copy(alpha = 0.96f),
-                    colors.surfaceContainer.copy(alpha = 0.93f),
-                    colors.surfaceContainerHigh.copy(alpha = 0.96f)
-                )
-            ),
+            brush = Brush.linearGradient(gradientColors),
             shape = shape
         )
         .border(

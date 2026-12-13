@@ -1,0 +1,65 @@
+name: Native Dependency Drift Check
+
+on:
+  schedule:
+    - cron: '15 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-drift:
+    name: Check Vendored C++ Upstream Drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out drift-audit metadata (sparse)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            app/src/main/cpp/CMakeLists.txt
+            tools/native_deps_manifest.json
+            tools/check_native_deps_drift.py
+
+      - name: Run drift audit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 tools/check_native_deps_drift.py \
+            --skip-local-dir-check \
+            --json-out drift-report.json \
+            --markdown-out drift-report.md
+          cat drift-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update tracking issue when behind upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DRIFTED=$(python3 -c "import json; print(json.load(open('drift-report.json'))['drifted'])")
+          if [ "$DRIFTED" != "True" ]; then
+            echo "All vendored native dependencies match upstream HEAD."
+            exit 0
+          fi
+
+          ISSUE_TITLE="[Native Deps] Vendored C++ dependencies behind upstream HEAD"
+          EXISTING_NUMBER=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --state open \
+            --search "\"${ISSUE_TITLE}\" in:title" \
+            --json number,title \
+            --jq ".[] | select(.title == \"${ISSUE_TITLE}\") | .number" | head -n1 || true)
+
+          if [ -n "$EXISTING_NUMBER" ]; then
+            gh issue edit "$EXISTING_NUMBER" \
+              --repo "${{ github.repository }}" \
+              --body-file drift-report.md
+            echo "Updated existing tracking issue #$EXISTING_NUMBER"
+          else
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$ISSUE_TITLE" \
+              --body-file drift-report.md
+            echo "Created new tracking issue for upstream drift"
+          fi

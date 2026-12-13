@@ -140,6 +140,56 @@ class OnnxImageGeneratorTest {
         assertTrue(failure!!.message.orEmpty().contains("OnnxImageGenerator"))
     }
 
+    @Test
+    fun `onnx_t2i interruptions are recoverable inline and never classified as crashes while genuine errors are preserved`() {
+        // Issue #87: SessionCodec interrupted placeholder or coroutine cancellation must never open crash report
+        assertTrue(
+            com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(
+                message = com.shounak.localmeshai.data.SessionCodec.INTERRUPTED_ERROR_MESSAGE
+            )
+        )
+        assertTrue(
+            com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(
+                throwable = InterruptedException("Thread interrupted")
+            )
+        )
+        assertTrue(
+            com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(
+                throwable = RuntimeException("wrapper", kotlinx.coroutines.CancellationException("chat switch"))
+            )
+        )
+        assertFalse(
+            com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(
+                throwable = IllegalStateException("ORT session allocation failed"),
+                message = "ORT session allocation failed"
+            )
+        )
+
+        // Cancelled / terminated ORT failure maps to CancellationException
+        val cancelledResult = runCatching {
+            OnnxImageGenerator.rethrowPreservingGenuineFailure(
+                t = IllegalStateException("Exiting due to terminate flag"),
+                cancelled = false,
+                isCoroutineActive = true,
+                cancelMessage = "Image generation cancelled"
+            )
+        }.exceptionOrNull()
+        assertTrue(cancelledResult is kotlinx.coroutines.CancellationException)
+
+        // Genuine failure preserves the exact original exception instance and stack trace
+        val original = IllegalStateException("Missing external initializer minit2i.onnx.data")
+        val genuineResult = runCatching {
+            OnnxImageGenerator.rethrowPreservingGenuineFailure(
+                t = original,
+                cancelled = false,
+                isCoroutineActive = true,
+                cancelMessage = "Image generation cancelled"
+            )
+        }.exceptionOrNull()
+        assertTrue(genuineResult === original)
+        assertFalse(com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(genuineResult, genuineResult?.message))
+    }
+
     private fun buildMinimalSingleGraphT2iOnnx(): ByteArray {
         val inputIds = valueInfo("input_ids", elemType = 7, dims = listOf(1L, 256L))
         val attentionMask = valueInfo("attention_mask", elemType = 7, dims = listOf(1L, 256L))

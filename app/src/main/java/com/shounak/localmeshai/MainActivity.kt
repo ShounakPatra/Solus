@@ -15,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material3.*
@@ -819,7 +821,10 @@ private fun RamWarningGlassDialog(
                 animatedCaustics = true
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.78f).dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -861,11 +866,12 @@ private fun RamWarningGlassDialog(
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
-                                text = "Available RAM right now: ${formatMemoryBytes(warning.availableRamBytes)}" +
-                                    if (warning.totalRamBytes > 0L) " (of ${formatMemoryBytes(warning.totalRamBytes)} total)" else "",
+                                text = "Available RAM now: ${formatMemoryBytes(warning.availableRamBytes)}" +
+                                    if (warning.reclaimableRamBytes > 0L) " (+~${formatMemoryBytes(warning.reclaimableRamBytes)} reclaimable)" else "" +
+                                    if (warning.totalRamBytes > 0L) " of ${formatMemoryBytes(warning.totalRamBytes)} total" else "",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = warnAccent,
                                 fontWeight = FontWeight.SemiBold
@@ -874,7 +880,7 @@ private fun RamWarningGlassDialog(
                                 Text(
                                     text = "Model size: ${formatMemoryBytes(warning.modelSizeBytes)}" +
                                         if (warning.estimatedRequiredBytes > warning.modelSizeBytes)
-                                            " • Runtime needs ~${formatMemoryBytes(warning.estimatedRequiredBytes)} free RAM"
+                                            " • Est. runtime RAM: ~${formatMemoryBytes(warning.estimatedRequiredBytes)}"
                                         else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
@@ -892,16 +898,16 @@ private fun RamWarningGlassDialog(
 
                     Text(
                         text = if (warning.isDownload) {
-                            "What may happen: Downloading uses storage only and will save the file, but loading this model while available RAM is below its size may cause severe lag, Android killing background apps, or Out-Of-Memory initialization failure."
+                            "What may happen: Downloading uses storage only and saves the model, but loading it later when model size exceeds available + reclaimable RAM may cause heavy lag, Android closing background apps, or Out-Of-Memory initialization failure."
                         } else {
-                            "What may happen: Loading a model larger than currently available RAM can freeze the UI, cause Android to terminate background apps or Solus (Out-Of-Memory), or fail native initialization."
+                            "What may happen: Android can free some extra RAM by compressing memory (zRAM) and closing cached background apps, but this model still exceeds estimated free + reclaimable RAM—so loading may freeze, kill Solus (Out-Of-Memory), or fail initialization."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurface
                     )
 
                     Text(
-                        text = "What to do next: Close heavy background apps to free RAM, lower context length in Settings → Model Profiles, or pick a smaller quantization (e.g. Q4_K_M / E2B).",
+                        text = "What to do next: Close heavy background apps to free RAM, lower context length in Settings → Model Profiles, or use a smaller quantization (e.g. Q4_K_M / E2B).",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )

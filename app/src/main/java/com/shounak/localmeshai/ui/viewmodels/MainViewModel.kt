@@ -909,6 +909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val modelName: String,
         val isDownload: Boolean,
         val availableRamBytes: Long,
+        val reclaimableRamBytes: Long,
         val totalRamBytes: Long,
         val modelSizeBytes: Long,
         val estimatedRequiredBytes: Long,
@@ -942,10 +943,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelName = modelName,
                 isDownload = isDownload,
                 availableRamBytes = assessment.availableRamBytes,
+                reclaimableRamBytes = assessment.reclaimableRamBytes,
                 totalRamBytes = assessment.totalRamBytes,
                 modelSizeBytes = assessment.modelSizeBytes,
                 estimatedRequiredBytes = assessment.estimatedRequiredBytes,
                 onProceed = onProceed
+            )
+        } else {
+            onProceed()
+        }
+    }
+
+    fun confirmOrRunInitWithRamCheck(model: ModelInfo, onProceed: () -> Unit) {
+        if (unsafeInitOverrideIds.contains(model.id)) {
+            onProceed()
+            return
+        }
+        val assessment = DeviceUtils.assessAvailableRamForModel(getApplication(), model, isDownload = false)
+        if (assessment.exceedsAvailableRam) {
+            _pendingRamWarning.value = PendingRamWarning(
+                modelId = model.id,
+                modelName = model.cleanDisplayName,
+                isDownload = false,
+                availableRamBytes = assessment.availableRamBytes,
+                reclaimableRamBytes = assessment.reclaimableRamBytes,
+                totalRamBytes = assessment.totalRamBytes,
+                modelSizeBytes = assessment.modelSizeBytes,
+                estimatedRequiredBytes = assessment.estimatedRequiredBytes,
+                onProceed = {
+                    if (!unsafeInitOverrideIds.contains(model.id)) unsafeInitOverrideIds.add(model.id)
+                    onProceed()
+                }
             )
         } else {
             onProceed()
@@ -1447,6 +1475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelName = model.cleanDisplayName,
                 isDownload = false,
                 availableRamBytes = ramAssessment?.availableRamBytes ?: 0L,
+                reclaimableRamBytes = ramAssessment?.reclaimableRamBytes ?: 0L,
                 totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
                 modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
                 estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
@@ -1519,6 +1548,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelName = model.cleanDisplayName,
                 isDownload = false,
                 availableRamBytes = ramAssessment?.availableRamBytes ?: 0L,
+                reclaimableRamBytes = ramAssessment?.reclaimableRamBytes ?: 0L,
                 totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
                 modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
                 estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
@@ -1571,17 +1601,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ++selectionRequestRevision
         val model = availableModels.firstOrNull { it.id == modelId } ?: return
         if (_unloadingModelIds.value.contains(modelId)) return
+        val isTextSelected = _selectedTextModelPath.value != null &&
+            (_selectedTextModelPath.value == model.localPath || _selectedTextModelPath.value == model.id || _selectedTextModelPath.value == modelId)
+        val isVisionSelected = _selectedVisionModelPath.value != null &&
+            (_selectedVisionModelPath.value == model.localPath || _selectedVisionModelPath.value == model.id || _selectedVisionModelPath.value == modelId)
+
+        val wasTextInitializing = isTextSelected && ModelRuntimeCoordinator.isInitializing(ModelRuntimeOwner.Chat)
+        val wasVisionInitializing = isVisionSelected && ModelRuntimeCoordinator.isInitializing(ModelRuntimeOwner.Vision)
+        val isTextRuntimeActive = isTextSelected && ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat)
+        val isVisionRuntimeActive = isVisionSelected && ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Vision)
+
+        if (isTextSelected) {
+            ModelRuntimeCoordinator.requestStop(ModelRuntimeOwner.Chat)
+        }
+        if (isVisionSelected) {
+            ModelRuntimeCoordinator.requestStop(ModelRuntimeOwner.Vision)
+        }
+        // Ejecting a model that is still initializing should immediately clear the UI selection
+        // instead of stalling on native C++/JNI load locks.
+        if (wasTextInitializing) {
+            _selectedTextModelPath.value = null
+            textSelectionRevision.incrementAndGet()
+            updateModel(modelId) { it.copy(errorMessage = null) }
+        }
+        if (wasVisionInitializing) {
+            _selectedVisionModelPath.value = null
+            visionSelectionRevision.incrementAndGet()
+            updateModel(modelId) { it.copy(errorMessage = null) }
+        }
+
         _unloadingModelIds.update { it + modelId }
         viewModelScope.launch {
             try {
-                val isTextSelected = _selectedTextModelPath.value != null &&
-                    (_selectedTextModelPath.value == model.localPath || _selectedTextModelPath.value == model.id || _selectedTextModelPath.value == modelId)
-                val isVisionSelected = _selectedVisionModelPath.value != null &&
-                    (_selectedVisionModelPath.value == model.localPath || _selectedVisionModelPath.value == model.id || _selectedVisionModelPath.value == modelId)
-
-                val isTextRuntimeActive = isTextSelected && ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Chat)
-                val isVisionRuntimeActive = isVisionSelected && ModelRuntimeCoordinator.isActive(ModelRuntimeOwner.Vision)
-
                 // 1. Text model handling
                 if (isTextSelected) {
                     val capturedChatRevision = textSelectionRevision.get()
@@ -1590,7 +1641,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (!isTextRuntimeActive) {
                         // Already unloaded in native runtime: clear selection if revision still matches
-                        if (textSelectionRevision.get() == capturedChatRevision) {
+                        if (!wasTextInitializing && textSelectionRevision.get() == capturedChatRevision) {
                             _selectedTextModelPath.value = null
                             textSelectionRevision.incrementAndGet()
                         }
@@ -1604,22 +1655,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         when (res) {
                             is com.shounak.localmeshai.ai.ShutdownResult.Success -> {
-                                if (textSelectionRevision.get() == capturedChatRevision) {
+                                if (!wasTextInitializing && textSelectionRevision.get() == capturedChatRevision) {
                                     _selectedTextModelPath.value = null
                                     textSelectionRevision.incrementAndGet()
                                 }
                                 updateModel(modelId) { it.copy(errorMessage = null) }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.TimedOut -> {
-                                val msg = "Eject timed out. Native engine did not respond within 10s. Please restart the app."
-                                android.util.Log.w("MainViewModel", "Chat eject timed out for $modelId")
-                                updateModel(modelId) { it.copy(errorMessage = msg) }
+                                if (!wasTextInitializing) {
+                                    val msg = "Eject timed out. Native engine did not respond within 10s. Please restart the app."
+                                    android.util.Log.w("MainViewModel", "Chat eject timed out for $modelId")
+                                    updateModel(modelId) { it.copy(errorMessage = msg) }
+                                }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.Failed -> {
-                                val err = res.error
-                                val msg = "Eject failed: ${err.message ?: err.toString()}"
-                                android.util.Log.e("MainViewModel", "Chat eject failed for $modelId: $msg", err)
-                                updateModel(modelId) { it.copy(errorMessage = msg) }
+                                if (!wasTextInitializing) {
+                                    val err = res.error
+                                    val msg = "Eject failed: ${err.message ?: err.toString()}"
+                                    android.util.Log.e("MainViewModel", "Chat eject failed for $modelId: $msg", err)
+                                    updateModel(modelId) { it.copy(errorMessage = msg) }
+                                }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.StaleNoOp -> {
                                 // A stale result must NEVER clear selection
@@ -1636,7 +1691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (!isVisionRuntimeActive) {
                         // Already unloaded in native runtime: clear selection if revision still matches
-                        if (visionSelectionRevision.get() == capturedVisionRevision) {
+                        if (!wasVisionInitializing && visionSelectionRevision.get() == capturedVisionRevision) {
                             _selectedVisionModelPath.value = null
                             visionSelectionRevision.incrementAndGet()
                         }
@@ -1650,27 +1705,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         when (res) {
                             is com.shounak.localmeshai.ai.ShutdownResult.Success -> {
-                                if (visionSelectionRevision.get() == capturedVisionRevision) {
+                                if (!wasVisionInitializing && visionSelectionRevision.get() == capturedVisionRevision) {
                                     _selectedVisionModelPath.value = null
                                     visionSelectionRevision.incrementAndGet()
                                 }
                                 updateModel(modelId) { it.copy(errorMessage = null) }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.TimedOut -> {
-                                val msg = "Eject timed out. Native vision engine did not respond within 10s. Please restart the app."
-                                android.util.Log.w("MainViewModel", "Vision eject timed out for $modelId")
-                                updateModel(modelId) { it.copy(errorMessage = msg) }
+                                if (!wasVisionInitializing) {
+                                    val msg = "Eject timed out. Native vision engine did not respond within 10s. Please restart the app."
+                                    android.util.Log.w("MainViewModel", "Vision eject timed out for $modelId")
+                                    updateModel(modelId) { it.copy(errorMessage = msg) }
+                                }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.Failed -> {
-                                val err = res.error
-                                val isMediaPipeRestart = err.message?.contains("restart", ignoreCase = true) == true
-                                val msg = if (isMediaPipeRestart) {
-                                    "Eject requires app restart: MediaPipe vision engine retains native session state."
-                                } else {
-                                    "Eject failed: ${err.message ?: err.toString()}"
+                                if (!wasVisionInitializing) {
+                                    val err = res.error
+                                    val isMediaPipeRestart = err.message?.contains("restart", ignoreCase = true) == true
+                                    val msg = if (isMediaPipeRestart) {
+                                        "Eject requires app restart: MediaPipe vision engine retains native session state."
+                                    } else {
+                                        "Eject failed: ${err.message ?: err.toString()}"
+                                    }
+                                    android.util.Log.e("MainViewModel", "Vision eject failed for $modelId: $msg", err)
+                                    updateModel(modelId) { it.copy(errorMessage = msg) }
                                 }
-                                android.util.Log.e("MainViewModel", "Vision eject failed for $modelId: $msg", err)
-                                updateModel(modelId) { it.copy(errorMessage = msg) }
                             }
                             is com.shounak.localmeshai.ai.ShutdownResult.StaleNoOp -> {
                                 // A stale result must NEVER clear selection
@@ -1758,6 +1817,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     modelName = model.cleanDisplayName,
                     isDownload = true,
                     availableRamBytes = assessment.availableRamBytes,
+                    reclaimableRamBytes = assessment.reclaimableRamBytes,
                     totalRamBytes = assessment.totalRamBytes,
                     modelSizeBytes = assessment.modelSizeBytes,
                     estimatedRequiredBytes = assessment.estimatedRequiredBytes,
@@ -1851,10 +1911,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 unsafeInitOverrideIds.remove(model.id)
-                if (model.isCustom) {
-                    DownloadController.getInstance(getApplication()).cancelDownload(model.id, retainStaging = true)
-                } else {
-                    DownloadController.getInstance(getApplication()).cancelDownload(model.id)
+                val retainStaging = model.isCustom &&
+                    model.status != ModelStatus.Failed &&
+                    model.errorMessage.isNullOrBlank()
+                DownloadController.getInstance(getApplication()).cancelDownload(model.id, retainStaging = retainStaging)
+                if (!retainStaging) {
+                    val latest = availableModels.firstOrNull { it.id == modelId }
+                    if (latest != null && latest.localPath == null && latest.status != ModelStatus.Available) {
+                        updateModel(modelId) {
+                            it.copy(
+                                status = ModelStatus.NotDownloaded,
+                                progress = 0f,
+                                downloadedBytes = 0L,
+                                totalBytes = if (it.totalBytes > 0L) it.totalBytes else -1L,
+                                bytesPerSecond = 0L,
+                                errorMessage = null,
+                                loadRestriction = null
+                            )
+                        }
+                    }
                 }
             } finally {
                 cancellingModelIds.remove(modelId)
@@ -1882,6 +1957,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     modelName = model.cleanDisplayName,
                     isDownload = true,
                     availableRamBytes = assessment.availableRamBytes,
+                    reclaimableRamBytes = assessment.reclaimableRamBytes,
                     totalRamBytes = assessment.totalRamBytes,
                     modelSizeBytes = assessment.modelSizeBytes,
                     estimatedRequiredBytes = assessment.estimatedRequiredBytes,

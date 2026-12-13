@@ -216,8 +216,9 @@ object NativeTombstoneParser {
     private val SIGNAL_LINE_REGEX = Regex(
         """(?i)(?:fatal\s+)?signal\s+\d+\s*\(([^)]+)\)(?:\s*,\s*code\s*-?\d+\s*\(([^)]+)\))?"""
     )
-    private val ABORT_MSG_REGEX = Regex("""(?m)^\s*Abort message:\s*'?([^\r\n']*)'?""")
+    private val ABORT_MSG_REGEX = Regex("""(?m)^\s*Abort message:\s*(?:'([^\r\n]+)'|([^\r\n]+?))\s*$""")
     private val CAUSE_MSG_REGEX = Regex("""(?m)^\s*Cause:\s*([^\r\n]+)""")
+    private val SELINUX_CONTEXT_REGEX = Regex("""^u:(?:r|object_r):[A-Za-z0-9_.,:-]+$""")
     private val BACKTRACE_FRAME_REGEX = Regex(
         """(?m)^\s*#(\d{1,3})\s+pc\s+([0-9a-fA-F]+)\s+(\S+)(.*)$"""
     )
@@ -239,6 +240,11 @@ object NativeTombstoneParser {
     private val GENERIC_SYSTEM_LIBS = setOf(
         "libc.so", "libdl.so", "libm.so", "libart.so", "libunwindstack.so", "libc++_shared.so", "liblog.so"
     )
+
+    internal fun isSeLinuxContext(value: String?): Boolean {
+        val trimmed = value?.trim()?.trim('\'') ?: return false
+        return trimmed.isNotEmpty() && SELINUX_CONTEXT_REGEX.matches(trimmed)
+    }
 
     fun readBoundedBytes(stream: InputStream?, maxBytes: Int = MAX_TRACE_BYTES): ByteArray {
         if (stream == null || maxBytes <= 0) return ByteArray(0)
@@ -297,8 +303,20 @@ object NativeTombstoneParser {
             signalFromStatusOrDescription(exitStatus, exitDescription, text)
         }
 
-        val rawAbort = ABORT_MSG_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
-            ?: CAUSE_MSG_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
+        val rawAbort = ABORT_MSG_REGEX.findAll(text)
+            .mapNotNull { match ->
+                (match.groupValues[1].ifBlank { match.groupValues[2] }).trim().takeIf {
+                    it.isNotBlank() && !isSeLinuxContext(it)
+                }
+            }
+            .firstOrNull()
+            ?: CAUSE_MSG_REGEX.findAll(text)
+                .mapNotNull { match ->
+                    match.groupValues[1].trim().takeIf {
+                        it.isNotBlank() && !isSeLinuxContext(it)
+                    }
+                }
+                .firstOrNull()
             ?: ""
         val abortMessage = CrashLogSanitizer.sanitize(rawAbort).take(240)
 
@@ -397,7 +415,10 @@ object NativeTombstoneParser {
 
     private fun buildFallbackSummary(exitStatus: Int, exitDescription: String?): NativeTombstoneSummary {
         val signal = signalFromStatusOrDescription(exitStatus, exitDescription, "")
-        val desc = CrashLogSanitizer.sanitize(exitDescription.orEmpty()).take(200)
+        val desc = CrashLogSanitizer.sanitize(exitDescription.orEmpty())
+            .takeIf { !isSeLinuxContext(it) }
+            .orEmpty()
+            .take(200)
         return NativeTombstoneSummary(
             signal = signal,
             abortMessage = desc,
@@ -409,15 +430,20 @@ object NativeTombstoneParser {
 
     private fun looksLikeText(bytes: ByteArray): Boolean {
         val sampleLen = minOf(bytes.size, 512)
+        if (sampleLen == 0) return true
         var printable = 0
+        var hasNewline = false
         for (i in 0 until sampleLen) {
             val b = bytes[i].toInt() and 0xFF
-            if (b == 0) return false
+            if (b < 0x20 && b != '\n'.code && b != '\r'.code && b != '\t'.code) {
+                return false
+            }
+            if (b == '\n'.code) hasNewline = true
             if (b in 0x20..0x7E || b == '\n'.code || b == '\r'.code || b == '\t'.code) {
                 printable++
             }
         }
-        return printable >= sampleLen * 0.80
+        return (hasNewline || sampleLen < 24) && printable >= sampleLen * 0.90
     }
 
     private fun extractPrintableAscii(bytes: ByteArray): String {
@@ -487,6 +513,7 @@ object NativeTombstoneParser {
             var funcName = ""
             var funcOffset = 0L
             var relPc = 0L
+            var absPc = 0L
             while (pos[0] < end) {
                 val tag = readVarint(buf, pos) ?: break
                 val field = (tag ushr 3).toInt()
@@ -497,23 +524,25 @@ object NativeTombstoneParser {
                     val str = buf.copyOfRange(pos[0], pos[0] + len).toString(Charsets.UTF_8)
                     pos[0] += len
                     when (field) {
-                        1 -> fileName = str
-                        2 -> funcName = str
+                        4 -> funcName = str
+                        6 -> fileName = str
                     }
                 } else if (wt == 0) {
                     val v = readVarint(buf, pos) ?: break
                     when (field) {
-                        3 -> funcOffset = v
-                        4 -> relPc = v
+                        1 -> relPc = v
+                        2 -> absPc = v
+                        5 -> funcOffset = v
                     }
                 } else if (!skipField(buf, pos, wt)) {
                     break
                 }
             }
+            val effectivePc = if (relPc != 0L) relPc else absPc
             val baseLib = CrashLogSanitizer.sanitize(fileName.substringAfterLast('/').substringAfterLast('\\'))
             if (baseLib.isBlank() && funcName.isBlank()) return null
             val idx = index.toString().padStart(2, '0')
-            val pcStr = relPc.toString(16).padStart(16, '0')
+            val pcStr = effectivePc.toString(16).padStart(16, '0')
             val sym = if (funcName.isNotBlank()) {
                 val safeFunc = CrashLogSanitizer.sanitize(funcName).take(60)
                 if (funcOffset > 0) " ($safeFunc+0x${funcOffset.toString(16)})" else " ($safeFunc)"
@@ -546,10 +575,16 @@ object NativeTombstoneParser {
             val field = (tag ushr 3).toInt()
             val wt = (tag and 0x07).toInt()
             when {
-                field == 5 && wt == 0 -> {
+                // Tombstone.tid = 6 (field 5 is pid)
+                field == 6 && wt == 0 -> {
                     crashTid = readVarint(bytes, pos) ?: -1L
                 }
-                field == 7 && wt == 2 -> {
+                // Tombstone.selinux_label = 8 (never treat as abort message)
+                field == 8 && wt == 2 -> {
+                    if (!skipField(bytes, pos, wt)) break
+                }
+                // Tombstone.signal_info = 10
+                field == 10 && wt == 2 -> {
                     val len = readVarint(bytes, pos)?.toInt() ?: break
                     if (len < 0 || pos[0] + len > bytes.size) break
                     val end = pos[0] + len
@@ -569,15 +604,20 @@ object NativeTombstoneParser {
                     }
                     pos[0] = end
                 }
-                field == 8 && wt == 2 -> {
+                // Tombstone.abort_message = 14
+                field == 14 && wt == 2 -> {
                     val len = readVarint(bytes, pos)?.toInt() ?: break
                     if (len < 0 || pos[0] + len > bytes.size) break
-                    abortMessage = CrashLogSanitizer.sanitize(
+                    val candidate = CrashLogSanitizer.sanitize(
                         bytes.copyOfRange(pos[0], pos[0] + len).toString(Charsets.UTF_8)
                     ).take(240)
+                    if (!isSeLinuxContext(candidate)) {
+                        abortMessage = candidate
+                    }
                     pos[0] += len
                 }
-                field == 9 && wt == 2 && abortMessage.isBlank() -> {
+                // Tombstone.causes = 15 (Cause.human_readable = 1)
+                field == 15 && wt == 2 && abortMessage.isBlank() -> {
                     val len = readVarint(bytes, pos)?.toInt() ?: break
                     if (len < 0 || pos[0] + len > bytes.size) break
                     val end = pos[0] + len
@@ -589,15 +629,19 @@ object NativeTombstoneParser {
                         if (cf == 1 && cwt == 2) {
                             val clen = readVarint(bytes, cp)?.toInt() ?: break
                             if (clen < 0 || cp[0] + clen > end) break
-                            abortMessage = CrashLogSanitizer.sanitize(
+                            val candidate = CrashLogSanitizer.sanitize(
                                 bytes.copyOfRange(cp[0], cp[0] + clen).toString(Charsets.UTF_8)
                             ).take(240)
+                            if (!isSeLinuxContext(candidate)) {
+                                abortMessage = candidate
+                            }
                             cp[0] += clen
                         } else if (!skipField(bytes, cp, cwt)) break
                     }
                     pos[0] = end
                 }
-                field == 10 && wt == 2 -> {
+                // Tombstone.threads = 16 (map<uint32, Thread>: key=1, value=2)
+                field == 16 && wt == 2 -> {
                     val len = readVarint(bytes, pos)?.toInt() ?: break
                     if (len < 0 || pos[0] + len > bytes.size) break
                     val end = pos[0] + len
@@ -759,10 +803,10 @@ object CompactCrashIssueBuilder {
         val breadcrumbLine = lines.firstOrNull { it.contains("**Pre-Native Breadcrumb:**") }
             ?.substringAfter("**Pre-Native Breadcrumb:**")?.trim()
         val liveBreadcrumb = NativeBreadcrumbStore.read(context)?.formatSummary()
-        val contextInfo = listOfNotNull(
-            modelLine?.takeIf { it.isNotBlank() },
-            breadcrumbLine?.takeIf { it.isNotBlank() } ?: liveBreadcrumb?.takeIf { it.isNotBlank() }
-        ).distinct().joinToString(" | ").ifBlank { "Runtime: idle" }
+        val contextInfo = mergeContextSegments(
+            breadcrumbLine?.takeIf { it.isNotBlank() } ?: liveBreadcrumb?.takeIf { it.isNotBlank() },
+            modelLine?.takeIf { it.isNotBlank() }
+        )
 
         val extractedCause = extractCrashCause(reportText, titleHint)
         val frames = extractTopFrames(reportText)
@@ -774,6 +818,26 @@ object CompactCrashIssueBuilder {
             crashCause = extractedCause,
             stackFrames = frames
         )
+    }
+
+    internal fun mergeContextSegments(vararg sources: String?): String {
+        val merged = linkedMapOf<String, String>()
+        sources.forEach { raw ->
+            if (raw.isNullOrBlank()) return@forEach
+            raw.split("|").forEach { segment ->
+                val trimmed = segment.trim()
+                if (trimmed.isBlank()) return@forEach
+                val key = trimmed.substringBefore(':', missingDelimiterValue = "")
+                    .trim()
+                    .lowercase(Locale.US)
+                    .takeIf { it.isNotEmpty() }
+                    ?: trimmed.lowercase(Locale.US)
+                if (!merged.containsKey(key)) {
+                    merged[key] = trimmed
+                }
+            }
+        }
+        return merged.values.joinToString(" | ").ifBlank { "Runtime: idle" }
     }
 
     private fun extractCrashCause(reportText: String, titleHint: String?): String {

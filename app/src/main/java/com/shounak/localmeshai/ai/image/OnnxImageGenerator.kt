@@ -17,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,6 +88,13 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     throw CancellationException("Image model loading cancelled")
                 }
                 provider
+            } catch (t: Throwable) {
+                OnnxImageGenerator.rethrowPreservingGenuineFailure(
+                    t = t,
+                    cancelled = cancelFlag.get(),
+                    isCoroutineActive = isActive,
+                    cancelMessage = "Image model loading cancelled"
+                )
             } finally {
                 activeCancelFlag.compareAndSet(cancelFlag, null)
             }
@@ -251,11 +259,12 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     inputs.values.forEach { tensor -> runCatching { tensor.close() } }
                 }
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                if (t.message?.contains("Terminate", ignoreCase = true) == true) {
-                    throw CancellationException("Image generation cancelled", t)
-                }
-                throw t
+                OnnxImageGenerator.rethrowPreservingGenuineFailure(
+                    t = t,
+                    cancelled = cancelFlag.get(),
+                    isCoroutineActive = isActive,
+                    cancelMessage = "Image generation cancelled"
+                )
             } finally {
                 if (releaseAfterGeneration) {
                     closeSessionLocked()
@@ -335,7 +344,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             }
         }
 
-        if (preferredBackend == "NPU" && npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE) {
+        if (preferredBackend == "NPU" &&
+            npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE &&
+            npuCapability.litertLm.status != com.shounak.localmeshai.ai.NpuBackendSupport.UNSUPPORTED_SOC
+        ) {
             val nnapiOpts = buildBaseSessionOptions(threads)
             val nnapiAdded = runCatching {
                 val noArg = nnapiOpts.javaClass.methods.firstOrNull { it.name == "addNnapi" && it.parameterCount == 0 }
@@ -455,6 +467,27 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             return instance ?: synchronized(this) {
                 instance ?: OnnxImageGenerator(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun isBusyIfInitialized(): Boolean {
+            val existing = instance ?: return false
+            return existing.sessionMutex.isLocked
+        }
+
+        internal fun rethrowPreservingGenuineFailure(
+            t: Throwable,
+            cancelled: Boolean,
+            isCoroutineActive: Boolean,
+            cancelMessage: String
+        ): Nothing {
+            if (t is CancellationException) throw t
+            if (t is java.util.concurrent.CancellationException || t is InterruptedException) {
+                throw CancellationException(cancelMessage, t)
+            }
+            if (cancelled || !isCoroutineActive || t.message?.contains("Terminate", ignoreCase = true) == true) {
+                throw CancellationException(cancelMessage, t)
+            }
+            throw t
         }
 
         fun releaseIfInitialized() {

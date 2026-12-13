@@ -29,6 +29,7 @@ import com.shounak.localmeshai.utils.ThinkingTextUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -609,10 +610,17 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             stableModelIdProvider = { currentModelId },
             modelPathProvider = { currentModelPath ?: currentLoadedIdentity?.modelPath.orEmpty() },
             loadOperationIdProvider = { activeLoadOperationId.orEmpty() },
+            isInitializingProvider = { _isInitializing.value },
             requestStop = {
+                initGeneration++
                 initJob?.cancel()
                 analysisJob?.cancel()
                 inferenceManager.cancelGeneration()
+                if (_isInitializing.value) {
+                    _isInitializing.value = false
+                    _isModelReady.value = false
+                    _sessionState.value = InferenceSessionState.Idle()
+                }
             }
         ) {
             withContext(Dispatchers.Main.immediate) { releaseModel(clearCoordinator = false) }
@@ -909,8 +917,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 ModelRuntimeCoordinator.withRuntime(ModelRuntimeOwner.Vision) {
                     ioMutex.withLock {
-                        // A newer init has been requested; drop this one silently.
-                        if (myGen != initGeneration) return@withLock
+                        // A newer init has been requested or cancelled; drop this one silently.
+                        if (myGen != initGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) return@withLock
                         AppCacheCleaner.clearAppCache(getApplication())
                         try {
                             inferenceManager.initialize(
@@ -925,7 +933,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 initialThinkingPreference = _thinkingMode.value
                             )
                             // Re-check after the (potentially long) native init.
-                            if (myGen != initGeneration) {
+                            if (myGen != initGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) {
                                 inferenceManager.close()
                                 return@withLock
                             }
@@ -1943,7 +1951,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 reasoningText = finalReasoningText,
                                 toolUses = inferenceManager.toolsUsedForRequest(requestId),
                                 emptyReason = execResult.emptyReason,
-                                responseFormatVersion = 1
+                                responseFormatVersion = 1,
+                                modelName = messages[assistantIndex].modelName ?: currentModelName.takeIf { it.isNotBlank() }
                             )
                             _lastInferenceTime.value = execResult.metrics?.decodeDurationMs ?: 0L
                             _tokensPerSecond.value = execResult.metrics?.decodeThroughputTokPerSec?.toFloat() ?: 0f
@@ -2003,6 +2012,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 progress = null,
                                 terminalStatus = RequestTerminalStatus.Stopped,
                                 attemptId = targetAttemptId,
+                                modelName = messages[assistantIndex].modelName ?: currentModelName.takeIf { it.isNotBlank() },
                                 requestId = requestId,
                                 userMessageId = userMessageId,
                                 responseFormatVersion = 1
@@ -2416,6 +2426,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     onFailure = { _error.value = "Couldn't delete chat: $it" },
                     onCommitted = { sessionId, cleanupPending ->
                         imageChatSessions.removeAll { it.id == sessionId }
+                        com.shounak.localmeshai.data.ChatDraftStore.get(getApplication()).clear("vision:$sessionId")
                         if (_currentSessionId.value == sessionId) {
                             _currentSessionId.value = null
                             resetRuntimeConversationBeforeNextAsk = true

@@ -1,0 +1,6 @@
+[submodule "app/src/main/cpp/third_party/stable-diffusion.cpp"]
+	path = app/src/main/cpp/third_party/stable-diffusion.cpp
+	url = https://github.com/leejet/stable-diffusion.cpp.git
+[submodule "app/src/main/cpp/vulkan-headers"]
+	path = app/src/main/cpp/vulkan-headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git

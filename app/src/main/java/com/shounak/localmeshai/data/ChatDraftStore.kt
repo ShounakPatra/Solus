@@ -8,6 +8,9 @@ interface ChatDraftStorage {
     fun load(key: String): String
     fun save(key: String, text: String)
     fun clear(key: String)
+    fun loadLastTarget(): String? = null
+    fun saveLastTarget(key: String) {}
+    fun clearLastTarget() {}
 }
 
 /**
@@ -26,12 +29,29 @@ class ChatDraftStore internal constructor(private val prefs: SharedPreferences) 
     }
 
     override fun clear(key: String) {
-        prefs.edit().remove(key).commit()
+        prefs.edit().apply {
+            remove(key)
+            if (loadLastTarget() == key) {
+                remove(LAST_DRAFT_TARGET_KEY)
+            }
+        }.commit()
+    }
+
+    override fun loadLastTarget(): String? =
+        prefs.getString(LAST_DRAFT_TARGET_KEY, null)?.takeIf { it.isNotBlank() }
+
+    override fun saveLastTarget(key: String) {
+        prefs.edit().putString(LAST_DRAFT_TARGET_KEY, key).commit()
+    }
+
+    override fun clearLastTarget() {
+        prefs.edit().remove(LAST_DRAFT_TARGET_KEY).commit()
     }
 
     companion object {
         /** Draft key used before a session exists, i.e. an unsaved new chat. */
         const val NEW_CHAT_DRAFT_KEY = "__new_chat_draft__"
+        const val LAST_DRAFT_TARGET_KEY = "__last_draft_target__"
 
         private const val PREFS_NAME = "chat_drafts"
 
@@ -68,17 +88,33 @@ class ChatDraftCoordinator(
     fun loadFor(sessionId: String?): String {
         activeKey = ChatDraftStore.keyFor(sessionId)
         if (isTemporaryChat()) return ""
-        return storage.load(activeKey)
+        val loaded = storage.load(activeKey)
+        if (loaded.isNotBlank()) {
+            storage.saveLastTarget(activeKey)
+        }
+        return loaded
     }
 
     /** Moves the active key after a session id is assigned, without reading or writing a draft. */
     fun rekey(sessionId: String?) {
-        activeKey = ChatDraftStore.keyFor(sessionId)
+        val previousKey = activeKey
+        val nextKey = ChatDraftStore.keyFor(sessionId)
+        activeKey = nextKey
+        if (!isTemporaryChat() && storage.loadLastTarget() == previousKey) {
+            if (storage.load(nextKey).isNotBlank()) {
+                storage.saveLastTarget(nextKey)
+            } else {
+                storage.clearLastTarget()
+            }
+        }
     }
 
     fun persist(text: String) {
         if (isTemporaryChat()) return
         storage.save(activeKey, text)
+        if (text.isNotBlank()) {
+            storage.saveLastTarget(activeKey)
+        }
     }
 
     fun clearActive() {
@@ -87,5 +123,16 @@ class ChatDraftCoordinator(
 
     fun clearSession(sessionId: String) {
         storage.clear(ChatDraftStore.keyFor(sessionId))
+    }
+
+    /** Returns the last chat key that still holds a non-blank draft, clearing stale pointers. */
+    fun peekLastRestorableTarget(): String? {
+        if (isTemporaryChat()) return null
+        val target = storage.loadLastTarget() ?: return null
+        if (storage.load(target).isBlank()) {
+            storage.clearLastTarget()
+            return null
+        }
+        return target
     }
 }

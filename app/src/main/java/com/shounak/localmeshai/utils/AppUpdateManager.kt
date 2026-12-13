@@ -370,6 +370,10 @@ object AppUpdateManager {
         apkFile: File,
         verifier: UpdateArtifactVerifier = UpdateArtifactVerifier(context)
     ): Boolean {
+        if (!com.shounak.localmeshai.BuildConfig.ALLOW_IN_APP_APK_INSTALL) {
+            Log.i("AppUpdateManager", "In-app APK installation is disabled in this distribution channel.")
+            return false
+        }
         return try {
             if (!apkFile.exists() || apkFile.length() == 0L) {
                 Log.w("AppUpdateManager", "APK file does not exist or is empty: ${apkFile.absolutePath}")

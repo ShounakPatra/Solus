@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -60,7 +61,8 @@ internal fun SlidingGlassTabs(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 16.dp,
-    verticalPadding: Dp = 10.dp
+    verticalPadding: Dp = 10.dp,
+    containerTintColor: Color? = null
 ) {
     require(tabs.isNotEmpty() && selectedIndex in tabs.indices)
     val visuals = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current
@@ -87,7 +89,7 @@ internal fun SlidingGlassTabs(
             .glassEffect(
                 hazeState = hazeState,
                 shape = RoundedCornerShape(cornerRadius),
-                tintColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f),
+                tintColor = containerTintColor ?: MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f),
                 borderAlpha = 0.28f
             )
             .padding(3.dp)

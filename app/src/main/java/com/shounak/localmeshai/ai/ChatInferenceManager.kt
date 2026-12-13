@@ -352,6 +352,18 @@ class ChatInferenceManager(context: Context) {
             )
 
             var selectedBackend = decision.selectedBackend
+            if (!allowUnsafeOverride) {
+                val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                    context = context,
+                    modelPath = file?.absolutePath ?: modelPath,
+                    modelSize = modelSize,
+                    bundle = bundle,
+                    format = ModelFormat.GGUF
+                )
+                if (!ramOk) {
+                    throw IllegalStateException(ramReason)
+                }
+            }
             var fallbackReason: String? = if (decision.isAuto && selectedBackend == LlamaBackend.CPU) decision.reason else null
             var engine = LlamaCppEngine(context)
 
@@ -784,6 +796,18 @@ class ChatInferenceManager(context: Context) {
                 }
             }
         } else {
+            if (!allowUnsafeOverride) {
+                val (ramOk, ramReason) = DeviceUtils.checkAvailableRamForModel(
+                    context = context,
+                    modelPath = resolvedModelPath,
+                    modelSize = modelSize,
+                    bundle = bundle,
+                    format = ModelFormat.MediaPipeTask
+                )
+                if (!ramOk) {
+                    throw IllegalStateException(ramReason)
+                }
+            }
             val mpLabel = initMediaPipe(resolvedModelPath, configuredContextWindow, pref)
             activeBackendDisplayName = mpLabel
         }

@@ -319,4 +319,106 @@ class VoiceControllerAndDecoderTest {
         )
         assertEquals(100, speechStep0)
     }
+
+    @Test
+    fun `muting during active LLM and TinyVoca playback pauses only listening and preserves completion without auto-resuming mic`() = runBlocking {
+        val ctx = testContextWithTempFiles()
+        val dispatchedItems = mutableListOf<QueuedVoiceSpeechItem>()
+        var abortedCount = 0
+        lateinit var controller: VoiceConversationController
+        controller = VoiceConversationController(
+            appContext = ctx,
+            hasChatModelReadyOrSelected = { true },
+            sendTranscriptToChat = { "req-mute" },
+            abortActiveChatTurn = { abortedCount++ },
+            ttsVoiceProvider = { "F2" },
+            ttsSpeedProvider = { 1.0f },
+            hfTokenProvider = { null },
+            sendDispatcher = Dispatchers.Unconfined
+        )
+        controller.setSessionOpenForTest(true)
+        controller.setSpeechDispatcherForTest { item ->
+            synchronized(dispatchedItems) { dispatchedItems.add(item) }
+        }
+
+        // Start turn -> Thinking phase
+        assertTrue(controller.submitCleanTranscriptForTurn("tell me a joke"))
+        assertEquals(VoiceModePhase.Thinking, controller.uiState.value.phase)
+
+        // Mute while LLM is still thinking: must NOT abort LLM or leave Thinking phase
+        controller.setMuted(true)
+        assertTrue(controller.uiState.value.isMuted)
+        assertTrue(controller.isCaptureLoopPausedForMute())
+        assertEquals(VoiceModePhase.Thinking, controller.uiState.value.phase)
+        assertEquals(0, abortedCount)
+
+        // Stream LLM tokens and finish turn while muted -> sentences must still queue cleanly
+        controller.onStreamingAnswerSnapshot("req-mute", "First muted sentence. ")
+        controller.onLlmTurnFinished(
+            requestId = "req-mute",
+            status = RequestTerminalStatus.Completed,
+            finalAnswerText = "First muted sentence. Second muted sentence.",
+            errorMessage = null
+        )
+
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (synchronized(dispatchedItems) { dispatchedItems.size } < 2 && System.currentTimeMillis() < deadline) {
+            delay(10L)
+        }
+        val items = synchronized(dispatchedItems) { dispatchedItems.toList() }
+        assertEquals(2, items.size)
+
+        // TinyVoca playback highlights advance captions and transition Thinking -> Speaking even while muted
+        val u1Prep = SpeechTextMapper.map(items[0].displayText)
+        val u1Utt = PhonemizedUtterance(
+            tokenIds = LongArray(u1Prep.words.size * 4) { 1L },
+            stress = LongArray(u1Prep.words.size * 4),
+            wordRanges = u1Prep.words.mapIndexed { idx, w -> PhonemizedWordRange(w, idx * 4, (idx + 1) * 4) },
+            sentenceDisplayStart = 0,
+            sentenceDisplayEnd = u1Prep.displayText.length
+        )
+        val timeline = SpeechTimelineBuilder.buildUtteranceSpans(
+            utterance = u1Utt,
+            durations = null,
+            audioSampleCount = 12_000L,
+            cumulativeSampleOffset = 0L,
+            utteranceId = items[0].utteranceId
+        )
+        val hl1 = TinyVocaManager.resolvePlaybackHighlightState(
+            timeline = timeline,
+            segments = listOf(PlaybackUtteranceSegment(0L, 12_000L, items[0].utteranceId)),
+            currentSample = 500L,
+            fallbackMessageId = items[0].utteranceId
+        ).second!!
+        controller.onTtsWordHighlightForSync(hl1)
+        assertEquals(VoiceModePhase.Speaking, controller.uiState.value.phase)
+        assertTrue(controller.uiState.value.isMuted)
+        assertEquals("First", controller.uiState.value.spokenDisplayText)
+
+        // Sustained speech frames while muted must NOT trigger barge-in or abort LLM/TTS
+        val speechFrame = FloatArray(512) { 0.3f }
+        repeat(8) {
+            val events = controller.processVadFrameAndDispatchForTest(speechFrame, speechProbability = 0.95f)
+            assertTrue(events.isEmpty())
+        }
+        assertEquals(0, abortedCount)
+        assertEquals(VoiceModePhase.Speaking, controller.uiState.value.phase)
+
+        // Complete all utterances while muted -> phase returns to Listening, captions preserved, mic stays muted
+        controller.onTtsUtteranceCompletedForSync(items[0].utteranceId)
+        controller.onTtsUtteranceCompletedForSync(items[1].utteranceId)
+        assertEquals(VoiceModePhase.Listening, controller.uiState.value.phase)
+        assertTrue(controller.uiState.value.isMuted)
+        assertTrue(controller.isCaptureLoopPausedForMute())
+        assertEquals("First muted sentence. Second muted sentence.", controller.uiState.value.spokenDisplayText)
+
+        // Unmuting re-enables VAD listening cleanly
+        controller.setMuted(false)
+        assertFalse(controller.uiState.value.isMuted)
+        assertFalse(controller.isCaptureLoopPausedForMute())
+        val postUnmuteEvents = controller.processVadFrameAndDispatchForTest(speechFrame, speechProbability = 0.95f)
+        assertTrue(postUnmuteEvents.contains(VadTurnEvent.SpeechStarted))
+
+        controller.destroy()
+    }
 }

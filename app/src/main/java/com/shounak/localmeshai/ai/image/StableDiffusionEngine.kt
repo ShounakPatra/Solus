@@ -334,6 +334,11 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
             }
         }
 
+        fun isBusyIfInitialized(): Boolean {
+            val existing = instance ?: return false
+            return existing.sessionMutex.isLocked
+        }
+
         fun releaseIfInitialized() {
             val existing = instance ?: return
             existing.cancelGeneration()

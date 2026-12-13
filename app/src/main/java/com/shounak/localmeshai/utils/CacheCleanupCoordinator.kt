@@ -5,10 +5,15 @@ import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.shounak.localmeshai.ai.image.OnnxImageGenerator
+import com.shounak.localmeshai.ai.image.StableDiffusionEngine
+import com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,6 +58,9 @@ class CacheCleanupCoordinator(
 
     private val mutex = Mutex()
     private val requestChannel = Channel<CleanupReason>(Channel.CONFLATED)
+    private val backgroundLock = Any()
+    private var isAppInBackground = false
+    private var backgroundUnloadJob: Job? = null
 
     init {
         scope.launch {
@@ -73,6 +81,7 @@ class CacheCleanupCoordinator(
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        onAppForegrounded()
         // App returned to foreground / reopened: only trigger if startup hydration is complete
         val startupCoordinator = com.shounak.localmeshai.data.StartupCoordinator.getInstance(context)
         if (startupCoordinator.isReady) {
@@ -82,7 +91,72 @@ class CacheCleanupCoordinator(
 
     override fun onStop(owner: LifecycleOwner) {
         // App went to background / closing
+        onAppBackgrounded()
         requestCleanup(CleanupReason.BackgroundClose)
+    }
+
+    /**
+     * Cancels any pending background idle-unload timer so warm runtimes stay loaded across
+     * quick app switches.
+     */
+    fun onAppForegrounded() {
+        synchronized(backgroundLock) {
+            isAppInBackground = false
+            backgroundUnloadJob?.cancel()
+            backgroundUnloadJob = null
+        }
+    }
+
+    /**
+     * Arms the background idle-unload policy using the user-configured [AppSettingsData.autoUnloadMinutes]
+     * timeout (default 5 min). Releasing native weights after background idle avoids OEM LMK
+     * kills while backgrounded; the trade-off is a cold reload (~1–5s) on the user's next turn.
+     * Never unloads while [ModelRuntimeCoordinator.isRuntimeBusy] or any image generator is active.
+     */
+    fun onAppBackgrounded(
+        timeoutMinutesOverride: Int? = null
+    ) {
+        val timeoutMinutes = timeoutMinutesOverride
+            ?: runCatching { AppSettings.getInstance(context).settings.value.autoUnloadMinutes }
+                .getOrDefault(AppSettings.DEFAULT_AUTO_UNLOAD_MINUTES)
+        synchronized(backgroundLock) {
+            isAppInBackground = true
+            if (timeoutMinutes <= 0) {
+                backgroundUnloadJob?.cancel()
+                backgroundUnloadJob = null
+                return
+            }
+            if (backgroundUnloadJob?.isActive == true) return
+            backgroundUnloadJob = scope.launch {
+                delay(timeoutMinutes * 60_000L)
+                runBackgroundIdleUnloadIfEligible()
+            }
+        }
+    }
+
+    internal suspend fun runBackgroundIdleUnloadIfEligible(
+        isBusyProvider: () -> Boolean = {
+            ModelRuntimeCoordinator.isRuntimeBusy.value ||
+                OnnxImageGenerator.isBusyIfInitialized() ||
+                StableDiffusionEngine.isBusyIfInitialized() ||
+                BonsaiImageGenerator.isBusyIfInitialized()
+        },
+        releaseAction: suspend () -> Unit = {
+            ModelRuntimeCoordinator.releaseAll()
+            OnnxImageGenerator.releaseIfInitialized()
+            StableDiffusionEngine.releaseIfInitialized()
+        }
+    ): Boolean {
+        val stillBackground = synchronized(backgroundLock) { isAppInBackground }
+        if (!stillBackground || isBusyProvider()) {
+            return false
+        }
+        Log.i(TAG, "Releasing idle native model runtimes after background idle timeout")
+        if (!isBusyProvider()) {
+            releaseAction()
+            return true
+        }
+        return false
     }
 
     fun requestCleanup(reason: CleanupReason) {

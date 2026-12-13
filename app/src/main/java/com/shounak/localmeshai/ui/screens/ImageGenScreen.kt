@@ -2647,7 +2647,9 @@ fun VisionChatBubble(
                                         MaterialTheme.colorScheme.onErrorContainer
                                     }
                                 )
-                                if (onRetry != null || !isRecoverableNotice) {
+                                val showRepoReportAction = !isRecoverableNotice &&
+                                    com.shounak.localmeshai.utils.ErrorClassifier.shouldAllowRepoReportForInlineError(effectiveError)
+                                if (onRetry != null || showRepoReportAction) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -2668,7 +2670,7 @@ fun VisionChatBubble(
                                                 Text("Retry", style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
-                                        if (!isRecoverableNotice) {
+                                        if (showRepoReportAction) {
                                             OutlinedButton(
                                                 onClick = {
                                                     val reports = CrashReportManager.getAllReports(context)

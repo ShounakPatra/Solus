@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "name": "llama.cpp",
+      "local_path": "app/src/main/cpp/llama.cpp",
+      "upstream_repo": "ggml-org/llama.cpp",
+      "upstream_url": "https://github.com/ggml-org/llama.cpp.git",
+      "pinned_sha": "5cdadfc326163ed1fa66cf609fb1761f7928900c",
+      "pinned_date": "2026-10-14T15:31:53Z",
+      "pinned_ref": "SOLUS_LLAMA_UPSTREAM_COMMIT in app/src/main/cpp/CMakeLists.txt",
+      "cmake_pin_var": "SOLUS_LLAMA_UPSTREAM_COMMIT",
+      "pin_confidence": "exact_cmake_pin",
+      "tracking_mode": "vendored_in_tree",
+      "tracked_files": 3764,
+      "size_mib": 96.84,
+      "local_patches_note": "Carries downstream Solus patches after sync commit 9dc939a9 (e.g. 3aaab7ab CodeQL fixes, b0fa4cc5 webui deps, 3ec88827/7fa663fd/098f9d87)."
+    },
+    {
+      "name": "stable-diffusion.cpp",
+      "local_path": "app/src/main/cpp/third_party/stable-diffusion.cpp",
+      "upstream_repo": "leejet/stable-diffusion.cpp",
+      "upstream_url": "https://github.com/leejet/stable-diffusion.cpp.git",
+      "pinned_sha": "825c96f06ddbe1611a128b9365cac15383deb20c",
+      "pinned_date": "2026-12-06T05:46:26Z",
+      "pinned_ref": "Matched via include/stable-diffusion.h + CMakeLists.txt blobs prior to 2026-12-07 import (e8e009c4)",
+      "cmake_pin_var": null,
+      "pin_confidence": "header_and_cmake_match_window",
+      "tracking_mode": "git_submodule",
+      "tracked_files": 4919,
+      "size_mib": 295.90,
+      "local_patches_note": "Full upstream checkout tracked in e8e009c4; close child commit up to 2026-12-07 possible if header/CMakeLists were unchanged."
+    },
+    {
+      "name": "Vulkan-Headers",
+      "local_path": "app/src/main/cpp/vulkan-headers",
+      "upstream_repo": "KhronosGroup/Vulkan-Headers",
+      "upstream_url": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "pinned_sha": "6802bb4733b63ed5efd3adb308a6c885ef180ea1",
+      "pinned_date": "2026-09-18T00:47:48Z",
+      "pinned_ref": "v1.4.363 (VK_HEADER_VERSION 363; include/ git tree SHA 73f5f634 matches byte-for-byte)",
+      "cmake_pin_var": null,
+      "pin_confidence": "exact_include_tree_match",
+      "tracking_mode": "git_submodule",
+      "tracked_files": 89,
+      "size_mib": 41.06,
+      "local_patches_note": "include/ subtree matches KhronosGroup/Vulkan-Headers v1.4.363 identically."
+    },
+    {
+      "name": "SPIRV-Headers",
+      "local_path": "app/src/main/cpp/spirv-headers",
+      "upstream_repo": "KhronosGroup/SPIRV-Headers",
+      "upstream_url": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+      "pinned_sha": "86f980c731e62ae4eaf383d320449d71687936bf",
+      "pinned_date": "2026-10-02T19:57:46Z",
+      "pinned_ref": "Latest commit matching include/ git tree SHA 0b1438ab before 9dc939a9 (2026-10-18)",
+      "cmake_pin_var": null,
+      "pin_confidence": "exact_include_tree_match",
+      "tracking_mode": "vendored_in_tree",
+      "tracked_files": 122,
+      "size_mib": 4.11,
+      "local_patches_note": "include/ subtree matches KhronosGroup/SPIRV-Headers commit 86f980c731 identically."
+    }
+  ]
+}
