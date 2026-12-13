@@ -39,6 +39,7 @@ jobs:
 
       - name: Provision pinned NDK, CMake, and host shader tooling
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/packages_microsoft*
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build glslang-tools libvulkan-dev
           ANDROID_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -280,17 +281,30 @@ jobs:
           AVDMANAGER="$(dirname "$(which sdkmanager)")/avdmanager"
           echo "no" | "$AVDMANAGER" create avd --force --name solus_arm64 --package "$SYS_IMG"
           mkdir -p build/reports/androidTests
-          nohup "${ANDROID_HOME}/emulator/emulator" -avd solus_arm64 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > build/reports/androidTests/emulator.log 2>&1 &
-          echo "EMULATOR_PID=$!" >> "$GITHUB_ENV"
-          adb wait-for-device
+          EMULATOR_BIN="${ANDROID_HOME}/emulator/emulator"
+          nohup "$EMULATOR_BIN" -avd solus_arm64 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > build/reports/androidTests/emulator.log 2>&1 &
+          EMULATOR_PID=$!
+          echo "EMULATOR_PID=$EMULATOR_PID" >> "$GITHUB_ENV"
+          BOOTED=0
           for i in $(seq 1 90); do
-            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "ERROR: Emulator process exited prematurely (iteration $i):" >&2
+              cat build/reports/androidTests/emulator.log >&2 || true
+              exit 1
+            fi
+            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             if [ "$BOOT" = "1" ]; then
               echo "Emulator booted in $((i * 2))s"
+              BOOTED=1
               break
             fi
             sleep 2
           done
+          if [ "$BOOTED" != "1" ]; then
+            echo "ERROR: Timed out waiting for emulator boot after 180s:" >&2
+            cat build/reports/androidTests/emulator.log >&2 || true
+            exit 1
+          fi
           adb shell settings put global window_animation_scale 0 || true
           adb shell settings put global transition_animation_scale 0 || true
           adb shell settings put global animator_duration_scale 0 || true
