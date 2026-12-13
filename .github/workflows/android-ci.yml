@@ -189,7 +189,7 @@ jobs:
     name: Run instrumentation tests (arm64-v8a)
     needs: [detect_changes]
     if: needs.detect_changes.outputs.run_instrumentation == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: '1.90.0'
@@ -223,25 +223,36 @@ jobs:
 
       - name: Provision Android SDK, NDK, and arm64-v8a emulator image
         run: |
-          ANDROID_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$ANDROID_ROOT" ] || [ ! -d "$ANDROID_ROOT" ]; then
-            ANDROID_ROOT="$HOME/Library/Android/sdk"
-          fi
+          ANDROID_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+          mkdir -p "$ANDROID_ROOT"
+          export ANDROID_HOME="$ANDROID_ROOT"
+          export ANDROID_SDK_ROOT="$ANDROID_ROOT"
           echo "ANDROID_HOME=$ANDROID_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_ROOT" >> "$GITHUB_ENV"
+
           SDKMANAGER=$(find "$ANDROID_ROOT" -name sdkmanager -type f 2>/dev/null | head -n1 || true)
           if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(which sdkmanager)"
+            SDKMANAGER=$(command -v sdkmanager || true)
           fi
+          if [ -z "$SDKMANAGER" ]; then
+            brew install --cask android-commandlinetools
+            SDKMANAGER=$(find /opt/homebrew /usr/local "$ANDROID_ROOT" -name sdkmanager -type f 2>/dev/null | head -n1 || true)
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager could not be located after Homebrew install." >&2
+            exit 1
+          fi
+          echo "Using SDKMANAGER=$SDKMANAGER (ANDROID_HOME=$ANDROID_ROOT)"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "${ANDROID_ROOT}/platform-tools" >> "$GITHUB_PATH"
           echo "${ANDROID_ROOT}/emulator" >> "$GITHUB_PATH"
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          bash tools/install-android-sdk.sh "$SDKMANAGER" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35"
-          SYS_IMG="system-images;android-35;default;arm64-v8a"
-          if ! bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG"; then
-            SYS_IMG="system-images;android-35;google_apis;arm64-v8a"
-            bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --licenses >/dev/null 2>&1 || true
+          bash tools/install-android-sdk.sh "$SDKMANAGER" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35" "--sdk_root=$ANDROID_ROOT"
+          SYS_IMG="system-images;android-35;google_apis;arm64-v8a"
+          if ! bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"; then
+            SYS_IMG="system-images;android-35;aosp_atd;arm64-v8a"
+            bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"
           fi
           echo "SYS_IMG=$SYS_IMG" >> "$GITHUB_ENV"
 
@@ -254,7 +265,7 @@ jobs:
       - name: Boot arm64-v8a Android emulator
         run: |
           AVDMANAGER="$(dirname "$(which sdkmanager)")/avdmanager"
-          echo "no" | "$AVDMANAGER" create avd --force --name solus_arm64 --package "$SYS_IMG" --abi arm64-v8a
+          echo "no" | "$AVDMANAGER" create avd --force --name solus_arm64 --package "$SYS_IMG"
           mkdir -p build/reports/androidTests
           nohup "${ANDROID_HOME}/emulator/emulator" -avd solus_arm64 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > build/reports/androidTests/emulator.log 2>&1 &
           echo "EMULATOR_PID=$!" >> "$GITHUB_ENV"
