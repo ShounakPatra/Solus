@@ -37,19 +37,23 @@ internal object RepositoryFileDownloads {
     fun interruptQueued(context: Context, reason: String) {
         interruptPending(reason)
         queue(context).listFiles().orEmpty().filter { it.extension == "json" }.forEach { file ->
-            runCatching {
+            try {
                 val batch = JSONObject(file.readText())
                 val files = batch.getJSONArray("files")
                 for (i in 0 until files.length()) {
                     val key = RepositoryFileTransfer.key(batch.getString("repo"), batch.getString("revision"), files.getJSONObject(i).getString("path"))
                     if (mutableStates.value[key]?.localPath == null) update(key, RepositoryFileDownloadState(reason))
                 }
+            } catch (_: Exception) {
             }
         }
     }
     fun resumePending(context: Context) {
         if (queue(context).listFiles().orEmpty().none { it.extension == "json" }) return
-        runCatching { ContextCompat.startForegroundService(context, Intent(context, RepositoryFileDownloadService::class.java)) }
+        try {
+            ContextCompat.startForegroundService(context, Intent(context, RepositoryFileDownloadService::class.java))
+        } catch (_: Exception) {
+        }
     }
     fun cancel(context: Context) {
         context.startService(Intent(context, RepositoryFileDownloadService::class.java).setAction(RepositoryFileDownloadService.ACTION_CANCEL))

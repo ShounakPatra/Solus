@@ -257,8 +257,14 @@ class PcmRecorder(
                     }
                 }
             } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
+                try {
+                    recorder.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    recorder.release()
+                } catch (_: Throwable) {
+                }
                 activeRecorder = null
                 state = PcmRecorderState.STOPPED
             }

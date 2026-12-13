@@ -1,6 +1,14 @@
 name: Native Dependency Drift Check
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-deps-drift.yml'
+      - '.gitmodules'
+      - 'app/src/main/cpp/CMakeLists.txt'
+      - 'tools/check_native_deps_drift.py'
+      - 'tools/native_deps_manifest.json'
   schedule:
     - cron: '15 4 * * 1'
   workflow_dispatch:
@@ -34,6 +42,7 @@ jobs:
           cat drift-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update tracking issue when behind upstream
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

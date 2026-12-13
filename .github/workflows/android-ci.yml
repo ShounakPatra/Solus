@@ -189,7 +189,7 @@ jobs:
     name: Run instrumentation tests (arm64-v8a)
     needs: [detect_changes]
     if: needs.detect_changes.outputs.run_instrumentation == 'true'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: '1.90.0'
