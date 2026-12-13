@@ -27,7 +27,7 @@ This file provides repository context, toolchain rules, and verification standar
 - `app/src/test/` — JVM unit tests (`testDebugUnitTest`) and host C++ tests (`app/src/test/cpp/`)
 - `app/src/androidTest/` — Instrumentation tests (`arm64-v8a`, model-free tests run unconditionally; external-weight tests guard with `assumeTrue`)
 - `tools/` — Release packaging, APK size gate (`apk_size_report.py`), native build metadata helpers, native drift audit (`check_native_deps_drift.py` + `native_deps_manifest.json`) and Python unit tests
-- `.github/workflows/` — `android-ci.yml` (`verify` + `instrumentation` on `macos-26` `arm64-v8a`), `native-deps-drift.yml` (weekly upstream pin check), `upload-apk-to-release.yml`
+- `.github/workflows/` — `android-ci.yml` (`verify` on `ubuntu-24.04` every push/PR + manual `workflow_dispatch` `instrumentation` on `macos-26` `arm64-v8a`), `native-deps-drift.yml` (weekly upstream pin check), `upload-apk-to-release.yml`
 
 ---
 
