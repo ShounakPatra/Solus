@@ -49,9 +49,10 @@ This file provides repository context, toolchain rules, and verification standar
 
 ## 3. Verification Commands
 
-Ensure submodules are initialized if working from a fresh clone:
+Ensure submodules (including `stable-diffusion.cpp`'s nested `ggml` submodule) are initialized if working from a fresh clone:
 ```bash
 git submodule update --init --depth 1
+git -C app/src/main/cpp/third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
 ```
 
 Standard verification suite:

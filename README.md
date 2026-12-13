@@ -160,8 +160,10 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 Solus is built with **Kotlin 2.5.0** (AGP `9.5.3`, Jetpack Compose BOM `2026.06.01`, Haze `1.7.3`, `latexRenderer` `1.8.0`), **Rust 1.90.0** (in-tree Cargo workspace: `solus_candle`, `solus-rag-rs`, `solus-ai-rs`), and **C/C++17** (`llama.cpp` + `GGML_VULKAN` + `stable-diffusion.cpp` submodule), using **Gradle 9.9.2**, **Android SDK 37**, **NDK 28.2.13676358**, and **CMake 3.22.1**.
 
 ```bash
-git clone --recurse-submodules https://github.com/ShounakPatra/Solus.git
+git clone https://github.com/ShounakPatra/Solus.git
 cd Solus
+git submodule update --init --depth 1
+git -C app/src/main/cpp/third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
 rustup target add aarch64-linux-android
 
 ./gradlew testDebugUnitTest
@@ -169,11 +171,7 @@ rustup target add aarch64-linux-android
 ./gradlew assembleDebug
 ```
 
-If you already cloned without `--recurse-submodules`, fetch the pinned C++ submodules (`stable-diffusion.cpp` and `vulkan-headers`) with:
-
-```bash
-git submodule update --init --depth 1
-```
+If you need to re-fetch the pinned C++ submodules (`stable-diffusion.cpp` + nested `ggml`, and `vulkan-headers`) later, run the two `git submodule update` commands above (avoid cloning `thirdparty/cutlass`, which is unused and exceeds Windows' default path-length limit).
 
 On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](tools/prepare-native-tools.ps1) and [tools/build-candle.ps1](tools/build-candle.ps1)). For a signed release build with your local `keystore.properties`:
 
