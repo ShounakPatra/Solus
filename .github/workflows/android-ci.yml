@@ -234,10 +234,12 @@ jobs:
             echo "ANDROID_HOME=$ANDROID_ROOT" >> "$GITHUB_ENV"
             echo "ANDROID_SDK_ROOT=$ANDROID_ROOT" >> "$GITHUB_ENV"
 
-            SDKMANAGER=$(find "$ANDROID_ROOT" -name sdkmanager \( -type f -o -type l \) 2>/dev/null | head -n1 || true)
-            if [ -z "$SDKMANAGER" ]; then
-              brew install --cask android-commandlinetools || true
-              SDKMANAGER=$(find "$ANDROID_ROOT" /opt/homebrew /usr/local -name sdkmanager \( -type f -o -type l \) 2>/dev/null | grep '/bin/sdkmanager$' | head -n1 || true)
+            SDKMANAGER=""
+            if [ -d "$ANDROID_ROOT/cmdline-tools" ]; then
+              CANDIDATE=$(find "$ANDROID_ROOT/cmdline-tools" -name sdkmanager \( -type f -o -type l \) 2>/dev/null | sort | head -n1 || true)
+              if [ -n "$CANDIDATE" ] && "$CANDIDATE" --sdk_root="$ANDROID_ROOT" --version >/dev/null 2>&1; then
+                SDKMANAGER="$CANDIDATE"
+              fi
             fi
             if [ -z "$SDKMANAGER" ]; then
               curl -fsSL "https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip" -o /tmp/cmdline-tools.zip
@@ -248,8 +250,8 @@ jobs:
               rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-extract
               SDKMANAGER="$ANDROID_ROOT/cmdline-tools/latest/bin/sdkmanager"
             fi
-            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-              echo "ERROR: sdkmanager could not be located." >&2
+            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ] || ! "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --version; then
+              echo "ERROR: modern cmdline-tools sdkmanager could not run on this JDK." >&2
               exit 1
             fi
             echo "Resolved SDKMANAGER=$SDKMANAGER"
@@ -257,15 +259,12 @@ jobs:
             echo "${ANDROID_ROOT}/platform-tools" >> "$GITHUB_PATH"
             echo "${ANDROID_ROOT}/emulator" >> "$GITHUB_PATH"
 
-            yes | "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --licenses >/dev/null 2>&1 || true
-            bash tools/install-android-sdk.sh "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35" || \
-              bash tools/install-android-sdk.sh "$SDKMANAGER" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35"
+            "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --licenses < <(yes) >/dev/null 2>&1 || true
+            bash tools/install-android-sdk.sh "$SDKMANAGER" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35" "--sdk_root=$ANDROID_ROOT"
             SYS_IMG="system-images;android-35;google_apis;arm64-v8a"
-            if ! bash tools/install-android-sdk.sh "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" "$SYS_IMG" && \
-               ! bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG"; then
+            if ! bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"; then
               SYS_IMG="system-images;android-35;aosp_atd;arm64-v8a"
-              bash tools/install-android-sdk.sh "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" "$SYS_IMG" || \
-                bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG"
+              bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"
             fi
             echo "SYS_IMG=$SYS_IMG" >> "$GITHUB_ENV"
           } 2>&1 | tee build/reports/androidTests/sdk-setup.log
@@ -303,7 +302,9 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/reports/androidTests
-          adb logcat -d > build/reports/androidTests/logcat.txt || true
+          if command -v adb >/dev/null 2>&1 && adb get-state >/dev/null 2>&1; then
+            adb logcat -d > build/reports/androidTests/logcat.txt || true
+          fi
 
       - name: Upload instrumentation report and logcat on failure
         if: failure()
