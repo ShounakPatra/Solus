@@ -18,7 +18,7 @@ jobs:
   verify:
     name: Test, lint, and build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.90.0'
 
@@ -191,7 +191,7 @@ jobs:
     needs: [detect_changes]
     if: needs.detect_changes.outputs.run_instrumentation == 'true'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.90.0'
 
@@ -262,9 +262,9 @@ jobs:
 
             "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --licenses < <(yes) >/dev/null 2>&1 || true
             bash tools/install-android-sdk.sh "$SDKMANAGER" "ndk;28.2.13676358" "cmake;3.22.1" "platform-tools" "emulator" "platforms;android-35" "--sdk_root=$ANDROID_ROOT"
-            SYS_IMG="system-images;android-35;google_apis;arm64-v8a"
+            SYS_IMG="system-images;android-35;aosp_atd;arm64-v8a"
             if ! bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"; then
-              SYS_IMG="system-images;android-35;aosp_atd;arm64-v8a"
+              SYS_IMG="system-images;android-35;google_apis;arm64-v8a"
               bash tools/install-android-sdk.sh "$SDKMANAGER" "$SYS_IMG" "--sdk_root=$ANDROID_ROOT"
             fi
             echo "SYS_IMG=$SYS_IMG" >> "$GITHUB_ENV"
@@ -282,11 +282,14 @@ jobs:
           echo "no" | "$AVDMANAGER" create avd --force --name solus_arm64 --package "$SYS_IMG"
           mkdir -p build/reports/androidTests
           EMULATOR_BIN="${ANDROID_HOME}/emulator/emulator"
-          nohup "$EMULATOR_BIN" -avd solus_arm64 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > build/reports/androidTests/emulator.log 2>&1 &
+          # GitHub-hosted macos-26 runners run inside VMs without nested Hypervisor.framework (HVF error: HV_UNSUPPORTED),
+          # so use stripped aosp_atd with QEMU software TCG (-accel off) while keeping arm64-v8a and app code untouched.
+          export ANDROID_I_WANT_MY_TCG=yes
+          nohup "$EMULATOR_BIN" -avd solus_arm64 -no-window -no-audio -no-boot-anim -no-snapshot -accel off -gpu swiftshader_indirect -memory 3072 > build/reports/androidTests/emulator.log 2>&1 &
           EMULATOR_PID=$!
           echo "EMULATOR_PID=$EMULATOR_PID" >> "$GITHUB_ENV"
           BOOTED=0
-          for i in $(seq 1 90); do
+          for i in $(seq 1 240); do
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
               echo "ERROR: Emulator process exited prematurely (iteration $i):" >&2
               cat build/reports/androidTests/emulator.log >&2 || true
@@ -294,14 +297,14 @@ jobs:
             fi
             BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             if [ "$BOOT" = "1" ]; then
-              echo "Emulator booted in $((i * 2))s"
+              echo "Emulator booted in $((i * 3))s"
               BOOTED=1
               break
             fi
-            sleep 2
+            sleep 3
           done
           if [ "$BOOTED" != "1" ]; then
-            echo "ERROR: Timed out waiting for emulator boot after 180s:" >&2
+            echo "ERROR: Timed out waiting for emulator boot after 720s:" >&2
             cat build/reports/androidTests/emulator.log >&2 || true
             exit 1
           fi
