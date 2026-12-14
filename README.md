@@ -11,19 +11,19 @@
 **v7.0.8 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/latest" title="Download Solus from GitHub">
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk" title="Download Solus v7.0.8 APK from GitHub">
     <img src="https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.8" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Get Solus from <a href="https://github.com/ShounakPatra/Solus/releases/latest">GitHub Releases</a>.</sub>
+<sub>Get Solus v7.0.8 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8">GitHub Releases</a>.</sub>
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases/latest"><img src="https://img.shields.io/badge/version-v7.0.8-0EA5E9?style=flat-square" alt="Version v7.0.8" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8"><img src="https://img.shields.io/badge/version-v7.0.8-0EA5E9?style=flat-square" alt="Version v7.0.8" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -102,7 +102,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## Get started in 60 seconds
 
-1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/latest) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching `.sha256` checksum in release assets.
+1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk.sha256) in [v7.0.8 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8).
 2. **Download a model** inside **Models** (try **Gemma 3 270M** for instant low-RAM testing, **Llama 3.2 1B / Qwen3.5 4B** for daily chat, or **Gemma 4 E2B IT** for vision & audio) — or tap **+ Add model** to import any Hugging Face repo, direct URL, or local phone file.
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).
