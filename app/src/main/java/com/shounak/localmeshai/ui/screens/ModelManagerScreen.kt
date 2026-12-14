@@ -5,6 +5,7 @@ import com.shounak.localmeshai.ui.components.AppIcons
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.shounak.localmeshai.models.ModelBundle
@@ -65,10 +66,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.*
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
@@ -632,102 +643,47 @@ fun ModelManagerScreen(
         )
     }
 
+    var isSearchExpanded by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSearchExpanded) {
+        searchQuery = ""
+        isSearchExpanded = false
+    }
+
     CompositionLocalProvider(LocalModelRenameController provides renameController) {
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .hazeSource(state = hazeState)
-                .imePadding(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                top = statusBarTop + 16.dp,
-                end = 16.dp,
-                bottom = if (isKeyboardOpen) 24.dp else maxOf(bottomContentInset + 104.dp, 120.dp)
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-        item(key = "top_nav_bar") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LiquidGlassButton(
-                    onClick = { onGoToChat?.invoke() },
-                    hazeState = hazeState,
-                    modifier = Modifier.size(42.dp),
-                    shape = RoundedCornerShape(21.dp),
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Icon(
-                        imageVector = AppIcons.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .height(42.dp)
-                        .glassEffect(
-                            hazeState = hazeState,
-                            shape = RoundedCornerShape(21.dp),
-                            blurRadius = 20.dp,
-                            tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.40f),
-                            borderAlpha = 0.35f
-                        )
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Model Manager",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.3.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                LiquidGlassButton(
-                    onClick = { mainViewModel.openSettings(false) },
-                    hazeState = hazeState,
-                    modifier = Modifier.size(42.dp),
-                    shape = RoundedCornerShape(21.dp),
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Icon(AppIcons.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-
-        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-        stickyHeader(key = "search_header") {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .zIndex(2f)
+                    .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
-                    .padding(vertical = 4.dp)
+                    .hazeSource(state = hazeState)
             ) {
-                SearchAndFilterRow(
-                    searchQuery = searchQuery,
-                    onSearchChange = { searchQuery = it },
-                    selectedTier = selectedTier,
-                    onTierChange = { selectedTier = it },
-                    selectedSourceFilter = selectedSourceFilter,
-                    onSourceFilterChange = { selectedSourceFilter = it },
-                    selectedCategoryFilter = selectedCategoryFilter,
-                    onCategoryFilterChange = { selectedCategoryFilter = it },
-                    hazeState = hazeState
-                )
-            }
-        }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = statusBarTop + 66.dp,
+                        end = 16.dp,
+                        bottom = if (isKeyboardOpen) 24.dp else maxOf(bottomContentInset + 104.dp, 120.dp)
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "filter_controls") {
+                        SearchAndFilterRow(
+                            selectedTier = selectedTier,
+                            onTierChange = { selectedTier = it },
+                            selectedSourceFilter = selectedSourceFilter,
+                            onSourceFilterChange = { selectedSourceFilter = it },
+                            selectedCategoryFilter = selectedCategoryFilter,
+                            onCategoryFilterChange = { selectedCategoryFilter = it },
+                            onOpenSettings = { mainViewModel.openSettings(false) },
+                            hazeState = hazeState
+                        )
+                    }
 
         if (!isSearching && selectedCategoryFilter == ModelCategoryFilter.All) {
             item(key = "specialized_models_menu") {
@@ -1303,6 +1259,7 @@ fun ModelManagerScreen(
         }
     }
 }
+            }
 
     com.shounak.localmeshai.features.LazyListFastScrollbar(
         state = listState,
@@ -1318,6 +1275,20 @@ fun ModelManagerScreen(
 
     // Edge-to-edge progressive blur across the status bar as model cards scroll underneath.
     StatusBarProgressiveBlur(
+        hazeState = hazeState,
+        modifier = Modifier.align(Alignment.TopCenter)
+    )
+
+    ModelManagerFloatingTopBar(
+        isSearchExpanded = isSearchExpanded,
+        searchQuery = searchQuery,
+        onSearchQueryChange = { searchQuery = it },
+        onOpenSearch = { isSearchExpanded = true },
+        onCloseSearch = {
+            searchQuery = ""
+            isSearchExpanded = false
+        },
+        onBack = { onGoToChat?.invoke() },
         hazeState = hazeState,
         modifier = Modifier.align(Alignment.TopCenter)
     )
@@ -1447,63 +1418,229 @@ fun ModelManagerScreen(
 }
 
 @Composable
-private fun SearchAndFilterRow(
+private fun ModelManagerFloatingTopBar(
+    isSearchExpanded: Boolean,
     searchQuery: String,
-    onSearchChange: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onCloseSearch: () -> Unit,
+    onBack: () -> Unit,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        } else {
+            keyboardController?.hide()
+        }
+    }
+
+    val barShape = RoundedCornerShape(21.dp)
+    val glassStyle = HazeStyle(
+        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.50f),
+        tint = HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.28f)),
+        blurRadius = 24.dp,
+        noiseFactor = 0.05f
+    )
+    val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+
+    if (isSearchExpanded) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .hazeEffect(state = hazeState, style = glassStyle)
+                    .border(1.dp, borderColor, CircleShape)
+                    .clickable(onClick = onCloseSearch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.ArrowBack,
+                    contentDescription = "Close search",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(barShape)
+                    .hazeEffect(state = hazeState, style = glassStyle)
+                    .border(1.dp, borderColor, barShape)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search models",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { keyboardController?.hide() }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onSearchQueryChange("") },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .hazeEffect(state = hazeState, style = glassStyle)
+                    .border(1.dp, borderColor, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .height(42.dp)
+                    .clip(barShape)
+                    .hazeEffect(state = hazeState, style = glassStyle)
+                    .border(1.dp, borderColor, barShape)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Model Manager",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .hazeEffect(state = hazeState, style = glassStyle)
+                    .border(1.dp, borderColor, CircleShape)
+                    .clickable(onClick = onOpenSearch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.Search,
+                    contentDescription = "Search models",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchAndFilterRow(
     selectedTier: SizeTier,
     onTierChange: (SizeTier) -> Unit,
     selectedSourceFilter: ModelSourceFilter,
     onSourceFilterChange: (ModelSourceFilter) -> Unit,
     selectedCategoryFilter: ModelCategoryFilter,
     onCategoryFilterChange: (ModelCategoryFilter) -> Unit,
+    onOpenSettings: () -> Unit,
     hazeState: HazeState
 ) {
-    val searchShape = RoundedCornerShape(14.dp)
-    val searchTint = MaterialTheme.colorScheme.surfaceContainerHigh
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .animatedGlassHalo(shape = searchShape, alpha = 0.035f, durationMillis = 4_800)
-                .glassEffect(
-                    hazeState = hazeState,
-                    shape = searchShape,
-                    blurRadius = 22.dp,
-                    tintColor = searchTint,
-                    borderAlpha = 0.34f
-                ),
-            placeholder = { Text("Search models") },
-            singleLine = true,
-            leadingIcon = {
-                Icon(AppIcons.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(AppIcons.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-            shape = searchShape,
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedBorderColor = Color.Transparent,
-                focusedBorderColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                focusedContainerColor = Color.Transparent
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SlidingGlassTabs(
+                tabs = ModelSourceFilter.entries.map { SlidingGlassTab(it.display) },
+                selectedIndex = selectedSourceFilter.ordinal,
+                onSelect = { onSourceFilterChange(ModelSourceFilter.entries[it]) },
+                hazeState = hazeState,
+                modifier = Modifier.weight(1f),
+                cornerRadius = 12.dp,
+                verticalPadding = 8.dp,
+                containerTintColor = MaterialTheme.colorScheme.surfaceContainer
             )
-        )
 
-        SlidingGlassTabs(
-            tabs = ModelSourceFilter.entries.map { SlidingGlassTab(it.display) },
-            selectedIndex = selectedSourceFilter.ordinal,
-            onSelect = { onSourceFilterChange(ModelSourceFilter.entries[it]) },
-            hazeState = hazeState,
-            cornerRadius = 12.dp,
-            verticalPadding = 8.dp,
-            containerTintColor = MaterialTheme.colorScheme.surfaceContainer
-        )
+            LiquidGlassButton(
+                onClick = onOpenSettings,
+                hazeState = hazeState,
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.Settings,
+                    contentDescription = "Settings",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
 
         val hasActiveFilters = selectedCategoryFilter != ModelCategoryFilter.All || selectedTier != SizeTier.All
         Row(

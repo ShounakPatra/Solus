@@ -24,9 +24,9 @@ fun FloatingBlurChip(hazeState: HazeState, onClick: () -> Unit,
     val shape = RoundedCornerShape(18.dp)
     Row(modifier.heightIn(min = 36.dp).clip(shape)
         .hazeEffect(state = hazeState, style = HazeStyle(
-            backgroundColor = MaterialTheme.colorScheme.surface,
+            backgroundColor = MaterialTheme.colorScheme.background,
             blurRadius = 24.dp, tint = HazeTint(accent.copy(alpha = if (selected) 0.18f else 0.09f)),
-            noiseFactor = 0.04f))
+            noiseFactor = 0f))
         .border(0.8.dp, accent.copy(alpha = if (selected) 0.65f else 0.30f), shape)
         .semantics { this.selected = selected }
         .clickable(role = Role.Button, onClick = onClick)

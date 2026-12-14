@@ -1976,14 +1976,14 @@ fun ChatScreen(
                 ) {
                     // Keep the backdrop separate from the text field and animated controls.
                     // Their graphics layers must not become part of the blur effect's bounds.
-                    Box(
+            Box(
                         Modifier.matchParentSize()
                             .clip(composerShape)
                             .hazeEffect(state = hazeState, style = HazeStyle(
-                                backgroundColor = MaterialTheme.colorScheme.surface,
-                                blurRadius = 30.dp,
-                                tint = HazeTint(composerTint.copy(alpha = 0.22f)),
-                                noiseFactor = 0.06f
+                                backgroundColor = MaterialTheme.colorScheme.background,
+                                blurRadius = 26.dp,
+                                tint = HazeTint(composerTint.copy(alpha = 0.24f)),
+                                noiseFactor = 0f
                             ))
                             .border(0.9.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.48f), composerShape)
                     )
@@ -2629,16 +2629,16 @@ fun ChatScreen(
                 }
             }
 
-            // Edge-to-edge progressive blur behind status bar icons, sitting beneath floating top pills.
+            // Edge-to-edge progressive blur behind status bar icons and floating top controls.
             StatusBarProgressiveBlur(
                 hazeState = hazeState,
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier.align(Alignment.TopCenter),
+                fadeHeight = 52.dp
             )
 
             // LAYER 2: Floating top controls (aligned at TopCenter over message list)
             ChatTopControlsOverlay(
                 modifier = Modifier.align(Alignment.TopCenter),
-                hasMessagesInChat = hasMessagesInChat,
                 onTopControlsHeightChanged = { topControlsHeight = it },
                 selectedModel = selectedModel,
                 isModelReady = isModelReady,
@@ -3832,12 +3832,12 @@ private fun ComposerAttachmentTray(
                     .hazeEffect(
                         state = hazeState,
                         style = HazeStyle(
-                            backgroundColor = MaterialTheme.colorScheme.surface,
-                            blurRadius = 26.dp,
+                            backgroundColor = MaterialTheme.colorScheme.background,
+                            blurRadius = 24.dp,
                             tint = HazeTint(
                                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.24f)
                             ),
-                            noiseFactor = 0.06f
+                            noiseFactor = 0f
                         )
                     )
                     .border(
@@ -4861,10 +4861,10 @@ private fun HazeCircleActionButton(
             .hazeEffect(
                 state = hazeState,
                 style = HazeStyle(
-                    backgroundColor = colors.surface,
-                    blurRadius = 28.dp,
+                    backgroundColor = colors.background,
+                    blurRadius = 24.dp,
                     tint = HazeTint(tintColor),
-                    noiseFactor = 0.06f
+                    noiseFactor = 0f
                 )
             )
             .border(
@@ -5177,10 +5177,10 @@ private fun CombinedChatActionsPill(
                 .hazeEffect(
                     state = hazeState,
                     style = HazeStyle(
-                        backgroundColor = colors.surface,
-                        blurRadius = 28.dp,
+                        backgroundColor = colors.background,
+                        blurRadius = 24.dp,
                         tint = HazeTint(tintColor),
-                        noiseFactor = 0.06f
+                        noiseFactor = 0f
                     )
                 )
                 .border(0.85.dp, borderColor, pillShape),
@@ -5333,16 +5333,26 @@ private fun FindInChatBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val barShape = RoundedCornerShape(18.dp)
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glassEffect(
-                hazeState = hazeState,
-                shape = barShape,
-                blurRadius = 24.dp,
-                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.72f),
-                borderAlpha = 0.44f
+            .clip(barShape)
+            .hazeEffect(
+                state = hazeState,
+                style = HazeStyle(
+                    backgroundColor = colors.background,
+                    blurRadius = 24.dp,
+                    tint = HazeTint(colors.surfaceContainerHigh.copy(alpha = 0.28f)),
+                    noiseFactor = 0f
+                )
             )
+            .border(0.85.dp, colors.outline.copy(alpha = 0.44f), barShape)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -5360,7 +5370,9 @@ private fun FindInChatBar(
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester),
             decorationBox = { innerTextField ->
                 if (query.isEmpty()) {
                     Text(
@@ -5561,7 +5573,6 @@ private fun ChatFullscreenAndShareOverlays(
 @Composable
 private fun ChatTopControlsOverlay(
     modifier: Modifier = Modifier,
-    hasMessagesInChat: Boolean,
     onTopControlsHeightChanged: (Dp) -> Unit,
     selectedModel: ModelInfo?,
     isModelReady: Boolean,
@@ -5628,23 +5639,9 @@ private fun ChatTopControlsOverlay(
             buildChatDetailsMetadata(sid, activeSessionKind, textMessages, visionMessages)
         }
     }
-    val topScrimTopAlpha by animateFloatAsState(
-        targetValue = if (hasMessagesInChat) 0.94f else 0f,
-        animationSpec = tween(280),
-        label = "chat_top_scrim_alpha"
-    )
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background.copy(alpha = topScrimTopAlpha),
-                        MaterialTheme.colorScheme.background.copy(alpha = topScrimTopAlpha * 0.72f),
-                        Color.Transparent
-                    )
-                )
-            )
             .onSizeChanged { onTopControlsHeightChanged(with(density) { it.height.toDp() }) },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -6067,10 +6064,10 @@ private fun ComposerModelPicker(
                 .hazeEffect(
                     state = hazeState,
                     style = HazeStyle(
-                        backgroundColor = colors.surface,
-                        blurRadius = 26.dp,
+                        backgroundColor = colors.background,
+                        blurRadius = 24.dp,
                         tint = HazeTint(colors.surfaceContainerHighest.copy(alpha = 0.26f)),
-                        noiseFactor = 0.06f
+                        noiseFactor = 0f
                     )
                 )
                 .border(
@@ -6679,10 +6676,10 @@ private fun ScrollHazeFab(
             .hazeEffect(
                 state = hazeState,
                 style = HazeStyle(
-                    backgroundColor = colors.surface,
-                    blurRadius = 28.dp,
+                    backgroundColor = colors.background,
+                    blurRadius = 24.dp,
                     tint = HazeTint(colors.primary.copy(alpha = tintAlpha)),
-                    noiseFactor = 0.08f
+                    noiseFactor = 0f
                 )
             )
             .border(
@@ -7975,6 +7972,16 @@ internal fun ChatHistoryDrawer(
     var historyQuery by rememberSaveable { mutableStateOf("") }
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var filterType by rememberSaveable { mutableStateOf(HistoryFilterType.All) }
+    val historySearchFocusRequester = remember { FocusRequester() }
+    val historyKeyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            historySearchFocusRequester.requestFocus()
+            historyKeyboardController?.show()
+        } else {
+            historyKeyboardController?.hide()
+        }
+    }
 
     val activeTextSessions = textSessions.toList()
     val activeVisionSessions = visionSessions.toList()
@@ -8179,6 +8186,7 @@ internal fun ChatHistoryDrawer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .focusRequester(historySearchFocusRequester)
                         )
                     }
 

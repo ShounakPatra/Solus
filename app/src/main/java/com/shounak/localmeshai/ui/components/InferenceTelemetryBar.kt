@@ -79,10 +79,10 @@ fun InferenceTelemetryBar(
                         Modifier.hazeEffect(
                             state = hazeState,
                             style = HazeStyle(
-                                backgroundColor = colors.surface,
-                                blurRadius = 28.dp,
+                                backgroundColor = colors.background,
+                                blurRadius = 24.dp,
                                 tint = HazeTint(Color(0xFF0B132B).copy(alpha = 0.34f)),
-                                noiseFactor = 0.06f
+                                noiseFactor = 0f
                             )
                         )
                     } else {

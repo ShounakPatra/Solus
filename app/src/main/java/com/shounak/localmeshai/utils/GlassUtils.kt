@@ -991,7 +991,7 @@ fun rememberSendFlightState(resetImmediately: Boolean): SendFlightState {
 fun StatusBarProgressiveBlur(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
-    fadeHeight: Dp = 24.dp
+    fadeHeight: Dp = 44.dp
 ) {
     val colors = MaterialTheme.colorScheme
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -1003,20 +1003,20 @@ fun StatusBarProgressiveBlur(
             .hazeEffect(state = hazeState) {
                 style = HazeStyle(
                     backgroundColor = colors.background,
-                    blurRadius = 24.dp,
-                    tint = HazeTint(colors.background.copy(alpha = 0.28f)),
-                    noiseFactor = 0.04f
+                    blurRadius = 20.dp,
+                    tint = HazeTint(colors.background.copy(alpha = 0.14f)),
+                    noiseFactor = 0f
                 )
                 progressive = HazeProgressive.verticalGradient(
                     startIntensity = 1f,
                     endIntensity = 0f,
-                    preferPerformance = true
+                    preferPerformance = false
                 )
             }
             .background(
                 Brush.verticalGradient(
-                    0f to colors.background.copy(alpha = 0.42f),
-                    0.55f to colors.background.copy(alpha = 0.14f),
+                    0f to colors.background.copy(alpha = 0.40f),
+                    0.5f to colors.background.copy(alpha = 0.14f),
                     1f to Color.Transparent
                 )
             )
