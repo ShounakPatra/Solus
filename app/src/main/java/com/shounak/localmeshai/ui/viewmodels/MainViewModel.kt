@@ -217,8 +217,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val phoneImportSession = PhoneImportSession(
         releasePermission = { uriString ->
-            runCatching {
+            try {
                 LocalModelImporter.rollbackPermissions(getApplication(), listOf(android.net.Uri.parse(uriString)))
+            } catch (_: Throwable) {
             }
         },
         isUriRegistered = { uriString ->
@@ -265,7 +266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is ArtifactSource.PersistedUri -> {
                     var size = -1L
                     var modified = -1L
-                    runCatching {
+                    try {
                         getApplication<Application>().contentResolver.query(
                             android.net.Uri.parse(source.uriString),
                             arrayOf(android.provider.OpenableColumns.SIZE, android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED),
@@ -278,6 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (ti >= 0 && !cursor.isNull(ti)) modified = cursor.getLong(ti)
                             }
                         }
+                    } catch (_: Throwable) {
                     }
                     val unknown = if (size < 0L || modified <= 0L) ":opaque:${System.nanoTime()}" else ""
                     "${artifact.role}:${source.uriString}:$size:$modified$unknown"
@@ -1103,7 +1105,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
             }
-            runCatching { com.shounak.localmeshai.data.StartupCoordinator.getInstance(getApplication()).awaitCrashGuardChecked() }
+            try {
+                com.shounak.localmeshai.data.StartupCoordinator.getInstance(getApplication()).awaitCrashGuardChecked()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+            }
             checkPendingCrashReport()
             refreshCrashReports()
         }
@@ -1377,7 +1384,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             type = if (caps.supportsVision || caps.supportsAudio) ModelType.Vision else ModelType.Text,
                             supportsVisionInput = caps.supportsVision, supportsAudioInput = caps.supportsAudio,
                             contextWindowTokens = bundle.contextLength.takeIf { it > 0 }, loadRestriction = bundle.loadRestriction
-                        ).also { if (!revision.contains(":opaque:")) runCatching { cache.recordBundle(revision, bundle) } }
+                        ).also {
+                            if (!revision.contains(":opaque:")) {
+                                try {
+                                    cache.recordBundle(revision, bundle)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
                     }
                 }
                 if (verified.status != ModelStatus.Failed) {
@@ -1479,7 +1495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
                 modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
                 estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
-                reasonSummary = if (isRamBlocked) model.loadRestriction?.reason else null,
+                reasonSummary = if (isRamBlocked) model.loadRestriction.reason else null,
                 onProceed = {
                     if (!unsafeInitOverrideIds.contains(model.id)) unsafeInitOverrideIds.add(model.id)
                     if (isCrashBlocked) InitCrashGuard.authorizeRetry(getApplication(), model.id)
@@ -1552,7 +1568,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 totalRamBytes = ramAssessment?.totalRamBytes ?: 0L,
                 modelSizeBytes = ramAssessment?.modelSizeBytes ?: 0L,
                 estimatedRequiredBytes = ramAssessment?.estimatedRequiredBytes ?: 0L,
-                reasonSummary = if (isRamBlocked) model.loadRestriction?.reason else null,
+                reasonSummary = if (isRamBlocked) model.loadRestriction.reason else null,
                 onProceed = {
                     if (!unsafeInitOverrideIds.contains(model.id)) unsafeInitOverrideIds.add(model.id)
                     if (isCrashBlocked) InitCrashGuard.authorizeRetry(getApplication(), model.id)
@@ -2035,15 +2051,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (adoptedCustomIds.isNotEmpty()) {
                         withContext(Dispatchers.IO) {
                             for (adoptedId in adoptedCustomIds) {
-                                runCatching { customModelStore.removeResult(adoptedId) }
-                                runCatching { DownloadStateStore.remove(adoptedId) }
-                                runCatching {
+                                try { customModelStore.removeResult(adoptedId) } catch (_: Throwable) {}
+                                try { DownloadStateStore.remove(adoptedId) } catch (_: Throwable) {}
+                                try {
                                     val adoptedDir = modelDownloader.artifactStorage.getModelDir(adoptedId, create = false)
                                     if (adoptedDir.exists()) adoptedDir.deleteRecursively()
+                                } catch (_: Throwable) {
                                 }
-                                runCatching {
+                                try {
                                     val adoptedStaging = modelDownloader.artifactStorage.getStagingDir(adoptedId)
                                     if (adoptedStaging.exists()) adoptedStaging.deleteRecursively()
+                                } catch (_: Throwable) {
                                 }
                             }
                         }
@@ -2979,7 +2997,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 current.id.startsWith("custom_") &&
                                 current.backend != updatedBackend
                             ) {
-                                runCatching {
+                                try {
                                     customModelStore.getById(current.id)?.let { existingDef ->
                                         customModelStore.add(
                                             existingDef.copy(
@@ -2990,6 +3008,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             isExplicitReimport = true
                                         )
                                     }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Throwable) {
                                 }
                             }
                             val acquired = current.copy(status = ModelStatus.Available, progress = 1f,
@@ -3134,7 +3155,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     verifiedSha256 = expectedSha,
                     expectedSha256 = expectedSha
                 )
-                runCatching { verificationCache.recordChecksum(runnableFile, expectedSha, sourceIdentity) }
+                try {
+                    verificationCache.recordChecksum(runnableFile, expectedSha, sourceIdentity)
+                } catch (_: Throwable) {
+                }
             }
         }
         if (!inspectFormat) return null

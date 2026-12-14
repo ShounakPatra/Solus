@@ -184,7 +184,7 @@ class TinyVocaManager internal constructor(
                     ortSession = session
                     if (!loggedModelOutputs) {
                         loggedModelOutputs = true
-                        runCatching {
+                        safeLog {
                             Log.i(
                                 TAG,
                                 "TinyVoca ONNX loaded (${modelFile.length()} bytes), inputs=${session.inputNames}, outputs=${session.outputNames}"
@@ -197,7 +197,7 @@ class TinyVocaManager internal constructor(
                         TinyVocaPhonemizer.loadLexiconFile(lexiconFile)
                     }.getOrDefault(emptyMap())
                     phonemizer = TinyVocaPhonemizer(loadedLexicon)
-                    runCatching {
+                    safeLog {
                         Log.i(TAG, "TinyVoca phonemizer ready (lexiconEntries=${loadedLexicon.size})")
                     }
                 }
@@ -208,7 +208,7 @@ class TinyVocaManager internal constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            runCatching { Log.w(TAG, "Could not load TinyVoca ONNX model: ${t.message}") }
+            safeLog { Log.w(TAG, "Could not load TinyVoca ONNX model: ${t.message}") }
             false
         } finally {
             _isInitializing.value = false
@@ -231,7 +231,7 @@ class TinyVocaManager internal constructor(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                runCatching { Log.w(TAG, "TinyVoca background warmup failed safely: ${t.message}") }
+                safeLog { Log.w(TAG, "TinyVoca background warmup failed safely: ${t.message}") }
             }
         }
         startupWarmupJob = job
@@ -262,7 +262,9 @@ class TinyVocaManager internal constructor(
         stopPlaybackOnly()
         val unloader = customUnloader
         if (unloader != null) {
-            runCatching { unloader.invoke() }
+            try {
+                unloader.invoke()
+            } catch (_: Throwable) {}
             _isModelResidentInRam.value = false
             return
         }
@@ -296,9 +298,9 @@ class TinyVocaManager internal constructor(
         pJob?.cancel()
         pauseAndFlushActiveTrack()
         withContext(NonCancellable) {
-            runCatching { reqJob?.join() }
-            runCatching { qJob?.join() }
-            runCatching { pJob?.join() }
+            joinQuietly(reqJob)
+            joinQuietly(qJob)
+            joinQuietly(pJob)
         }
         resetSpeakingState()
 
@@ -319,9 +321,9 @@ class TinyVocaManager internal constructor(
             phonemizer = null
             loggedModelOutputs = false
             _isModelResidentInRam.value = false
-            runCatching { Log.i(TAG, "TinyVoca unloaded from memory (reason=$reason)") }
+            safeLog { Log.i(TAG, "TinyVoca unloaded from memory (reason=$reason)") }
         } catch (e: Exception) {
-            runCatching { Log.w(TAG, "Error unloading TinyVoca ($reason): ${e.message}") }
+            safeLog { Log.w(TAG, "Error unloading TinyVoca ($reason): ${e.message}") }
         }
     }
 
@@ -374,12 +376,16 @@ class TinyVocaManager internal constructor(
                     throw ce
                 } catch (err: Exception) {
                     tempLexicon.delete()
-                    runCatching { Log.w(TAG, "Optional lexicon download failed; using offline G2P rules: ${err.message}") }
+                    safeLog { Log.w(TAG, "Optional lexicon download failed; using offline G2P rules: ${err.message}") }
                 }
 
                 checkModelStatus()
                 _downloadProgress.value = null
-                runCatching { ensureInitializedOnDemand() }
+                try {
+                    ensureInitializedOnDemand()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {}
                 withContext(Dispatchers.Main) { onComplete?.invoke() }
                 Log.i(TAG, "TinyVoca ONNX model downloaded and initialized.")
             } catch (e: Exception) {
@@ -470,7 +476,7 @@ class TinyVocaManager internal constructor(
     ) {
         checkModelStatus()
         if (!_isModelDownloaded.value) {
-            runCatching { Log.w(TAG, "TinyVoca model is not downloaded. Speak disabled.") }
+            safeLog { Log.w(TAG, "TinyVoca model is not downloaded. Speak disabled.") }
             return
         }
         val prepared = SpeechTextMapper.map(text)
@@ -590,12 +596,12 @@ class TinyVocaManager internal constructor(
 
     private fun pauseAndFlushActiveTrack() {
         val track = activeAudioTrack ?: return
-        runCatching {
+        try {
             if (track.playState == AudioTrack.PLAYSTATE_PLAYING || track.playState == AudioTrack.PLAYSTATE_PAUSED) {
                 track.pause()
                 track.flush()
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun stopPlaybackOnly() {
@@ -776,7 +782,7 @@ class TinyVocaManager internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                runCatching { Log.e(TAG, "TinyVoca queued playback error: ${e.message}", e) }
+                safeLog { Log.e(TAG, "TinyVoca queued playback error: ${e.message}", e) }
             } finally {
                 syncJob?.cancel()
                 track?.let { releaseAudioTrackSafely(it) }
@@ -852,7 +858,7 @@ class TinyVocaManager internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            runCatching { Log.e(TAG, "TinyVoca ONNX playback error: ${e.message}", e) }
+            safeLog { Log.e(TAG, "TinyVoca ONNX playback error: ${e.message}", e) }
         } finally {
             syncJob?.cancel()
             track?.let { releaseAudioTrackSafely(it) }
@@ -933,7 +939,7 @@ class TinyVocaManager internal constructor(
             }
         } finally {
             for (tensor in tensors.values) {
-                runCatching { tensor.close() }
+                try { tensor.close() } catch (_: Throwable) {}
             }
         }
     }
@@ -1060,13 +1066,28 @@ class TinyVocaManager internal constructor(
     }
 
     private fun releaseAudioTrackSafely(track: AudioTrack) {
-        runCatching {
+        try {
             if (track.playState == AudioTrack.PLAYSTATE_PLAYING || track.playState == AudioTrack.PLAYSTATE_PAUSED) {
                 track.pause()
                 track.flush()
             }
             track.release()
-        }
+        } catch (_: Throwable) {}
+    }
+
+    private fun safeLog(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {}
+    }
+
+    private suspend fun joinQuietly(job: Job?) {
+        if (job == null) return
+        try {
+            job.join()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {}
     }
 
     companion object {

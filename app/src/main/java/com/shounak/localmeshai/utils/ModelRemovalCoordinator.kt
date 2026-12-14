@@ -362,10 +362,10 @@ object ModelRemovalCoordinator {
 
                     for (uriString in bundleUris) {
                         if (!otherUris.contains(uriString)) {
-                            runCatching {
+                            try {
                                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
                                 context.contentResolver.releasePersistableUriPermission(Uri.parse(uriString), flags)
-                            }
+                            } catch (_: Throwable) {}
                         }
                     }
                 }

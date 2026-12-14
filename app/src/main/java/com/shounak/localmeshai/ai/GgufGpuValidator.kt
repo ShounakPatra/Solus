@@ -160,10 +160,10 @@ internal object GgufGpuValidator {
         }
     }
 
-    private fun safeLogI(msg: String) { runCatching { Log.i(TAG, msg) } }
-    private fun safeLogW(msg: String) { runCatching { Log.w(TAG, msg) } }
+    private fun safeLogI(msg: String) { try { Log.i(TAG, msg) } catch (_: Throwable) {} }
+    private fun safeLogW(msg: String) { try { Log.w(TAG, msg) } catch (_: Throwable) {} }
     private fun safeLogE(msg: String, t: Throwable? = null) {
-        runCatching { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) }
+        try { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) } catch (_: Throwable) {}
     }
 
     fun getDeviceIdentity(): String {

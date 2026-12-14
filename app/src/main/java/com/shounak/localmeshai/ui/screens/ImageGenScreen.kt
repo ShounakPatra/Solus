@@ -2843,7 +2843,10 @@ fun pruneCameraInputCache(context: android.content.Context, now: Long = System.c
     val expiry = 24L * 60L * 60L * 1000L
     dir.listFiles()?.filter { it.isFile }?.forEach { file ->
         if (now - file.lastModified() > expiry) {
-            runCatching { com.shounak.localmeshai.utils.ActiveInputFiles.deleteIfUnreferenced(file) }
+            try {
+                com.shounak.localmeshai.utils.ActiveInputFiles.deleteIfUnreferenced(file)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

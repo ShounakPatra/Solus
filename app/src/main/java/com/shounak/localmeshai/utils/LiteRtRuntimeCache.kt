@@ -74,8 +74,9 @@ object LiteRtRuntimeCache {
             cacheDir.setLastModified(System.currentTimeMillis())
         }
         if (droppedToZero) {
-            runCatching {
+            try {
                 CacheCleanupCoordinator.getInstance(context).requestCleanup(CleanupReason.DeferredReaderCompletion)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -96,7 +97,10 @@ object LiteRtRuntimeCache {
             try {
                 val root = runtimeRoot(context)
                 if (cacheDir.isSafeChildOf(root)) {
-                    runCatching { cacheDir.deleteRecursively() }
+                    try {
+                        cacheDir.deleteRecursively()
+                    } catch (_: Throwable) {
+                    }
                 }
             } finally {
                 synchronized(lock) {

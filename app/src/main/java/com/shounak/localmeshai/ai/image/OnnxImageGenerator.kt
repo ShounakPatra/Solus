@@ -70,7 +70,7 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
     fun cancelActive() {
         activeCancelFlag.get()?.set(true)
         activeRunOptions.get()?.let { runOpts ->
-            runCatching { runOpts.setTerminate(true) }
+            try { runOpts.setTerminate(true) } catch (_: Throwable) {}
         }
     }
 
@@ -155,7 +155,9 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                 )
 
                 val runOptions = OrtSession.RunOptions()
-                if (cancelFlag.get()) runCatching { runOptions.setTerminate(true) }
+                if (cancelFlag.get()) {
+                    try { runOptions.setTerminate(true) } catch (_: Throwable) {}
+                }
                 activeRunOptions.set(runOptions)
                 val inputs = LinkedHashMap<String, OnnxTensor>(3)
 
@@ -255,8 +257,8 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                 } finally {
                     activeCancelFlag.compareAndSet(cancelFlag, null)
                     activeRunOptions.compareAndSet(runOptions, null)
-                    runCatching { runOptions.close() }
-                    inputs.values.forEach { tensor -> runCatching { tensor.close() } }
+                    closeQuietly(runOptions)
+                    inputs.values.forEach { tensor -> closeQuietly(tensor) }
                 }
             } catch (t: Throwable) {
                 OnnxImageGenerator.rethrowPreservingGenuineFailure(
@@ -337,10 +339,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     com.shounak.localmeshai.utils.InitCrashGuard.markNpuInitFailed(appContext, ONNX_T2I_NPU_GUARD_ID)
                     Log.w(TAG, "ORT QNN NPU init failed; falling back: ${t.message}")
                 } finally {
-                    runCatching { qnnOpts.close() }
+                    closeQuietly(qnnOpts)
                 }
             } else {
-                runCatching { qnnOpts.close() }
+                closeQuietly(qnnOpts)
             }
         }
 
@@ -368,10 +370,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     com.shounak.localmeshai.utils.InitCrashGuard.markNpuInitFailed(appContext, ONNX_T2I_NNAPI_GUARD_ID)
                     Log.w(TAG, "ORT NNAPI NPU init failed; falling back to XNNPACK: ${t.message}")
                 } finally {
-                    runCatching { nnapiOpts.close() }
+                    closeQuietly(nnapiOpts)
                 }
             } else {
-                runCatching { nnapiOpts.close() }
+                closeQuietly(nnapiOpts)
             }
         }
 
@@ -385,17 +387,17 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             } catch (t: Throwable) {
                 Log.w(TAG, "XNNPACK session init failed; falling back to CPU EP: ${t.message}")
             } finally {
-                runCatching { xnnpackOpts.close() }
+                closeQuietly(xnnpackOpts)
             }
         } else {
-            runCatching { xnnpackOpts.close() }
+            closeQuietly(xnnpackOpts)
         }
 
         val cpuOpts = buildBaseSessionOptions(threads)
         return try {
             env.createSession(onnxPath, cpuOpts) to "CPU"
         } finally {
-            runCatching { cpuOpts.close() }
+            closeQuietly(cpuOpts)
         }
     }
 
@@ -409,13 +411,20 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
     }
 
     private fun closeSessionLocked() {
-        runCatching { cachedSession?.close() }
+        closeQuietly(cachedSession)
         cachedSession = null
         cachedTokenizer = null
         cachedModelId = null
         cachedModelPath = null
         cachedBackendPref = null
         _isSessionLoaded.value = false
+    }
+
+    private fun closeQuietly(resource: AutoCloseable?) {
+        try {
+            resource?.close()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun createIntTensor(

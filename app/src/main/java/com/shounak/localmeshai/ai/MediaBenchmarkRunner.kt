@@ -55,7 +55,7 @@ internal object MediaBenchmarkRunner {
                 } finally {
                     withContext(NonCancellable) {
                         stopWatcher.cancelAndJoin()
-                        outFiles.forEach { runCatching { it.delete() } }
+                        outFiles.forEach { try { it.delete() } catch (_: Throwable) {} }
                         runCatching { generator.unload() }
                     }
                 }

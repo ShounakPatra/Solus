@@ -122,14 +122,20 @@ object AttachmentViewerUtils {
                 "text", "vision" -> {
                     child.listFiles()?.filter { it.isDirectory }?.forEach { sessionDir ->
                         if (!validIds.contains(sessionDir.name)) {
-                            runCatching { sessionDir.deleteRecursively() }
+                            try {
+                                sessionDir.deleteRecursively()
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 }
                 else -> {
                     // Legacy root-level session directory
                     if (!validIds.contains(child.name)) {
-                        runCatching { child.deleteRecursively() }
+                        try {
+                            child.deleteRecursively()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }

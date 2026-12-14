@@ -25,7 +25,7 @@ class ConversationPrivacy {
         /** Each destination enforces its own new-chat guard, preserving any inactive saved chat. */
         fun setNewDraftMode(enabled: Boolean, active: (Boolean) -> Boolean, other: (Boolean) -> Boolean): Boolean {
             if (!active(enabled)) return false
-            other(enabled)
+            other(enabled).let { _ -> }
             return true
         }
     }

@@ -37,7 +37,7 @@ internal object RuntimeWarmup {
         createLiteRtConversationSafely(engine, warmupConfig, tag = "RuntimeWarmup").use { conversation ->
             publish(conversation)
             val expired = AtomicBoolean(false)
-            val deadline = cancellationDeadline { expired.set(true); runCatching { conversation.cancelProcess() } }
+            val deadline = cancellationDeadline { expired.set(true); try { conversation.cancelProcess() } catch (_: Throwable) {} }
             try {
                 conversation.sendMessage(Message.user("Hi"))
                 check(!expired.get()) { "Warm-up timed out" }

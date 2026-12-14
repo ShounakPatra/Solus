@@ -660,7 +660,7 @@ internal object GgufDiagnosticRunner {
             if (t is kotlinx.coroutines.CancellationException) throw t
             initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
             initError = t.message ?: t.toString()
-            runCatching { Log.e(TAG, "GGUF diagnostic init failed for bundle ${bundle.id}", t) }
+            try { Log.e(TAG, "GGUF diagnostic init failed for bundle ${bundle.id}", t) } catch (_: Throwable) {}
         }
 
         // Phase 5: Standard prompt matrix execution
@@ -769,7 +769,7 @@ internal object GgufDiagnosticRunner {
             engine.close()
             closeSuccess = !engine.isInitialized
         } catch (t: Throwable) {
-            runCatching { Log.w(TAG, "Error closing diagnostic engine: ${t.message}") }
+            try { Log.w(TAG, "Error closing diagnostic engine: ${t.message}") } catch (_: Throwable) {}
         }
 
         // Save report to disk if context is provided
@@ -816,10 +816,10 @@ internal object GgufDiagnosticRunner {
                 )
                 reportFile.writeText(report.toMarkdown())
                 savedPath = reportFile.absolutePath
-                runCatching { Log.i(TAG, "Saved GGUF diagnostic report to $savedPath") }
+                try { Log.i(TAG, "Saved GGUF diagnostic report to $savedPath") } catch (_: Throwable) {}
             }
         } catch (e: Throwable) {
-            runCatching { Log.w(TAG, "Could not save diagnostic report file: ${e.message}") }
+            try { Log.w(TAG, "Could not save diagnostic report file: ${e.message}") } catch (_: Throwable) {}
         }
 
         GgufDiagnosticReport(

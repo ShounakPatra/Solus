@@ -224,12 +224,15 @@ fun VoiceModelsCard(
                         onClick = {
                             val token = AppSettings.getInstance(context).settings.value.huggingFaceToken
                             scope.launch {
-                                runCatching {
+                                try {
                                     VoiceModelCatalog.downloadMissingAssets(
                                         context = context,
                                         specs = listOf(VoiceModelCatalog.SILERO_VAD, VoiceModelCatalog.WHISPER_TINY_EN),
                                         bearerToken = token
                                     )
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Throwable) {
                                 }
                             }
                         },

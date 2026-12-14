@@ -846,10 +846,11 @@ class ChatInferenceManager(context: Context) {
         // Wrap NPU and GPU attempts in backend-aware crash-guard so a native driver crash
         // blacklists that backend for this model on next launch and lets GPU/CPU fallback run automatically.
         InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
-        runCatching {
+        try {
             Engine.setNativeMinLogSeverity(
                 if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
             )
+        } catch (_: Throwable) {
         }
 
         // This call may invoke native abort() and kill the entire process.
@@ -1732,7 +1733,10 @@ class ChatInferenceManager(context: Context) {
                 }
                 if (delta.isNotEmpty()) textSeen.set(true)
                 timing?.recordChunk(delta)
-                runCatching { onUpdate(delta) }
+                try {
+                    onUpdate(delta)
+                } catch (_: Throwable) {
+                }
             },
             onSnapshot = { snap ->
                 if (snap.answerText.isNotEmpty() || snap.reasoningText.isNotEmpty()) textSeen.set(true)
@@ -1837,7 +1841,10 @@ class ChatInferenceManager(context: Context) {
             activeFuture = future
             activeMediaPipeFuture = future
             if (stopRequested) {
-                runCatching { session.cancelGenerateResponseAsync() }
+                try {
+                    session.cancelGenerateResponseAsync()
+                } catch (_: Throwable) {
+                }
                 throw CancellationException("Generation cancelled")
             }
             val finalResponse = try {
@@ -2135,7 +2142,10 @@ class ChatInferenceManager(context: Context) {
     fun cancelInitialization(expectedOperationControlId: Long? = null) {
         val opId = activeOperationControlId
         if (opId != 0L && (expectedOperationControlId == null || expectedOperationControlId == opId)) {
-            runCatching { LlamaCppEngine.nativeCancelOperationControl(opId) }
+            try {
+                LlamaCppEngine.nativeCancelOperationControl(opId)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -2146,14 +2156,14 @@ class ChatInferenceManager(context: Context) {
             Log.w(TAG, "Native stop failed; shutdown will retain ownership until close succeeds", error)
         }
         activeLiteRtAdapter?.cancel(liteRtConversation)
-        runCatching { liteRtConversation?.cancelProcess() }
+        try { liteRtConversation?.cancelProcess() } catch (_: Throwable) {}
         val session = activeMediaPipeSession
         if (session != null) {
-            runCatching { session.cancelGenerateResponseAsync() }
+            try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
         }
         val future = activeMediaPipeFuture
         activeMediaPipeFuture = null
-        runCatching { future?.cancel(true) }
+        try { future?.cancel(true) } catch (_: Throwable) {}
     }
 
     fun resetConversation(thinkingMode: Boolean = false) {

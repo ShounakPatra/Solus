@@ -288,7 +288,9 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
         cancelFlag.set(true)
         val ptr = activeCtxPtr.get()
         if (ptr != 0L && isLibraryLoaded) {
-            runCatching { nativeCancel(ptr) }
+            try {
+                nativeCancel(ptr)
+            } catch (_: Throwable) {}
         }
     }
 
@@ -386,11 +388,15 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
         }
 
         private fun safeLogI(msg: String) {
-            runCatching { Log.i(TAG, msg) }
+            try {
+                Log.i(TAG, msg)
+            } catch (_: Throwable) {}
         }
 
         private fun safeLogW(msg: String) {
-            runCatching { Log.w(TAG, msg) }
+            try {
+                Log.w(TAG, msg)
+            } catch (_: Throwable) {}
         }
 
         @JvmStatic

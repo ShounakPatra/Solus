@@ -1012,7 +1012,7 @@ class VisionInferenceManager(context: Context) {
             this@VisionInferenceManager.documentSearchDocumentIds = emptySet()
             NativeBreadcrumbStore.markIdle(context)
             if (decodedBitmap != null && decodedBitmap != bitmap) {
-                runCatching { decodedBitmap.recycle() }
+                try { decodedBitmap.recycle() } catch (_: Throwable) {}
             }
         }
     }
@@ -1145,14 +1145,14 @@ class VisionInferenceManager(context: Context) {
             Log.w(TAG, "Native stop failed; shutdown will retain ownership until close succeeds", error)
         }
         activeLiteRtAdapter?.cancel(liteRtConversation)
-        runCatching { liteRtConversation?.cancelProcess() }
+        try { liteRtConversation?.cancelProcess() } catch (_: Throwable) {}
         val session = activeMediaPipeSession
         if (session != null) {
-            runCatching { session.cancelGenerateResponseAsync() }
+            try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
         }
         val future = activeMediaPipeFuture
         activeMediaPipeFuture = null
-        runCatching { future?.cancel(true) }
+        try { future?.cancel(true) } catch (_: Throwable) {}
         activeMediaPipeCallbackDone?.countDown()
     }
 
@@ -1314,10 +1314,11 @@ class VisionInferenceManager(context: Context) {
             else -> InitCrashGuard.BACKEND_CPU
         }
         InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
-        runCatching {
+        try {
             Engine.setNativeMinLogSeverity(
                 if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
             )
+        } catch (_: Throwable) {
         }
         var engine: Engine? = null
         try {
@@ -1566,12 +1567,13 @@ class VisionInferenceManager(context: Context) {
                     .setMaxNumImages(1)
                     .setPreferredBackend(LlmInference.Backend.GPU)
                 if (supportsAudioInput) {
-                    runCatching {
+                    try {
                         gpuBuilder.setAudioModelOptions(
                             AudioModelOptions.builder()
                                 .setMaxAudioSequenceLength(300)
                                 .build()
                         )
+                    } catch (_: Throwable) {
                     }
                 }
                 val gpuOptions = gpuBuilder.build()
@@ -1762,7 +1764,7 @@ class VisionInferenceManager(context: Context) {
                         onProgress?.invoke(RequestProgress.Generating)
                     }
                     timing?.recordChunk(delta)
-                    runCatching { onUpdate(delta) }
+                    try { onUpdate(delta) } catch (_: Throwable) {}
                 },
                 onSnapshot = { snap ->
                     if (snap.answerText.isNotEmpty() || snap.reasoningText.isNotEmpty()) textSeen.set(true)
@@ -1833,7 +1835,9 @@ class VisionInferenceManager(context: Context) {
                 }
             }
         } finally {
-            if (reusableImageFile == null) runCatching { imageFile?.delete() }
+            if (reusableImageFile == null) {
+                try { imageFile?.delete() } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -1906,27 +1910,27 @@ class VisionInferenceManager(context: Context) {
             activeMediaPipeSession = session
             try {
                 if (stopRequested) {
-                    runCatching { session.cancelGenerateResponseAsync() }
+                    try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
                     return "Stopped."
                 }
                 if (mpImage != null) {
                     session.addImage(mpImage)
                     if (stopRequested) {
-                        runCatching { session.cancelGenerateResponseAsync() }
+                        try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
                         return "Stopped."
                     }
                 }
                 if (mediaPipeAudioBytes != null) {
                     session.addAudio(mediaPipeAudioBytes)
                     if (stopRequested) {
-                        runCatching { session.cancelGenerateResponseAsync() }
+                        try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
                         return "Stopped."
                     }
                 }
                 if (prompt.isNotBlank() || (mpImage == null && mediaPipeAudioBytes == null)) {
                     session.addQueryChunk(prompt)
                     if (stopRequested) {
-                        runCatching { session.cancelGenerateResponseAsync() }
+                        try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
                         return "Stopped."
                     }
                 }
@@ -1947,7 +1951,7 @@ class VisionInferenceManager(context: Context) {
                             }
 
                             timing?.recordChunk(partial)
-                            runCatching { onUpdate(partial) }
+                            try { onUpdate(partial) } catch (_: Throwable) {}
                         } finally {
                             if (done) {
                                 callbackDone.countDown()
@@ -1959,8 +1963,8 @@ class VisionInferenceManager(context: Context) {
                 // If stop was already requested before we call future.get(), return early
                 // so we don't block on a future that may never complete cleanly.
                 if (stopRequested) {
-                    runCatching { session.cancelGenerateResponseAsync() }
-                    runCatching { future.cancel(true) }
+                    try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
+                    try { future.cancel(true) } catch (_: Throwable) {}
                     val rawTokens = if (mediaPipeTokenCount > 0) mediaPipeTokenCount else maxOf(1, Math.round(responseSnapshot().length / 3.8).toInt())
                     onTokensGenerated?.invoke(rawTokens)
                     return ModelOutputSanitizer.clean(responseSnapshot()).ifBlank { "Stopped." }
@@ -1968,8 +1972,8 @@ class VisionInferenceManager(context: Context) {
                 val finalResponse = try {
                     while (!future.isDone) {
                         if (stopRequested) {
-                            runCatching { session.cancelGenerateResponseAsync() }
-                            runCatching { future.cancel(true) }
+                            try { session.cancelGenerateResponseAsync() } catch (_: Throwable) {}
+                            try { future.cancel(true) } catch (_: Throwable) {}
                             break
                         }
                         try {
@@ -2395,7 +2399,7 @@ class VisionInferenceManager(context: Context) {
             }
         } finally {
             if (scaledBitmap != null && scaledBitmap != this) {
-                runCatching { scaledBitmap.recycle() }
+                try { scaledBitmap.recycle() } catch (_: Throwable) {}
             }
         }
         return file
@@ -2406,11 +2410,11 @@ class VisionInferenceManager(context: Context) {
         val files = dir.listFiles()?.filter { it.isFile && it.name.startsWith("vision-question-") } ?: return
         files
             .filter { now - it.lastModified() > 6L * 60L * 60L * 1000L }
-            .forEach { runCatching { it.delete() } }
+            .forEach { try { it.delete() } catch (_: Throwable) {} }
         files
             .sortedByDescending { it.lastModified() }
             .drop(8)
-            .forEach { runCatching { it.delete() } }
+            .forEach { try { it.delete() } catch (_: Throwable) {} }
     }
 
     private enum class RuntimeKind {

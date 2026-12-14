@@ -52,16 +52,18 @@ class StartupCoordinator private constructor(
                 com.shounak.localmeshai.utils.CrashReportManager.classifyLatestProcessExit(context)
             }.getOrDefault(com.shounak.localmeshai.utils.CrashReportManager.ProcessExitKind.UNAVAILABLE)
             if (crashedModel != null && exitKind == com.shounak.localmeshai.utils.CrashReportManager.ProcessExitKind.CONFIRMED_CRASH_OR_OOM) {
-                runCatching {
+                try {
                     com.shounak.localmeshai.utils.CrashReportManager.recordNativeCrash(
                         context,
                         crashedModel,
                         "Model '$crashedModel' crashed during native initialization on ${com.shounak.localmeshai.utils.DeviceUtils.currentDeviceChipLabel()}."
                     )
+                } catch (_: Throwable) {
                 }
             } else {
-                runCatching {
+                try {
                     com.shounak.localmeshai.utils.CrashReportManager.checkAndRecordHistoricalProcessExit(context)
+                } catch (_: Throwable) {
                 }
             }
             crashGuardDeferred.complete(crashedModel)

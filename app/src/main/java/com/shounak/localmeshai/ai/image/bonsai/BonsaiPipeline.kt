@@ -190,9 +190,9 @@ class BonsaiPipeline(private val modelsDir: File, private val meta: JSONObject) 
         }
 
         override fun close() {
-            inputs.values.forEach { runCatching { it.close() } }
-            outputs.values.forEach { runCatching { it.close() } }
-            runCatching { model.close() }
+            inputs.values.forEach { try { it.close() } catch (_: Throwable) {} }
+            outputs.values.forEach { try { it.close() } catch (_: Throwable) {} }
+            try { model.close() } catch (_: Throwable) {}
         }
 
         companion object {

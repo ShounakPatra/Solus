@@ -46,7 +46,7 @@ internal class ImagePreparation(private val context: Context, private val scope:
                         }
                     } finally {
                         if (scaledBitmap != null && scaledBitmap != bitmap) {
-                            runCatching { scaledBitmap.recycle() }
+                            try { scaledBitmap.recycle() } catch (_: Throwable) {}
                         }
                     }
                 }

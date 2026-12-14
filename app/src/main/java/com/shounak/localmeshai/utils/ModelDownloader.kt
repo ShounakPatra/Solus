@@ -138,12 +138,12 @@ open class ModelDownloader(
             stagingDir.deleteRecursively()
         }
         val legacyTemp = modelRoot.resolve("$modelId.download")
-        runCatching {
+        try {
             if (legacyTemp.exists()) {
                 legacyTemp.delete()
                 DownloadResumeMetadata.deleteFor(legacyTemp)
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     fun deleteDownload(modelId: String, fileName: String, packageType: ModelPackage) {

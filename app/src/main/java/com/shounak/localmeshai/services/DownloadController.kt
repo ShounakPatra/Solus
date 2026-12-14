@@ -96,7 +96,11 @@ class DownloadController(
             try {
                 val prev = previousJob
                 if (prev != null && !prev.isCompleted) {
-                    runCatching { prev.join() }
+                    try {
+                        prev.join()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {}
                     cancellingJobs.remove(prev)
                 }
 
@@ -318,7 +322,11 @@ class DownloadController(
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()
-                runCatching { job.join() }
+                try {
+                    job.join()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {}
                 cancellingJobs.remove(job)
             }
             getMutex(modelId).withLock {
@@ -388,7 +396,11 @@ class DownloadController(
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()
-                runCatching { job.join() }
+                try {
+                    job.join()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {}
                 cancellingJobs.remove(job)
             }
             getMutex(modelId).withLock {
@@ -464,7 +476,11 @@ class DownloadController(
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()
-                runCatching { job.join() }
+                try {
+                    job.join()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {}
                 cancellingJobs.remove(job)
             }
             getMutex(modelId).withLock {

@@ -42,7 +42,9 @@ object ImageGallerySaver {
                 resolver.update(uri, publishValues, null, null)
                 uri
             } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Throwable) {}
                 throw t
             }
         }

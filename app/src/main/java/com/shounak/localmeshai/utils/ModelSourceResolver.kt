@@ -69,7 +69,7 @@ object ModelSourceResolver {
             )
         } catch (e: Throwable) {
             for (c in openedCloseables) {
-                runCatching { c.close() }
+                try { c.close() } catch (_: Throwable) {}
             }
             throw e
         }

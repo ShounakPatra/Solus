@@ -323,8 +323,8 @@ class BonsaiImageGenerator private constructor(private val appContext: Context) 
     fun deleteHd512Graphs(targetDir: File) {
         cancelHd512Download()
         BonsaiCatalog.OPTIONAL_512_FILES.forEach { name ->
-            runCatching { File(targetDir, name).delete() }
-            runCatching { File(targetDir, "$name.part").delete() }
+            try { File(targetDir, name).delete() } catch (_: Throwable) {}
+            try { File(targetDir, "$name.part").delete() } catch (_: Throwable) {}
         }
         _hdRevision.value++
     }

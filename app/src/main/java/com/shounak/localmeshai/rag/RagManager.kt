@@ -1121,10 +1121,11 @@ class RagManager(
                 engine = EmbeddingModels.createEngine(ctx, spec)
             }
             _embeddingStatus.value = EmbeddingModelStatus.Reindexing(0, totalIndexedChunks)
-            switchEmbeddingEngine(engine, storeFor(ctx, engine),
+            val switchResult = switchEmbeddingEngine(engine, storeFor(ctx, engine),
                 onProgress = { done, total -> _embeddingStatus.value = EmbeddingModelStatus.Reindexing(done, total) },
                 beforeActivation = { com.shounak.localmeshai.utils.AppSettings.getInstance(ctx).commitEmbeddingModel(modelId) }
-            ).getOrThrow()
+            )
+            switchResult.exceptionOrNull()?.let { throw it }
             if (modelId == EmbeddingModels.LEXICAL_ID) EmbeddingModels.all.forEach { EmbeddingModels.delete(ctx, it) }
         }
         val error = result.exceptionOrNull()

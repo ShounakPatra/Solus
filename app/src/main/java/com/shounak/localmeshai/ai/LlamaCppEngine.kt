@@ -718,10 +718,10 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             }
         }
 
-        private fun safeLogI(msg: String) { runCatching { Log.i(TAG, msg) } }
-        private fun safeLogW(msg: String) { runCatching { Log.w(TAG, msg) } }
+        private fun safeLogI(msg: String) { try { Log.i(TAG, msg) } catch (_: Throwable) {} }
+        private fun safeLogW(msg: String) { try { Log.w(TAG, msg) } catch (_: Throwable) {} }
         private fun safeLogE(msg: String, t: Throwable? = null) {
-            runCatching { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) }
+            try { if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg) } catch (_: Throwable) {}
         }
 
         fun getLastError(): String? = DefaultLlamaNativeBridge.getLastError()
@@ -1031,7 +1031,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             )
         } catch (e: Throwable) {
             if (activeBundleLease !== lease && failedBundleLease !== lease) {
-                runCatching { lease.close() }
+                try { lease.close() } catch (_: Throwable) {}
             }
             throw e
         }
@@ -1199,7 +1199,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             }
 
             if (freeOk) {
-                runCatching { lease?.close() }
+                try { lease?.close() } catch (_: Throwable) {}
                 synchronized(lifecycleLock) {
                     if (engineState == EngineState.INITIALIZING || engineState == EngineState.CLOSING) {
                         engineState = EngineState.CLOSED
@@ -1218,7 +1218,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 throw IllegalStateException("Failed to free discarded native model handle ($handle). Engine in CLOSE_FAILED state; restart required.", freeThrowable)
             }
         } else {
-            runCatching { lease?.close() }
+            try { lease?.close() } catch (_: Throwable) {}
             synchronized(lifecycleLock) {
                 if (engineState == EngineState.INITIALIZING || engineState == EngineState.CLOSING) {
                     engineState = EngineState.CLOSED
@@ -1772,7 +1772,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             if (freeSucceeded) {
                 val leaseToClose = activeBundleLease
                 activeBundleLease = null
-                runCatching { leaseToClose?.close() }
+                try { leaseToClose?.close() } catch (_: Throwable) {}
                 synchronized(lifecycleLock) {
                     engineState = EngineState.CLOSED
                     lifecycleLock.jvmNotifyAll()

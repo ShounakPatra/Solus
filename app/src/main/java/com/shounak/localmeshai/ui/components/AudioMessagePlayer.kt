@@ -100,7 +100,7 @@ fun AudioMessagePlayer(
                                 }
                             }
                         } finally {
-                            runCatching { retriever.release() }
+                            try { retriever.release() } catch (_: Throwable) {}
                         }
                     } catch (_: Exception) {}
                 }
@@ -118,7 +118,7 @@ fun AudioMessagePlayer(
     val activePath by AudioPlayerCoordinator.activeAudioPath
     LaunchedEffect(activePath) {
         if (activePath != audioPath && isPlaying) {
-            mediaPlayer?.runCatching { pause() }
+            try { mediaPlayer?.pause() } catch (_: Throwable) {}
             isPlaying = false
         }
     }
@@ -128,11 +128,12 @@ fun AudioMessagePlayer(
         while (isPlaying) {
             val player = mediaPlayer
             if (player != null) {
-                runCatching {
+                try {
                     currentPositionMs = player.currentPosition.toLong()
                     if (durationMs <= 0L && player.duration > 0) {
                         durationMs = player.duration.toLong()
                     }
+                } catch (_: Throwable) {
                 }
             }
             delay(50L)
@@ -142,10 +143,13 @@ fun AudioMessagePlayer(
     // Clean up MediaPlayer on unmount or path change
     DisposableEffect(audioPath) {
         onDispose {
-            mediaPlayer?.runCatching {
-                if (isPlaying) stop()
-                reset()
-                release()
+            mediaPlayer?.let { player ->
+                try {
+                    if (isPlaying) player.stop()
+                    player.reset()
+                    player.release()
+                } catch (_: Throwable) {
+                }
             }
             mediaPlayer = null
             isPlaying = false
@@ -174,7 +178,7 @@ fun AudioMessagePlayer(
                     if (AudioPlayerCoordinator.activeAudioPath.value == audioPath) {
                         AudioPlayerCoordinator.activeAudioPath.value = null
                     }
-                    runCatching { mp.reset() }
+                    try { mp.reset() } catch (_: Throwable) {}
                     true
                 }
                 if (durationMs <= 0L && duration > 0) {
@@ -192,7 +196,7 @@ fun AudioMessagePlayer(
     }
 
     fun pausePlayback() {
-        mediaPlayer?.runCatching { pause() }
+        try { mediaPlayer?.pause() } catch (_: Throwable) {}
         isPlaying = false
         if (AudioPlayerCoordinator.activeAudioPath.value == audioPath) {
             AudioPlayerCoordinator.activeAudioPath.value = null
@@ -201,9 +205,7 @@ fun AudioMessagePlayer(
 
     fun seekTo(positionMs: Long) {
         currentPositionMs = positionMs
-        mediaPlayer?.runCatching {
-            seekTo(positionMs.toInt())
-        }
+        try { mediaPlayer?.seekTo(positionMs.toInt()) } catch (_: Throwable) {}
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary

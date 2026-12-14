@@ -69,7 +69,9 @@ internal object ToolReminders {
         val array = records(context)
         for (i in 0 until array.length()) {
             val record = array.getJSONObject(i)
-            if (record.optBoolean("active")) runCatching { schedule(context, record) }
+            if (record.optBoolean("active")) {
+                try { schedule(context, record) } catch (_: Throwable) {}
+            }
         }
     }
     @Synchronized fun fire(context: Context, id: String) {

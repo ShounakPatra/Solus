@@ -219,9 +219,9 @@ class PdfMultimodalParser(
                 outFile.takeIf { it.isFile && it.length() > 0L }
             } finally {
                 if (scaled != null && scaled !== bitmap) {
-                    runCatching { scaled.recycle() }
+                    try { scaled.recycle() } catch (_: Throwable) {}
                 }
-                runCatching { bitmap.recycle() }
+                try { bitmap.recycle() } catch (_: Throwable) {}
             }
         }
     }

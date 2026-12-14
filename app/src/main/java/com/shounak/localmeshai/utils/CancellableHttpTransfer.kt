@@ -13,7 +13,9 @@ import kotlin.coroutines.CoroutineContext
 internal fun Job.abortTransportOnCancellation(abort: () -> Unit): DisposableHandle {
     val signal = Job(this)
     val handler = signal.invokeOnCompletion { cause ->
-        if (cause != null) runCatching(abort)
+        if (cause != null) {
+            try { abort() } catch (_: Throwable) {}
+        }
     }
     return DisposableHandle {
         handler.dispose()

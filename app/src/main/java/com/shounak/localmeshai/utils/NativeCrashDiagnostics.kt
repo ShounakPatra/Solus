@@ -115,7 +115,7 @@ object NativeBreadcrumbStore {
         freeRamMb: Long? = null
     ) {
         if (context == null) return
-        runCatching {
+        try {
             val resolvedFreeRam = freeRamMb ?: queryFreeRamMb(context)
             val safeModel = if (activeModelName.isBlank()) {
                 prefs(context).getString(KEY_MODEL_NAME, "").orEmpty()
@@ -135,17 +135,19 @@ object NativeBreadcrumbStore {
                 .putLong(KEY_FREE_RAM_MB, resolvedFreeRam)
                 .putLong(KEY_TIMESTAMP_MS, System.currentTimeMillis())
                 .commit()
+        } catch (_: Throwable) {
         }
     }
 
     @Synchronized
     fun markIdle(context: Context?) {
         if (context == null) return
-        runCatching {
+        try {
             prefs(context).edit()
                 .putString(KEY_LAST_ACTION, ACTION_IDLE)
                 .putLong(KEY_TIMESTAMP_MS, System.currentTimeMillis())
                 .commit()
+        } catch (_: Throwable) {
         }
     }
 

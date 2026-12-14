@@ -249,8 +249,8 @@ fun OnboardingOverlay(
                                 ) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     when {
-                                        starter != null && isStarterReady && onUseStarterModel != null -> onUseStarterModel.invoke(starter)
-                                        starter != null && canOneTapDownload && onStartStarterDownload != null -> onStartStarterDownload.invoke(starter.id)
+                                        starter != null && isStarterReady -> onUseStarterModel.invoke(starter)
+                                        starter != null && canOneTapDownload -> onStartStarterDownload.invoke(starter.id)
                                         else -> onGoToModels()
                                     }
                                 },

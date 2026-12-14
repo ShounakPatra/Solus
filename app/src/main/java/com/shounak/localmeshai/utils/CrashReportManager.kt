@@ -80,10 +80,10 @@ object CrashReportManager {
                     process.destroyForcibly()
                 }
             } finally {
-                runCatching { process.errorStream.close() }
-                runCatching { process.outputStream.close() }
-                runCatching { process.inputStream.close() }
-                runCatching { process.destroy() }
+                try { process.errorStream.close() } catch (_: Throwable) {}
+                try { process.outputStream.close() } catch (_: Throwable) {}
+                try { process.inputStream.close() } catch (_: Throwable) {}
+                try { process.destroy() } catch (_: Throwable) {}
             }
 
             if (lines.isEmpty()) {
@@ -214,7 +214,7 @@ object CrashReportManager {
         )
         NativeBreadcrumbStore.markIdle(context)
         if (suppressPrompt) {
-            Log.i(TAG, "Suppressing crash dialog for background native exit (reason=${exitCapture?.exitReason}, importance=${exitCapture?.importance})")
+            Log.i(TAG, "Suppressing crash dialog for background native exit (reason=${exitCapture.exitReason}, importance=${exitCapture.importance})")
         }
         saveReport(context, report, isNative = true, promptUser = !suppressPrompt)
     }
@@ -240,7 +240,7 @@ object CrashReportManager {
         )
         val savedFile = saveReport(context, report, isNative = false)
         if (savedFile != null) {
-            runCatching {
+            try {
                 val enriched = buildCompleteCrashReportString(
                     context = context,
                     title = title,
@@ -251,6 +251,7 @@ object CrashReportManager {
                     breadcrumb = breadcrumb
                 )
                 savedFile.writeText(enriched)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -599,7 +600,10 @@ object CrashReportManager {
                     if (isSyntheticInitOnly || isBackgroundExitReport(report.details)) {
                         clearPendingCrashPrompt(context)
                         if (isSyntheticInitOnly) {
-                            runCatching { file.delete() }
+                            try {
+                                file.delete()
+                            } catch (_: Throwable) {
+                            }
                         }
                         return null
                     }

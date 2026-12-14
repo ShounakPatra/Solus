@@ -208,13 +208,14 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_GITHUB_RELEASES, false)) {
             intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_GITHUB_RELEASES)
-            runCatching {
+            try {
                 startActivity(
                     Intent(
                         Intent.ACTION_VIEW,
                         android.net.Uri.parse(com.shounak.localmeshai.utils.AppUpdateManager.GITHUB_RELEASES_URL)
                     ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 )
+            } catch (_: Throwable) {
             }
         }
         if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT, false)) {

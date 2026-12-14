@@ -80,6 +80,7 @@ import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.GlassDropdownMenu
 import com.shounak.localmeshai.utils.LiquidGlassButton
+import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
 import com.shounak.localmeshai.utils.ModelOutputSanitizer
 import com.shounak.localmeshai.utils.ModelAnswerFormatter
 import com.shounak.localmeshai.utils.ModelAnswerSegment
@@ -905,7 +906,7 @@ fun ChatScreen(
         selectedAudioUri?.path?.let { p ->
             val f = File(p)
             if (f.exists() && f.parentFile?.name == "multimodal_inputs") {
-                runCatching { f.delete() }
+                try { f.delete() } catch (_: Throwable) {}
             }
         }
         selectedAudioUri = null
@@ -2274,7 +2275,7 @@ fun ChatScreen(
                                         selectedAudioUri?.path?.let { p ->
                                             val f = File(p)
                                             if (f.exists() && f.parentFile?.name == "multimodal_inputs") {
-                                                runCatching { f.delete() }
+                                                try { f.delete() } catch (_: Throwable) {}
                                             }
                                         }
                                         selectedAudioUri = null
@@ -2627,6 +2628,12 @@ fun ChatScreen(
                 }
                 }
             }
+
+            // Edge-to-edge progressive blur behind status bar icons, sitting beneath floating top pills.
+            StatusBarProgressiveBlur(
+                hazeState = hazeState,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
 
             // LAYER 2: Floating top controls (aligned at TopCenter over message list)
             ChatTopControlsOverlay(
@@ -5447,7 +5454,12 @@ private fun ChatFindAndDeleteController(
     LaunchedEffect(isFindInChatOpen, findInChatQuery, activeFindMatchIdx, findMatchIndices) {
         if (isFindInChatOpen && findMatchIndices.isNotEmpty()) {
             val targetIdx = findMatchIndices[activeFindMatchIdx.coerceIn(0, findMatchIndices.lastIndex)]
-            runCatching { listState.animateScrollToItem(targetIdx) }
+            try {
+                listState.animateScrollToItem(targetIdx)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+            }
         }
     }
 

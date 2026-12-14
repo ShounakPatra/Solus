@@ -338,24 +338,24 @@ class VoiceConversationController(
 
             if (hadActiveLlmTurn) {
                 controllerScope.launch(sendDispatcher) {
-                    runCatching { abortActiveChatTurn() }
+                    abortActiveChatTurnQuietly()
                 }
             }
 
             val prevCleanup = cleanupJob
             cleanupJob = cleanupScope.launch {
-                runCatching { prevCleanup?.join() }
-                runCatching { activeAudio?.stop() }
-                runCatching { activeTurn?.join() }
-                runCatching { activeCapture?.join() }
+                joinQuietly(prevCleanup)
+                stopRecorderQuietly(activeAudio)
+                joinQuietly(activeTurn)
+                joinQuietly(activeCapture)
                 releaseCaptureResourcesLocked()
-                runCatching { TinyVocaManager.getInstance(appContext).stop() }
+                stopTinyVocaQuietly()
             }
         } else {
             val prevCleanup = cleanupJob
             cleanupJob = cleanupScope.launch {
-                runCatching { prevCleanup?.join() }
-                runCatching { TinyVocaManager.getInstance(appContext).stop() }
+                joinQuietly(prevCleanup)
+                stopTinyVocaQuietly()
             }
         }
 
@@ -504,12 +504,7 @@ class VoiceConversationController(
                 )
             }
             controllerScope.launch {
-                runCatching {
-                    val rec = audioRecord
-                    if (rec != null && rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        rec.stop()
-                    }
-                }
+                stopRecordingIfActiveQuietly(audioRecord)
             }
         } else {
             synchronized(vadLock) {
@@ -719,11 +714,7 @@ class VoiceConversationController(
 
                 while (isActive && sessionOpen.get() && isLlmInitialized()) {
                     if (_uiState.value.isMuted) {
-                        runCatching {
-                            if (activeRecorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                                activeRecorder.stop()
-                            }
-                        }
+                        stopRecordingIfActiveQuietly(activeRecorder)
                         synchronized(vadLock) {
                             vadTurnState.reset()
                         }
@@ -787,7 +778,7 @@ class VoiceConversationController(
                     break
                 }
                 if (sessionOpen.get() && !isLlmInitialized() && _uiState.value.phase != VoiceModePhase.MissingAssets) {
-                    runCatching { TinyVocaManager.getInstance(appContext).stop() }
+                    stopTinyVocaQuietly()
                     _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }
                 }
             } catch (t: Throwable) {
@@ -803,15 +794,15 @@ class VoiceConversationController(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    runCatching { localRecorder?.stop() }
-                    runCatching { localRecorder?.release() }
-                    runCatching { localVad?.close() }
-                    runCatching { localWhisper?.closeSafely() }
+                    stopRecorderQuietly(localRecorder)
+                    releaseRecorderQuietly(localRecorder)
+                    closeQuietly(localVad)
+                    closeWhisperQuietly(localWhisper)
 
                     val pendingTurn = turnJob
                     pendingTurn?.cancel()
-                    runCatching { whisperRecognizer?.cancelActive() }
-                    runCatching { pendingTurn?.join() }
+                    try { whisperRecognizer?.cancelActive() } catch (_: Throwable) {}
+                    joinQuietly(pendingTurn)
                     releaseCaptureResourcesLocked()
                 }
             }
@@ -847,7 +838,7 @@ class VoiceConversationController(
         TinyVocaManager.getInstance(appContext).flushSpeech()
         val frozen = captionTracker.interruptAndFreeze(hasMorePendingOrStreaming = hadMorePendingOrStreaming)
         controllerScope.launch(sendDispatcher) {
-            runCatching { abortActiveChatTurn() }
+            abortActiveChatTurnQuietly()
         }
         _uiState.update {
             it.copy(
@@ -1106,10 +1097,10 @@ class VoiceConversationController(
             val whisp = whisperRecognizer
             whisperRecognizer = null
 
-            runCatching { rec?.stop() }
-            runCatching { rec?.release() }
-            runCatching { vad?.close() }
-            runCatching { whisp?.closeSafely() }
+            stopRecorderQuietly(rec)
+            releaseRecorderQuietly(rec)
+            closeQuietly(vad)
+            closeWhisperQuietly(whisp)
         }
     }
 
@@ -1146,19 +1137,19 @@ class VoiceConversationController(
 
         if (wasOpen && hadActiveLlmTurn) {
             controllerScope.launch(sendDispatcher) {
-                runCatching { abortActiveChatTurn() }
+                abortActiveChatTurnQuietly()
             }
         }
 
         val prevCleanup = cleanupJob
         cleanupJob = cleanupScope.launch {
             if (wasOpen) {
-                runCatching { TinyVocaManager.getInstance(appContext).stop() }
+                stopTinyVocaQuietly()
             }
-            runCatching { prevCleanup?.join() }
-            runCatching { activeAudio?.stop() }
-            runCatching { activeTurn?.join() }
-            runCatching { activeCapture?.join() }
+            joinQuietly(prevCleanup)
+            stopRecorderQuietly(activeAudio)
+            joinQuietly(activeTurn)
+            joinQuietly(activeCapture)
             releaseCaptureResourcesLocked()
         }
     }
@@ -1167,9 +1158,69 @@ class VoiceConversationController(
         close()
         val pendingCleanup = cleanupJob
         cleanupScope.launch {
-            runCatching { pendingCleanup?.join() }
+            joinQuietly(pendingCleanup)
             controllerScope.cancel()
         }
+    }
+
+    private suspend fun joinQuietly(job: Job?) {
+        if (job == null) return
+        try {
+            job.join()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopRecorderQuietly(recorder: AudioRecord?) {
+        if (recorder == null) return
+        try {
+            recorder.stop()
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopRecordingIfActiveQuietly(recorder: AudioRecord?) {
+        if (recorder == null) return
+        try {
+            if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.stop()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseRecorderQuietly(recorder: AudioRecord?) {
+        if (recorder == null) return
+        try {
+            recorder.release()
+        } catch (_: Throwable) {}
+    }
+
+    private fun closeQuietly(resource: AutoCloseable?) {
+        if (resource == null) return
+        try {
+            resource.close()
+        } catch (_: Throwable) {}
+    }
+
+    private suspend fun closeWhisperQuietly(recognizer: WhisperOnnxRecognizer?) {
+        if (recognizer == null) return
+        try {
+            recognizer.closeSafely()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopTinyVocaQuietly() {
+        try {
+            TinyVocaManager.getInstance(appContext).stop()
+        } catch (_: Throwable) {}
+    }
+
+    private fun abortActiveChatTurnQuietly() {
+        try {
+            abortActiveChatTurn()
+        } catch (_: Throwable) {}
     }
 
     companion object {

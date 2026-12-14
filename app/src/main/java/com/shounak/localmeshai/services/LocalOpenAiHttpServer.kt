@@ -92,7 +92,7 @@ class LocalOpenAiHttpServer(
     }
 
     fun stop() {
-        runCatching { serverSocket?.close() }
+        try { serverSocket?.close() } catch (_: Throwable) {}
         serverSocket = null
         acceptJob?.cancel()
         acceptJob = null
@@ -167,7 +167,7 @@ class LocalOpenAiHttpServer(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (tooLarge: PayloadTooLargeException) {
-            runCatching {
+            try {
                 writeOpenAiError(
                     BufferedOutputStream(client.getOutputStream()),
                     413,
@@ -175,9 +175,9 @@ class LocalOpenAiHttpServer(
                     tooLarge.message ?: "Request body exceeds limit",
                     "invalid_request_error"
                 )
-            }
+            } catch (_: Throwable) {}
         } catch (malformed: BadRequestException) {
-            runCatching {
+            try {
                 writeOpenAiError(
                     BufferedOutputStream(client.getOutputStream()),
                     400,
@@ -185,9 +185,9 @@ class LocalOpenAiHttpServer(
                     malformed.message ?: "Malformed HTTP request",
                     "invalid_request_error"
                 )
-            }
+            } catch (_: Throwable) {}
         } catch (_: Throwable) {
-            runCatching {
+            try {
                 writeOpenAiError(
                     BufferedOutputStream(client.getOutputStream()),
                     500,
@@ -195,12 +195,12 @@ class LocalOpenAiHttpServer(
                     "Internal error processing local API request",
                     "server_error"
                 )
-            }
+            } catch (_: Throwable) {}
         } finally {
             lastLatencyMs.set((System.currentTimeMillis() - startedMs).coerceAtLeast(0L))
             activeRequests.decrementAndGet()
             publishMetrics()
-            runCatching { client.close() }
+            try { client.close() } catch (_: Throwable) {}
         }
     }
 

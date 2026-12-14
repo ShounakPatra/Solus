@@ -129,14 +129,14 @@ class WhisperOnnxRecognizer(
             decoderSession = try {
                 createOptimizedSession(decoderFile, threads)
             } catch (t: Throwable) {
-                runCatching { encoderSession.close() }
+                closeQuietly(encoderSession)
                 throw t
             }
             tokenizerHandle = try {
                 CandleBridge.create(modelDir.absolutePath, emptyArray(), 448)
             } catch (t: Throwable) {
-                runCatching { encoderSession.close() }
-                runCatching { decoderSession.close() }
+                closeQuietly(encoderSession)
+                closeQuietly(decoderSession)
                 throw t
             }
         } finally {
@@ -150,18 +150,20 @@ class WhisperOnnxRecognizer(
             setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
             setMemoryPatternOptimization(true)
-            runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+            try { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) } catch (_: Throwable) {}
         }
         return try {
             env.createSession(file.absolutePath, opts)
         } finally {
-            runCatching { opts.close() }
+            closeQuietly(opts)
         }
     }
 
     fun cancelActive() {
         activeCancel.get()?.set(true)
-        activeRunOptions.get()?.let { runCatching { it.setTerminate(true) } }
+        activeRunOptions.get()?.let {
+            try { it.setTerminate(true) } catch (_: Throwable) {}
+        }
     }
 
     suspend fun transcribe(samples16k: FloatArray): String = runMutex.withLock {
@@ -258,7 +260,7 @@ class WhisperOnnxRecognizer(
                     }
                 }
             } finally {
-                runCatching { melTensor.close() }
+                closeQuietly(melTensor)
             }
         } catch (t: Throwable) {
             if (cancelFlag.get() || t is CancellationException || t.message?.contains("Terminate", ignoreCase = true) == true) {
@@ -270,7 +272,7 @@ class WhisperOnnxRecognizer(
             com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
             activeCancel.compareAndSet(cancelFlag, null)
             activeRunOptions.compareAndSet(runOptions, null)
-            runCatching { runOptions.close() }
+            closeQuietly(runOptions)
         }
     }
 
@@ -332,7 +334,7 @@ class WhisperOnnxRecognizer(
                 return FloatArray(vocabSize).also(buf::get)
             }
         } finally {
-            owned.forEach { runCatching { it.close() } }
+            owned.forEach { closeQuietly(it) }
         }
     }
 
@@ -359,10 +361,16 @@ class WhisperOnnxRecognizer(
         if (!closed.compareAndSet(false, true)) return
         cancelActive()
         runMutex.withLock {
-            runCatching { encoderSession.close() }
-            runCatching { decoderSession.close() }
-            runCatching { CandleBridge.close(tokenizerHandle) }
+            closeQuietly(encoderSession)
+            closeQuietly(decoderSession)
+            try { CandleBridge.close(tokenizerHandle) } catch (_: Throwable) {}
         }
+    }
+
+    private fun closeQuietly(resource: AutoCloseable?) {
+        try {
+            resource?.close()
+        } catch (_: Throwable) {}
     }
 
     override fun close() {

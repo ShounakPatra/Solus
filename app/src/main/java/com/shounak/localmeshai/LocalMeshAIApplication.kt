@@ -13,10 +13,13 @@ class LocalMeshAIApplication : Application() {
         com.shounak.localmeshai.utils.CrashReportManager.install(this)
         com.shounak.localmeshai.utils.AbandonedModelFiles.initialize()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
-            runCatching { com.shounak.localmeshai.utils.AppSettings.getInstance(applicationContext) }
-            runCatching { com.shounak.localmeshai.utils.DownloadStateStore.initialize(applicationContext) }
-            runCatching { com.shounak.localmeshai.ai.tools.ToolReminders.reschedule(applicationContext) }
-                .onFailure { android.util.Log.w("ToolReminders", "Could not recover reminders", it) }
+            try { com.shounak.localmeshai.utils.AppSettings.getInstance(applicationContext) } catch (_: Throwable) {}
+            try { com.shounak.localmeshai.utils.DownloadStateStore.initialize(applicationContext) } catch (_: Throwable) {}
+            try {
+                com.shounak.localmeshai.ai.tools.ToolReminders.reschedule(applicationContext)
+            } catch (t: Throwable) {
+                android.util.Log.w("ToolReminders", "Could not recover reminders", t)
+            }
         }
         // Ensure update notification channel exists (lightweight framework channel creation, no disk I/O)
         com.shounak.localmeshai.utils.AppUpdateManager.ensureNotificationChannel(this)

@@ -1,4 +1,4 @@
-name: Native Dependency Drift Check
+name: Native Deps
 
 on:
   push:

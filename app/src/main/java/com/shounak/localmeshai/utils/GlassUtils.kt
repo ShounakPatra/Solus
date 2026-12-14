@@ -70,7 +70,11 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -977,4 +981,44 @@ fun rememberSendFlightState(resetImmediately: Boolean): SendFlightState {
         }
     }
     return remember(progress, trigger) { SendFlightState(progress, trigger) }
+}
+
+/**
+ * Renders an edge-to-edge progressive blur across the top status bar area so scrolling content
+ * and live aurora gradients soften smoothly underneath system icons without a hard seam.
+ */
+@Composable
+fun StatusBarProgressiveBlur(
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+    fadeHeight: Dp = 24.dp
+) {
+    val colors = MaterialTheme.colorScheme
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    if (statusTop <= 0.dp) return
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusTop + fadeHeight)
+            .hazeEffect(state = hazeState) {
+                style = HazeStyle(
+                    backgroundColor = colors.background,
+                    blurRadius = 24.dp,
+                    tint = HazeTint(colors.background.copy(alpha = 0.28f)),
+                    noiseFactor = 0.04f
+                )
+                progressive = HazeProgressive.verticalGradient(
+                    startIntensity = 1f,
+                    endIntensity = 0f,
+                    preferPerformance = true
+                )
+            }
+            .background(
+                Brush.verticalGradient(
+                    0f to colors.background.copy(alpha = 0.42f),
+                    0.55f to colors.background.copy(alpha = 0.14f),
+                    1f to Color.Transparent
+                )
+            )
+    )
 }

@@ -370,7 +370,7 @@ object AudioUtils {
                     outputEnded
                 })
             } finally {
-                runCatching { codec.stop() }
+                try { codec.stop() } catch (_: Throwable) {}
                 codec.release()
             }
 
@@ -560,7 +560,7 @@ object AudioUtils {
         val expiry = 24L * 60L * 60L * 1000L
         files
             .filter { now - it.lastModified() > expiry }
-            .forEach { runCatching { ActiveInputFiles.deleteIfUnreferenced(it) } }
+            .forEach { try { ActiveInputFiles.deleteIfUnreferenced(it) } catch (_: Throwable) {} }
     }
 
     fun getRecorderErrorMessage(errorType: PcmRecorderErrorType): String = when (errorType) {

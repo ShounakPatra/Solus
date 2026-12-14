@@ -102,7 +102,7 @@ object LocalModelImporter {
                 var displayName = "model_${index + 1}.gguf"
                 var sizeBytes = 0L
                 var lastModified = 0L
-                runCatching {
+                try {
                     context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) {
                             val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -119,7 +119,7 @@ object LocalModelImporter {
                             }
                         }
                     }
-                }
+                } catch (_: Throwable) {}
 
                 // 2. Take persistable read permission if not already held
                 if (uri !in preExistingGrants) {
@@ -309,7 +309,7 @@ object LocalModelImporter {
                                     }
                                 } ?: throw java.io.IOException("Could not open input stream for $displayName")
                             } catch (e: Exception) {
-                                runCatching { stagingDir.deleteRecursively() }
+                                try { stagingDir.deleteRecursively() } catch (_: Throwable) {}
                                 if (onGrantAcquired == null) {
                                     rollbackPermissions(context, newlyAcquiredGrants)
                                 }
@@ -326,7 +326,7 @@ object LocalModelImporter {
                             val format = if (sniffResult is FileHeaderSniffer.SniffResult.ValidMediaPipeTask) ModelFormat.MediaPipeTask else ModelFormat.LiteRtLm
                             val inspection = NonGgufBundleInspector.inspectFile(stagedFile, format)
                             if (!inspection.isValid) {
-                                runCatching { stagingDir.deleteRecursively() }
+                                try { stagingDir.deleteRecursively() } catch (_: Throwable) {}
                                 if (onGrantAcquired == null) {
                                     rollbackPermissions(context, newlyAcquiredGrants)
                                 }
@@ -391,9 +391,9 @@ object LocalModelImporter {
                             )
                         }
                         is FileHeaderSniffer.SniffResult.ValidGguf -> {
-                            runCatching {
+                            try {
                                 android.system.Os.lseek(pfd.fileDescriptor, 0, android.system.OsConstants.SEEK_SET)
-                            }
+                            } catch (_: Throwable) {}
                         }
                     }
 
@@ -467,7 +467,7 @@ object LocalModelImporter {
 
                 inspections.add(UriInspectionResult(uri, displayName, sizeBytes, lastModified, header))
                 } finally {
-                    runCatching { pfd.close() }
+                    try { pfd.close() } catch (_: Throwable) {}
                 }
             }
 

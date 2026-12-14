@@ -72,18 +72,24 @@ data class PreparedAttachment(
         if (!closed.compareAndSet(false, true)) return
         resourceLease?.close()
         if (ownsResources) {
-            runCatching {
+            try {
                 if (bitmap != null && !bitmap.isRecycled) {
                     bitmap.recycle()
                 }
-            }
-            temporaryFiles.forEach { file -> runCatching { ActiveInputFiles.deleteIfUnreferenced(file) } }
+            } catch (_: Throwable) {}
+            deleteTempFilesQuietly()
         }
     }
 
     fun releaseTemporaryInputs() {
         resourceLease?.close()
-        temporaryFiles.forEach { file -> runCatching { ActiveInputFiles.deleteIfUnreferenced(file) } }
+        deleteTempFilesQuietly()
+    }
+
+    private fun deleteTempFilesQuietly() {
+        temporaryFiles.forEach { file ->
+            try { ActiveInputFiles.deleteIfUnreferenced(file) } catch (_: Throwable) {}
+        }
     }
 
     /** Transfer the already extracted input into durable history storage without extracting again. */

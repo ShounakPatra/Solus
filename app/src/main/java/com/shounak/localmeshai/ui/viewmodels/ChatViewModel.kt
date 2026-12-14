@@ -352,7 +352,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var imageGenWakeLock: android.os.PowerManager.WakeLock? = null
 
     private fun setImageGenWakeLockHeld(held: Boolean) {
-        runCatching {
+        try {
             if (held) {
                 val lock = imageGenWakeLock ?: run {
                     val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
@@ -368,7 +368,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (lock.isHeld) lock.release()
                 }
             }
-        }
+        } catch (_: Throwable) {}
     }
     @Volatile private var resetRuntimeConversationBeforeNextSend = false
     @Volatile private var lastRuntimeThinkingMode: Boolean? = null
@@ -1863,7 +1863,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 fallbackStream = stream,
                                 targetFileName = genResult.imageFile.name
                             ).absolutePath
-                        }.also { runCatching { genResult.imageFile.delete() } }
+                        }.also { try { genResult.imageFile.delete() } catch (_: Throwable) {} }
                     } else {
                         genResult.imageFile.absolutePath
                     }
@@ -1894,11 +1894,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (cancelled: CancellationException) {
                 tickerJob?.cancel()
-                tempGenFile?.let { runCatching { it.delete() } }
+                tempGenFile?.let { try { it.delete() } catch (_: Throwable) {} }
                 markImageTurnStopped(targetSessionId, assistantIndex)
             } catch (t: Throwable) {
                 tickerJob?.cancel()
-                tempGenFile?.let { runCatching { it.delete() } }
+                tempGenFile?.let { try { it.delete() } catch (_: Throwable) {} }
                 handleImageTurnFailure(
                     t = t,
                     requestId = requestId,
@@ -1960,7 +1960,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         val isRecoverable = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(t, t.message)
         if (!isRecoverable) {
-            runCatching {
+            try {
                 CrashReportManager.recordModelCrash(
                     context = getApplication(),
                     modelId = modelId,
@@ -1969,7 +1969,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     throwable = t,
                     runtimeInfo = "Action: $actionTag | Chat Session: $targetSessionId"
                 )
-            }
+            } catch (_: Throwable) {}
         }
         val msg = t.message?.takeIf { it.isNotBlank() } ?: "${t.javaClass.simpleName}: $fallbackMessage"
         withContext(Dispatchers.Main.immediate) {
@@ -2634,7 +2634,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 tickerJob?.cancel()
-                runCatching { resolvedLease?.close() }
+                try { resolvedLease?.close() } catch (_: Throwable) {}
                 if (activeImageRequestId == requestId) {
                     activeImageRequestId = null
                     imageGenJob = null
@@ -3260,7 +3260,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val backendPref = appSettings.settings.value.llamaBackendPreference
                     val isRecoverable = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(t, t.message)
                     if (!isRecoverable) {
-                        runCatching {
+                        try {
                             CrashReportManager.recordModelCrash(
                                 context = getApplication(),
                                 modelId = mId,
@@ -3269,7 +3269,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 throwable = t,
                                 runtimeInfo = "Chat Session: $targetSessionId | Backend: $backendPref"
                             )
-                        }
+                        } catch (_: Throwable) {}
                     }
                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
                         launch(Dispatchers.Main.immediate) {

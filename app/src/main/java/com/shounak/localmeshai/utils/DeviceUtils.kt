@@ -411,7 +411,7 @@ object DeviceUtils {
         map["Internal Storage Total"] = if (totalStorageMb >= 0) "${totalStorageMb / 1024} GiB ($totalStorageMb MiB)" else "Unknown"
 
         // 7. Battery & Thermal
-        runCatching {
+        try {
             val batteryIntent = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
             if (batteryIntent != null) {
                 val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
@@ -424,6 +424,7 @@ object DeviceUtils {
                     map["Battery Temperature"] = "${temp / 10f} °C"
                 }
             }
+        } catch (_: Throwable) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager

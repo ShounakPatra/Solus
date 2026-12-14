@@ -52,7 +52,7 @@ class SileroVadDetector(
             try {
                 env.createSession(modelFile.absolutePath, opts)
             } finally {
-                runCatching { opts.close() }
+                closeQuietly(opts)
             }
         }
         usesCombinedState = session.inputNames.any { it.equals("state", ignoreCase = true) }
@@ -162,7 +162,7 @@ class SileroVadDetector(
                 return prob.coerceIn(0f, 1f)
             }
             } finally {
-                owned.forEach { runCatching { it.close() } }
+                owned.forEach(::closeQuietly)
             }
         }
     }
@@ -170,10 +170,17 @@ class SileroVadDetector(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         synchronized(sessionLock) {
-            runCatching { session.close() }
+            closeQuietly(session)
             if (vadBreadcrumbRecorded.compareAndSet(true, false)) {
                 com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
             }
+        }
+    }
+
+    private fun closeQuietly(resource: AutoCloseable?) {
+        try {
+            resource?.close()
+        } catch (_: Throwable) {
         }
     }
 

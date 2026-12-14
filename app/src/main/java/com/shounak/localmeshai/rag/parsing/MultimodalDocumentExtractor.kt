@@ -135,7 +135,7 @@ object MultimodalDocumentExtractor {
     ): File? {
         if (!source.isFile) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeFile(source.absolutePath, bounds) }
+        try { BitmapFactory.decodeFile(source.absolutePath, bounds) } catch (_: Throwable) {}
         val rawW = bounds.outWidth
         val rawH = bounds.outHeight
         if (rawW <= 0 || rawH <= 0) {
@@ -178,8 +178,8 @@ object MultimodalDocumentExtractor {
             }
             outFile.takeIf { it.isFile && it.length() > 0L }
         } finally {
-            if (scaled != null && scaled !== decoded) runCatching { scaled.recycle() }
-            runCatching { decoded.recycle() }
+            if (scaled != null && scaled !== decoded) try { scaled.recycle() } catch (_: Throwable) {}
+            try { decoded.recycle() } catch (_: Throwable) {}
         }
     }
 

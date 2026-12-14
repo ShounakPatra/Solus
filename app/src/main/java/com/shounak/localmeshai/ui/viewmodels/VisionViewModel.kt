@@ -1157,7 +1157,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         combined
                     } catch (e: Throwable) {
-                        renderedPages.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                        renderedPages.forEach { try { if (!it.isRecycled) it.recycle() } catch (_: Throwable) {} }
                         null
                     }
                 }
@@ -1194,11 +1194,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val files = dir.listFiles()?.filter { it.isFile } ?: return
         files
             .filter { now - it.lastModified() > 2L * 60L * 60L * 1000L }
-            .forEach { runCatching { it.delete() } }
+            .forEach { try { it.delete() } catch (_: Throwable) {} }
         files
             .sortedByDescending { it.lastModified() }
             .drop(6)
-            .forEach { runCatching { it.delete() } }
+            .forEach { try { it.delete() } catch (_: Throwable) {} }
     }
 
     private fun extractAudioDurationMs(file: File): Long {
@@ -1210,7 +1210,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 val dur = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 if (dur != null && dur > 0L) return dur
             } finally {
-                runCatching { retriever.release() }
+                try { retriever.release() } catch (_: Throwable) {}
             }
         } catch (_: Exception) {}
         if (file.extension.equals("wav", ignoreCase = true) && file.length() > 44) {
@@ -2040,7 +2040,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 } catch (exception: Exception) {
                     _error.value = exception.message ?: "Image question failed."
                     if (!com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(exception, exception.message)) {
-                        runCatching {
+                        try {
                             CrashReportManager.recordModelCrash(
                                 context = getApplication(),
                                 modelId = currentModelPath?.substringAfterLast('/') ?: "vision_model",
@@ -2049,7 +2049,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 throwable = exception,
                                 runtimeInfo = "Vision Session: $activeSessionId"
                             )
-                        }
+                        } catch (_: Throwable) {}
                     }
                     withContext(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@withContext

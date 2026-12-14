@@ -40,6 +40,7 @@ import com.shounak.localmeshai.utils.glassmorphic
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
+import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
 import com.shounak.localmeshai.utils.animatedGlassHalo
 import com.shounak.localmeshai.utils.fluidReveal
 import dev.chrisbanes.haze.HazeState
@@ -632,17 +633,17 @@ fun ModelManagerScreen(
     }
 
     CompositionLocalProvider(LocalModelRenameController provides renameController) {
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .hazeSource(state = hazeState)
-                .statusBarsPadding()
                 .imePadding(),
             contentPadding = PaddingValues(
                 start = 16.dp,
-                top = 16.dp,
+                top = statusBarTop + 16.dp,
                 end = 16.dp,
                 bottom = if (isKeyboardOpen) 24.dp else maxOf(bottomContentInset + 104.dp, 120.dp)
             ),
@@ -1315,13 +1316,10 @@ fun ModelManagerScreen(
             )
     )
 
-    // Opaque status bar backdrop scoped only to ModelManagerScreen.
-    Box(
-        modifier = Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .windowInsetsTopHeight(WindowInsets.statusBars)
-            .background(MaterialTheme.colorScheme.background)
+    // Edge-to-edge progressive blur across the status bar as model cards scroll underneath.
+    StatusBarProgressiveBlur(
+        hazeState = hazeState,
+        modifier = Modifier.align(Alignment.TopCenter)
     )
 
     val animDuration = if (areAnimationsDisabled) 0 else 200
@@ -3345,7 +3343,7 @@ fun ModelItem(
                     LiquidGlassButton(
                         onClick = {
                             localCancelling = true
-                            onCancel?.invoke()
+                            onCancel.invoke()
                         },
                         enabled = !activeCancelling,
                         hazeState = hazeState,
@@ -3864,7 +3862,7 @@ private fun HfTokenRequiredDialog(
 }
 
 private fun openUrl(context: android.content.Context, url: String) {
-    runCatching {
+    try {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             setPackage("com.brave.browser")
         }
@@ -3874,6 +3872,7 @@ private fun openUrl(context: android.content.Context, url: String) {
             // Fallback to default browser if Brave is not installed
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
+    } catch (_: Throwable) {
     }
 }
 

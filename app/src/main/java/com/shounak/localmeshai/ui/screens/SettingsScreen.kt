@@ -3307,8 +3307,9 @@ private fun AboutInfoDialog(
                         if (!onlineUrl.isNullOrBlank()) {
                             LiquidGlassButton(
                                 onClick = {
-                                    runCatching {
+                                    try {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(onlineUrl)))
+                                    } catch (_: Throwable) {
                                     }
                                 },
                                 hazeState = hazeState,

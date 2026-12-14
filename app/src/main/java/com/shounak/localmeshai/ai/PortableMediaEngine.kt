@@ -66,7 +66,7 @@ internal class PortableMediaEngine private constructor(
         }
     }
 
-    fun stop() { stopped = true; if (nativeHandle != 0L) runCatching { CandleBridge.stopMedia(nativeHandle) } }
+    fun stop() { stopped = true; if (nativeHandle != 0L) try { CandleBridge.stopMedia(nativeHandle) } catch (_: Throwable) {} }
     private fun checkActive() { if (stopped) throw CancellationException("Media generation cancelled") }
 
     suspend fun generate(bitmap: Bitmap?, audio: File?, prompt: String, thinking: Boolean = false): String {

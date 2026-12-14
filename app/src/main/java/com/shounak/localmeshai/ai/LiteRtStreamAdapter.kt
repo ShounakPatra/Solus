@@ -155,7 +155,7 @@ class LiteRtStreamAdapter(
         }
         // Native cancellation can synchronously call back. Reject those callbacks without
         // holding the lock, and cancel native work before waking the awaiting owner.
-        runCatching { conversation?.cancelProcess() }
+        try { conversation?.cancelProcess() } catch (_: Throwable) {}
         terminate(CancellationException("LiteRT inference cancelled"), cancelled = true)
     }
 

@@ -448,9 +448,9 @@ class ModelArtifactStorage(val rootDir: File) {
             )
 
             if (returnedArtifact.isFile && checksumToRecord != null) {
-                runCatching {
+                try {
                     ModelVerificationCache(modelDir).recordChecksum(returnedArtifact, checksumToRecord, sourceIdentity)
-                }
+                } catch (_: Throwable) {}
             }
             val manifestFile = getManifestFile(sanitizedId)
             val atomicManifest = AtomicJsonFile<ModelManifest>(manifestFile)
@@ -460,8 +460,8 @@ class ModelArtifactStorage(val rootDir: File) {
             }
             committed = true
 
-            runCatching { cleanupObsoleteGenerations(sanitizedId, activeGenerationDirName = genDirName) }
-            runCatching { getStagingDir(sanitizedId).deleteRecursively() }
+            try { cleanupObsoleteGenerations(sanitizedId, activeGenerationDirName = genDirName) } catch (_: Throwable) {}
+            try { getStagingDir(sanitizedId).deleteRecursively() } catch (_: Throwable) {}
 
             return returnedArtifact
         } catch (e: Throwable) {
@@ -494,7 +494,7 @@ class ModelArtifactStorage(val rootDir: File) {
             }
             writeAtomic(journalFile, committedJournal.toString(2))
             storage.cleanupObsoleteGenerations(modelId, activeGenerationDirName = newGenerationDirName)
-            runCatching { storage.getStagingDir(modelId).deleteRecursively() }
+            try { storage.getStagingDir(modelId).deleteRecursively() } catch (_: Throwable) {}
             previousManifestFile?.delete()
             journalFile.delete()
             clearRecoveryRequired(modelId)

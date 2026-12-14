@@ -117,11 +117,11 @@ object AppCacheCleaner {
                         val key = keys.next()
                         val child = value.opt(key)
                         if (key in setOf("imagePath", "audioPath", "documentPath") && child is String && child.isNotBlank()) {
-                            runCatching {
+                            try {
                                 val f = File(child)
                                 paths.add(f.canonicalPath)
                                 paths.add(f.absolutePath)
-                            }
+                            } catch (_: Throwable) {}
                         } else {
                             visit(child)
                         }
@@ -133,13 +133,13 @@ object AppCacheCleaner {
         fun parseAndVisit(raw: String?) {
             if (raw.isNullOrBlank()) return
             val trimmed = raw.trim()
-            runCatching {
+            try {
                 if (trimmed.startsWith("{")) {
                     visit(org.json.JSONObject(trimmed))
                 } else if (trimmed.startsWith("[")) {
                     visit(org.json.JSONArray(trimmed))
                 }
-            }
+            } catch (_: Throwable) {}
         }
 
         // 1. Files in filesDir (V2 chat and vision sessions, including backups)
@@ -154,7 +154,7 @@ object AppCacheCleaner {
             for (fileName in sessionFiles) {
                 val f = filesDir.resolve(fileName)
                 if (f.exists() && f.isFile) {
-                    runCatching { parseAndVisit(f.readText()) }
+                    try { parseAndVisit(f.readText()) } catch (_: Throwable) {}
                 }
             }
         }
@@ -178,14 +178,14 @@ object AppCacheCleaner {
         var count = 0
         dir.listFiles()?.forEach { file ->
             if (excludedNames.contains(file.name)) return@forEach
-            runCatching {
+            try {
                 val success = if (file.isDirectory) {
                     file.deleteRecursively()
                 } else {
                     file.delete()
                 }
                 if (success) count++
-            }
+            } catch (_: Throwable) {}
         }
         return count
     }

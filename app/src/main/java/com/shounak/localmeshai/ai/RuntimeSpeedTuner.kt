@@ -237,7 +237,7 @@ internal object RuntimeSpeedTuner {
                         val start = SystemClock.elapsedRealtime()
                         val first = AtomicLong(0)
                         val adapter = LiteRtStreamAdapter("speed-$index", onFirstToken = { first.compareAndSet(0, SystemClock.elapsedRealtime()) })
-                        val deadline = RuntimeWarmup.cancellationDeadline { runCatching { conversation.cancelProcess() } }
+                        val deadline = RuntimeWarmup.cancellationDeadline { try { conversation.cancelProcess() } catch (_: Throwable) {} }
                         try {
                             conversation.sendMessageAsync(Message.user(prompt), adapter)
                             // Never close a conversation while its native callback is still using it.
