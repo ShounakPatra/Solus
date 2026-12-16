@@ -6,6 +6,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -94,15 +95,31 @@ private val ExpressiveShapes = Shapes(
 fun LocalMeshAITheme(
     darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
+    customTextColorArgb: Int? = null,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
+    val baseColorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
+    }
+    val colorScheme = if (customTextColorArgb != null) {
+        val customText = Color(customTextColorArgb or 0xFF000000.toInt())
+        val subtleText = customText.copy(alpha = 0.78f)
+        baseColorScheme.copy(
+            onBackground = customText,
+            onSurface = customText,
+            onSurfaceVariant = subtleText,
+            onPrimaryContainer = customText,
+            onSecondaryContainer = customText,
+            onTertiaryContainer = customText,
+            onErrorContainer = customText
+        )
+    } else {
+        baseColorScheme
     }
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -125,7 +142,10 @@ fun LocalMeshAITheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        shapes = ExpressiveShapes,
-        content = content
-    )
+        shapes = ExpressiveShapes
+    ) {
+        CompositionLocalProvider(LocalContentColor provides colorScheme.onSurface) {
+            content()
+        }
+    }
 }

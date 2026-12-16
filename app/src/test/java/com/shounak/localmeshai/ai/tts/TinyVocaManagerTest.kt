@@ -388,10 +388,12 @@ class TinyVocaManagerTest {
         assertTrue(preparedCurrency.cleanText.contains("\$5"))
         assertTrue(preparedCurrency.cleanText.contains("\$10"))
         assertTrue(preparedCurrency.cleanText.contains("\$15.50"))
-        val w5 = preparedCurrency.words.first { it.word == "5" }
-        val w10 = preparedCurrency.words.first { it.word == "10" }
-        assertEquals("5", currency.substring(w5.displayStart, w5.displayEnd))
-        assertEquals("10", currency.substring(w10.displayStart, w10.displayEnd))
+        val w5 = preparedCurrency.words.first { it.word == "\$5" }
+        val w10 = preparedCurrency.words.first { it.word == "\$10" }
+        val w15 = preparedCurrency.words.first { it.word == "\$15.50" }
+        assertEquals("\$5", currency.substring(w5.displayStart, w5.displayEnd))
+        assertEquals("\$10", currency.substring(w10.displayStart, w10.displayEnd))
+        assertEquals("\$15.50", currency.substring(w15.displayStart, w15.displayEnd))
 
         // Real inline math without currency shape still strips delimiters cleanly
         val mathText = "Compute \$x^2\$ now."
@@ -470,5 +472,22 @@ class TinyVocaManagerTest {
 
         assertFalse(manager.isModelResidentInRam.value)
         assertFalse(manager.isInitializing.value)
+    }
+
+    @Test
+    fun testStopIfInitialized_pausesActivePlaybackWithoutBreakingLazyInit() = runBlocking {
+        // When TinyVocaManager singleton has never been touched in this process, stopIfInitialized must be a safe no-op.
+        TinyVocaManager.stopIfInitialized("chat_switched")
+        TinyVocaManager.stopIfInitialized("app_exited")
+
+        val (app, modelFile) = testContextAndFakeModel()
+        val manager = TinyVocaManager.getInstance(app)
+        assertFalse("stopIfInitialized must not mark un-warmed engine resident", manager.isModelResidentInRam.value)
+        // Ensure fake model path check doesn't throw after singleton initialization
+        assertTrue(modelFile.exists())
+        TinyVocaManager.stopIfInitialized("chat_switched")
+        assertFalse(manager.isSpeaking.value)
+        assertEquals(null, manager.currentSpeakingId.value)
+        assertEquals(null, manager.speechHighlightState.value)
     }
 }

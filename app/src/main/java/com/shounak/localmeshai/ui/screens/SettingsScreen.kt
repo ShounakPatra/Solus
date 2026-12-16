@@ -9,6 +9,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -17,6 +19,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,8 +40,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -46,9 +52,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.shounak.localmeshai.BuildConfig
@@ -61,9 +73,14 @@ import com.shounak.localmeshai.features.WorkspaceLocalApiServerSection
 import com.shounak.localmeshai.features.WorkspaceMcpClientSection
 import com.shounak.localmeshai.features.WorkspaceProfilesSection
 import com.shounak.localmeshai.features.WorkspaceStorageSection
+import com.shounak.localmeshai.ui.components.ChatBackgroundStorage
+import com.shounak.localmeshai.ui.components.EditColorsDialog
 import com.shounak.localmeshai.ui.components.defaultPersonas
 import com.shounak.localmeshai.ui.viewmodels.MainViewModel
+import com.shounak.localmeshai.utils.AppSettings
 import com.shounak.localmeshai.utils.AppUpdateManager
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import com.shounak.localmeshai.utils.CrashReport
 import com.shounak.localmeshai.utils.CrashReportManager
 import com.shounak.localmeshai.utils.DeviceUtils
@@ -881,7 +898,19 @@ fun SettingsDialog(
                                                 appSettings.updateSettings { it.copy(enableDynamicThemes = enabled) }
                                             }
                                         )
+                                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                        AppTextColorPreferenceRow(
+                                            appSettings = appSettings,
+                                            settingsData = settingsData,
+                                            hazeState = hazeState
+                                        )
                                     }
+
+                                    ChatBackgroundAppearanceCategory(
+                                        appSettings = appSettings,
+                                        settingsData = settingsData,
+                                        hazeState = hazeState
+                                    )
                                 }
 
                                 SettingsSubMenu.CHAT_DEFAULTS -> {
@@ -2201,12 +2230,11 @@ fun SettingsDialog(
                                                     title = "What is new",
                                                     onClick = {
                                                         activeAboutDialog = Triple(
-                                                            "What is New in Solus v7.0.8",
-                                                            "• Smarter Pre-Flight RAM Protection & Runtime Cleanup: Enforced available-RAM headrooms across Bonsai Image 4B (unloading competing LLM/ONNX runtimes first), GGUF, MediaPipe, and LiteRT models—blocking unsafe loads with clear low-RAM guidance instead of crashing.\n\n" +
-                                                            "• Noise-Free Crash Reporting & Better Tombstones: Suppressed bogus crash popups for normal background Android memory reclaims (importance ≥ 300), hid 'Send to Repo' on LMK and expected system/storage stops, ignored SELinux labels in tombstone abort parsing, and stopped reporting cancelled image runs as crashes.\n\n" +
-                                                            "• Background Idle Unload & Correct Helio NPU Detection: Added an idle background auto-unload policy wired to your Auto-Unload timer (without touching active inference), fixed onTrimMemory scale checks, and fixed MediaTek MT6769V/CZ (Helio G8x) chipset NPU detection.\n\n" +
-                                                            "• Hands-Free Voice Mute Independence: Muting in Hands-Free Voice now pauses only microphone capture, Silero VAD, Whisper listening, and barge-in—keeping active LLM generation, TinyVoca speech playback, and live captions running uninterrupted.\n\n" +
-                                                            "• Aurora Glass Rename Dialog & Build Pipeline Upgrades: Converted the Rename Model dialog to frosted Aurora Glass UI, externalized large unpatched native C++ trees into pinned Git submodules, and added ARM64 emulator instrumentation CI plus weekly native drift audits.",
+                                                            "What is New in Solus v7.0.9",
+                                                            "• Custom App Text Color & Animated Backgrounds (#94): Under Settings → Appearance, customize every app text color via an Aurora Glass Edit colors picker (2D HSV spectrum, Brightness bar, Hex, RGB, Basic colors & saved Custom colors), or set Aurora / Custom Image / Custom GIF backgrounds with Aurora Glass Dim & Blur sliders (with Reset buttons) and Pause animation when typing or generating.\n\n" +
+                                                            "• Major TinyVoca Voice Pronunciation Upgrade: Ported upstream Dizione v4 text normalization and morphology—correctly speaking currencies (\$12.50), decimals, dates, times, units (24kHz, 50km), ordinals, contractions, voicings/plurals, past-tense -ed endings, vowel liaison (the apple / to eat), context-aware homographs (read, live, wind, present), and custom word overrides.\n\n" +
+                                                            "• Sample-Locked Word Highlighting (Zero Mid-Sentence Drift): Rebuilt the AudioTrack playback clock tracker to hold through startup HAL pre-roll and mid-sentence getTimestamp gaps, added Double-precision cumulative duration sums anchored to true PCM output length, and mapped expanded tokens back to their exact UI word spans.\n\n" +
+                                                            "• Smart TinyVoca Auto-Pause & ANR Diagnostics Fix (#92): Switching chats, backgrounding, or exiting Solus stops active TinyVoca playback cleanly; Android ANR exits now parse the main thread cleanly without mislabeling LiteRT OpenCL libraries as native crashes or prompting on background ANRs.",
                                                             null
                                                         )
                                                     }
@@ -3361,6 +3389,610 @@ private fun AboutInfoDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppTextColorPreferenceRow(
+    appSettings: AppSettings,
+    settingsData: com.shounak.localmeshai.utils.AppSettingsData,
+    hazeState: HazeState
+) {
+    val colors = MaterialTheme.colorScheme
+    var showColorPicker by remember { mutableStateOf(false) }
+    val activeCustomArgb = settingsData.customTextColorArgb
+    val previewColor = activeCustomArgb?.let { Color(it) } ?: colors.onSurface
+    val statusText = if (activeCustomArgb != null) {
+        "Custom ${AppSettings.formatHexColorRgb(activeCustomArgb)} · applies across all screens"
+    } else {
+        "Default theme color · tap to pick any text color"
+    }
+
+    if (showColorPicker) {
+        val defaultArgb = colors.onSurface.toArgb()
+        val initialArgb = activeCustomArgb ?: defaultArgb
+        EditColorsDialog(
+            initialColorArgb = initialArgb,
+            hasCustomTextColor = activeCustomArgb != null,
+            savedCustomSwatches = settingsData.customColorSwatches,
+            hazeState = hazeState,
+            onConfirm = { chosenArgb ->
+                val resolved = com.shounak.localmeshai.ui.components.ColorPickerMath.resolveConfirmCustomColor(
+                    hasCustomTextColor = activeCustomArgb != null,
+                    initialColorArgb = initialArgb,
+                    chosenArgb = chosenArgb
+                )
+                appSettings.updateSettings { it.copy(customTextColorArgb = resolved) }
+                showColorPicker = false
+            },
+            onSaveCustomSwatch = { swatchArgb ->
+                appSettings.updateSettings {
+                    val next = (listOf(swatchArgb) + it.customColorSwatches.filterNot { existing -> existing == swatchArgb })
+                        .take(AppSettings.MAX_CUSTOM_COLOR_SWATCHES)
+                    it.copy(customColorSwatches = next)
+                }
+            },
+            onRemoveCustomSwatch = { swatchArgb ->
+                appSettings.updateSettings {
+                    it.copy(
+                        customColorSwatches = it.customColorSwatches.filterNot { existing -> existing == swatchArgb }
+                    )
+                }
+            },
+            onResetToDefault = {
+                appSettings.updateSettings { it.copy(customTextColorArgb = null) }
+                showColorPicker = false
+            },
+            onDismiss = { showColorPicker = false }
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { showColorPicker = true }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = "App Text Color",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.82f)
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (activeCustomArgb != null) {
+                SliderResetGlassButton(
+                    enabled = true,
+                    hazeState = hazeState,
+                    onClick = {
+                        appSettings.updateSettings { it.copy(customTextColorArgb = null) }
+                    }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(previewColor)
+                    .border(1.4.dp, colors.outline.copy(alpha = 0.70f), CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatBackgroundAppearanceCategory(
+    appSettings: AppSettings,
+    settingsData: com.shounak.localmeshai.utils.AppSettingsData,
+    hazeState: HazeState
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var pendingPickMode by remember { mutableStateOf(AppSettings.CHAT_BG_IMAGE) }
+    var isImporting by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    val customFile = remember(settingsData.chatBackgroundPath) {
+        settingsData.chatBackgroundPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+    }
+    val isCustomFileAnimated = remember(customFile) {
+        val file = customFile ?: return@remember false
+        try {
+            val header = ByteArray(16)
+            val n = file.inputStream().use { it.read(header) }.coerceAtLeast(0)
+            ChatBackgroundStorage.detectMediaFormat(header.copyOf(n))?.isAnimatedContainer == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isImporting = true
+        statusMessage = null
+        scope.launch {
+            val result = ChatBackgroundStorage.importFromUri(
+                context = context,
+                uri = uri,
+                requestedMode = pendingPickMode
+            )
+            isImporting = false
+            result.onSuccess { imported ->
+                appSettings.updateSettings {
+                    it.copy(
+                        chatBackgroundMode = imported.resolvedMode,
+                        chatBackgroundPath = imported.filePath
+                    )
+                }
+                statusMessage = "Loaded ${imported.displayName} (${imported.format.name})"
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not load selected background file."
+                statusMessage = msg
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun launchPickerForMode(mode: String) {
+        pendingPickMode = mode
+        val mimeTypes = if (mode == AppSettings.CHAT_BG_GIF) {
+            arrayOf("image/gif", "image/webp")
+        } else {
+            arrayOf("image/*")
+        }
+        mediaPickerLauncher.launch(mimeTypes)
+    }
+
+    val activeMode = remember(settingsData.chatBackgroundMode, customFile) {
+        if (settingsData.chatBackgroundMode != AppSettings.CHAT_BG_AURORA && customFile == null) {
+            AppSettings.CHAT_BG_AURORA
+        } else {
+            settingsData.chatBackgroundMode
+        }
+    }
+
+    val modeOptions = listOf(
+        Triple(AppSettings.CHAT_BG_AURORA, "Aurora", AppIcons.AutoAwesome),
+        Triple(AppSettings.CHAT_BG_IMAGE, "Image", AppIcons.PhotoLibrary),
+        Triple(AppSettings.CHAT_BG_GIF, "GIF", AppIcons.PlayCircle)
+    )
+
+    SettingsCategory(title = "Chat Background", hazeState = hazeState) {
+        Text(
+            text = "Background style",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface
+        )
+        Text(
+            text = "Use the built-in Live Aurora shader or pick a private local photo or animated GIF.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant.copy(alpha = 0.82f)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            modeOptions.forEach { (modeKey, label, icon) ->
+                val selected = activeMode == modeKey
+                LiquidGlassButton(
+                    onClick = {
+                        when (modeKey) {
+                            AppSettings.CHAT_BG_AURORA -> {
+                                statusMessage = null
+                                appSettings.updateSettings { it.copy(chatBackgroundMode = AppSettings.CHAT_BG_AURORA) }
+                            }
+                            AppSettings.CHAT_BG_IMAGE -> {
+                                if (customFile != null) {
+                                    appSettings.updateSettings { it.copy(chatBackgroundMode = AppSettings.CHAT_BG_IMAGE) }
+                                } else if (!isImporting) {
+                                    launchPickerForMode(AppSettings.CHAT_BG_IMAGE)
+                                }
+                            }
+                            else -> {
+                                if (customFile != null && isCustomFileAnimated) {
+                                    appSettings.updateSettings { it.copy(chatBackgroundMode = AppSettings.CHAT_BG_GIF) }
+                                } else if (!isImporting) {
+                                    launchPickerForMode(AppSettings.CHAT_BG_GIF)
+                                }
+                            }
+                        }
+                    },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .border(
+                            width = if (selected) 1.2.dp else 0.7.dp,
+                            color = if (selected) colors.primary.copy(alpha = 0.80f) else colors.outlineVariant.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(14.dp)
+                        ),
+                    shape = RoundedCornerShape(14.dp),
+                    tintColor = if (selected) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainerHighest.copy(alpha = 0.28f),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) colors.primary else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (customFile != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidGlassButton(
+                    onClick = {
+                        if (!isImporting) {
+                            launchPickerForMode(
+                                if (activeMode == AppSettings.CHAT_BG_GIF) AppSettings.CHAT_BG_GIF else AppSettings.CHAT_BG_IMAGE
+                            )
+                        }
+                    },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                    shape = RoundedCornerShape(14.dp),
+                    tintColor = colors.primary.copy(alpha = 0.16f)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            isImporting -> "Importing..."
+                            activeMode == AppSettings.CHAT_BG_GIF -> "Change GIF"
+                            else -> "Change Image"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
+                    )
+                }
+
+                LiquidGlassButton(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            ChatBackgroundStorage.clearImportedBackgrounds(context)
+                        }
+                        statusMessage = null
+                        appSettings.updateSettings {
+                            it.copy(
+                                chatBackgroundMode = AppSettings.CHAT_BG_AURORA,
+                                chatBackgroundPath = ""
+                            )
+                        }
+                    },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .height(42.dp)
+                        .border(0.8.dp, colors.error.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                    shape = RoundedCornerShape(14.dp),
+                    tintColor = colors.error.copy(alpha = 0.12f),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Delete,
+                        contentDescription = "Clear custom background",
+                        tint = colors.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.error
+                    )
+                }
+            }
+
+            val kb = (customFile.length() / 1024L).coerceAtLeast(1L)
+            val fileSummary = "Saved file: ${customFile.name} ($kb KB · downsampled automatically for low RAM)"
+            Text(
+                text = statusMessage ?: fileSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.82f)
+            )
+        } else if (statusMessage != null) {
+            Text(
+                text = statusMessage.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.82f)
+            )
+        }
+
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+
+        val dimPercent = (settingsData.chatBackgroundDim * 100f).roundToInt()
+        val dimChanged = abs(settingsData.chatBackgroundDim - AppSettings.DEFAULT_CHAT_BG_DIM) > 0.01f
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Background Dim",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$dimPercent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+                SliderResetGlassButton(
+                    enabled = dimChanged,
+                    hazeState = hazeState,
+                    onClick = {
+                        appSettings.updateSettings { it.copy(chatBackgroundDim = AppSettings.DEFAULT_CHAT_BG_DIM) }
+                    }
+                )
+            }
+        }
+        AuroraGlassSlider(
+            value = settingsData.chatBackgroundDim,
+            onValueChange = { value ->
+                appSettings.updateSettings { it.copy(chatBackgroundDim = value) }
+            },
+            valueRange = AppSettings.MIN_CHAT_BG_DIM..AppSettings.MAX_CHAT_BG_DIM,
+            hazeState = hazeState,
+            contentDescription = "Background Dim",
+            stateText = "$dimPercent percent"
+        )
+
+        val blurValueDp = settingsData.chatBackgroundBlurDp.roundToInt()
+        val blurChanged = abs(settingsData.chatBackgroundBlurDp - AppSettings.DEFAULT_CHAT_BG_BLUR_DP) > 0.4f
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Background Blur",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${blurValueDp} dp",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+                SliderResetGlassButton(
+                    enabled = blurChanged,
+                    hazeState = hazeState,
+                    onClick = {
+                        appSettings.updateSettings { it.copy(chatBackgroundBlurDp = AppSettings.DEFAULT_CHAT_BG_BLUR_DP) }
+                    }
+                )
+            }
+        }
+        AuroraGlassSlider(
+            value = settingsData.chatBackgroundBlurDp,
+            onValueChange = { value ->
+                appSettings.updateSettings { it.copy(chatBackgroundBlurDp = value) }
+            },
+            valueRange = AppSettings.MIN_CHAT_BG_BLUR_DP..AppSettings.MAX_CHAT_BG_BLUR_DP,
+            hazeState = hazeState,
+            contentDescription = "Background Blur",
+            stateText = "$blurValueDp dp"
+        )
+
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+        SettingsSwitchRow(
+            title = "Pause animation when typing or generating",
+            subtitle = "Battery & low-RAM saver: freezes GIF frames and Aurora motion while typing or replying",
+            checked = settingsData.pauseBackgroundWhenTypingOrBusy,
+            onCheckedChange = { enabled ->
+                appSettings.updateSettings { it.copy(pauseBackgroundWhenTypingOrBusy = enabled) }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun SliderResetGlassButton(
+    enabled: Boolean,
+    hazeState: HazeState,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    LiquidGlassButton(
+        onClick = onClick,
+        enabled = enabled,
+        hazeState = hazeState,
+        shape = CircleShape,
+        tintColor = if (enabled) {
+            colors.primary.copy(alpha = 0.16f)
+        } else {
+            colors.surfaceContainerHighest.copy(alpha = 0.24f)
+        },
+        modifier = Modifier
+            .height(28.dp)
+            .border(
+                width = 0.8.dp,
+                color = if (enabled) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant.copy(alpha = 0.28f),
+                shape = CircleShape
+            ),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+    ) {
+        Icon(
+            imageVector = AppIcons.Refresh,
+            contentDescription = "Reset",
+            tint = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(13.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = "Reset",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f)
+        )
+    }
+}
+
+@Composable
+internal fun AuroraGlassSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    hazeState: HazeState,
+    contentDescription: String,
+    stateText: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .glassEffect(
+                hazeState = hazeState,
+                shape = CircleShape,
+                blurRadius = 18.dp,
+                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.28f),
+                borderAlpha = 0.36f
+            )
+            .padding(horizontal = 10.dp)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.stateDescription = stateText
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val trackHorizontalPadPx = with(density) { 10.dp.toPx() }
+        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val thumbSizeDp = 22.dp
+        val thumbRadiusPx = with(density) { thumbSizeDp.toPx() / 2f }
+        val usableWidthPx = (totalWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+
+        fun updateFromX(xPx: Float) {
+            val normalized = ((xPx - thumbRadiusPx) / usableWidthPx).coerceIn(0f, 1f)
+            val next = valueRange.start + normalized * span
+            currentOnValueChange(next.coerceIn(valueRange.start, valueRange.endInclusive))
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(valueRange) {
+                    detectTapGestures { offset ->
+                        updateFromX(offset.x)
+                    }
+                }
+                .pointerInput(valueRange) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        updateFromX(change.position.x)
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            // Track rail inside frosted glass capsule
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = with(density) { trackHorizontalPadPx.toDp() } / 2f)
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(colors.onSurface.copy(alpha = 0.14f))
+                    .border(0.6.dp, colors.outlineVariant.copy(alpha = 0.28f), CircleShape)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    colors.primary.copy(alpha = 0.58f),
+                                    colors.primary
+                                )
+                            )
+                        )
+                )
+            }
+
+            // Frosted Aurora Glass Thumb
+            val thumbOffsetX = (usableWidthPx * fraction).roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffsetX, 0) }
+                    .size(thumbSizeDp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.96f),
+                                Color.White.copy(alpha = 0.78f),
+                                colors.primary.copy(alpha = 0.45f)
+                            )
+                        )
+                    )
+                    .border(1.4.dp, colors.primary.copy(alpha = 0.85f), CircleShape)
+            )
         }
     }
 }

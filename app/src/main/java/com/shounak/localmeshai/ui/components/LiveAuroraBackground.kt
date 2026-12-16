@@ -81,14 +81,17 @@ private const val AURORA_AGSL = """
 @Composable
 fun LiveAuroraBackground(
     modifier: Modifier = Modifier,
-    accentColor: Color? = null
+    accentColor: Color? = null,
+    pauseAnimation: Boolean = false
 ) {
     val reduceMotion = LocalWorkspaceVisuals.current.reduceMotion
     var elapsedSeconds by remember { mutableFloatStateOf(1.6f) }
 
-    LaunchedEffect(reduceMotion) {
-        if (reduceMotion) {
-            elapsedSeconds = 1.6f
+    LaunchedEffect(reduceMotion, pauseAnimation) {
+        if (reduceMotion || pauseAnimation) {
+            if (reduceMotion) {
+                elapsedSeconds = 1.6f
+            }
             return@LaunchedEffect
         }
         var lastFrameNanos = 0L

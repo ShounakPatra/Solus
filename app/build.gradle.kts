@@ -86,8 +86,8 @@ android {
         applicationId = "com.shounak.localmeshai"
         minSdk = 30
         targetSdk = 37
-        versionCode = 15
-        versionName = "7.0.8"
+        versionCode = 16
+        versionName = "7.0.9"
         buildConfigField("String", "NATIVE_BUILD_ID", "\"$nativeSourceDigest\"")
         buildConfigField("String", "LITERT_RUNTIME_VERSION", "\"${libs.versions.litertLm.get()}\"")
         buildConfigField("boolean", "ALLOW_IN_APP_APK_INSTALL", "true")
@@ -191,6 +191,7 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
             val currentMajor = JavaVersion.current().majorVersion.toIntOrNull() ?: 21
+            var effectiveMajor = currentMajor
             if (currentMajor < 25) {
                 val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
                 val javaBin = if (isWindows) "bin/java.exe" else "bin/java"
@@ -206,7 +207,11 @@ android {
                     ?.takeIf { it.isFile }
                 if (candidate != null) {
                     test.executable = candidate.absolutePath
+                    effectiveMajor = javaHomeMajor ?: effectiveMajor
                 }
+            }
+            if (effectiveMajor >= 24) {
+                test.jvmArgs("--enable-native-access=ALL-UNNAMED")
             }
         }
     }
@@ -402,16 +407,16 @@ kotlin {
 
 // Keep Rust compilation out of Kotlin-only checks; every packaged APK includes the JNI runtime.
 val candleJniDirectory = layout.buildDirectory.dir("generated/candleJni")
-android.sourceSets.getByName("main").jniLibs.srcDir(candleJniDirectory.get().asFile)
+android.sourceSets.getByName("main").jniLibs.directories += candleJniDirectory.get().asFile.absolutePath
 if (hasQnnSdk) {
     listOf("lib/aarch64-android", "jniLibs/arm64-v8a", "arm64-v8a").map { file(qnnSdkDir).resolve(it) }
         .firstOrNull { it.isDirectory }
-        ?.let { android.sourceSets.getByName("npu").jniLibs.srcDir(it) }
+        ?.let { android.sourceSets.getByName("npu").jniLibs.directories += it.absolutePath }
 }
 if (hasNeuropilotSdk) {
     listOf("lib/arm64-v8a", "jniLibs/arm64-v8a", "arm64-v8a").map { file(neuropilotSdkDir).resolve(it) }
         .firstOrNull { it.isDirectory }
-        ?.let { android.sourceSets.getByName("npu").jniLibs.srcDir(it) }
+        ?.let { android.sourceSets.getByName("npu").jniLibs.directories += it.absolutePath }
 }
 val buildCandleAndroid = tasks.register<Exec>("buildCandleAndroid") {
     workingDir(rootDir)

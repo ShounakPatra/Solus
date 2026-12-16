@@ -79,10 +79,42 @@ object SettingsSearchIndex {
             targetSubMenu = SettingsSubMenu.APPEARANCE
         ),
         SearchableSetting(
+            id = "app_custom_text_color",
+            title = "App Text Color",
+            subtitle = "Choose any custom text color using the HSV spectrum, Hex, or RGB editor",
+            keywords = "text color font colour custom edit colors hex rgb palette picker appearance readability",
+            category = "APP > Appearance",
+            targetSubMenu = SettingsSubMenu.APPEARANCE
+        ),
+        SearchableSetting(
             id = "app_pure_black_oled",
             title = "Pure Black Background (OLED)",
             subtitle = "True pitch black background for AMOLED/OLED displays to conserve battery",
             keywords = "pure black amoled oled true black high contrast display battery saver dark theme",
+            category = "APP > Appearance",
+            targetSubMenu = SettingsSubMenu.APPEARANCE
+        ),
+        SearchableSetting(
+            id = "app_chat_background_mode",
+            title = "Chat Background (Aurora / Image / GIF)",
+            subtitle = "Choose Aurora shader, a custom static photo, or an animated GIF behind chat",
+            keywords = "chat background wallpaper custom image photo animated gif aurora visual appearance",
+            category = "APP > Appearance",
+            targetSubMenu = SettingsSubMenu.APPEARANCE
+        ),
+        SearchableSetting(
+            id = "app_chat_background_dim_blur",
+            title = "Chat Background Dim & Blur",
+            subtitle = "Adjust readability dim overlay and blur intensity for custom chat backgrounds",
+            keywords = "background dim opacity overlay blur readability contrast wallpaper gif image",
+            category = "APP > Appearance",
+            targetSubMenu = SettingsSubMenu.APPEARANCE
+        ),
+        SearchableSetting(
+            id = "app_chat_background_pause",
+            title = "Pause Background Animation While Typing",
+            subtitle = "Pause GIF and Aurora animations while typing or generating to save RAM and battery",
+            keywords = "pause gif animation typing generating battery saver low ram performance",
             category = "APP > Appearance",
             targetSubMenu = SettingsSubMenu.APPEARANCE
         ),

@@ -1,6 +1,7 @@
 package com.shounak.localmeshai.ai.tts
 
 import java.io.File
+import java.util.Collections
 import java.util.Locale
 
 /**
@@ -51,15 +52,81 @@ data class PhonemizedUtterance(
 }
 
 /**
- * Pure Kotlin phonemizer & tokenizer matching `n4ze3m/tiny-voca` (`config.json` v4, 76 vocab tokens).
- *
- * Uses `lexicon.tsv` (from `n4ze3m/tiny-voca/phonemizer/lexicon.tsv`) when available on disk,
- * supplemented by English morphology rules and deterministic rule-based G2P so offline speech
- * never fails even for out-of-vocabulary words.
+ * Result of validating and loading a pronunciation lexicon file.
  */
-class TinyVocaPhonemizer(
-    private val lexicon: Map<String, String> = emptyMap()
+data class LexiconLoadReport(
+    val entryCount: Int,
+    val invalidLines: Int,
+    val isValid: Boolean,
+    val errorReason: String? = null,
+    val sourceBytes: Long = 0L
+)
+
+/**
+ * Result of phonemizing an arbitrary string directly through the Dizione v4 pipeline,
+ * exposing symbol names, IDs, stress levels, and any unsupported symbol diagnostics.
+ */
+data class DirectPhonemizationResult(
+    val symbols: List<String>,
+    val tokenIds: LongArray,
+    val stress: LongArray,
+    val unknownSymbols: List<String>
+)
+
+/**
+ * Pure Kotlin phonemizer & tokenizer compatible with `n4ze3m/tiny-voca` (`config.json` v4,
+ * fingerprint `c729f235e10daa1a08ce7711169c1cb93fb552b3c24eecb16527513d7b69d4da`, 76 symbols).
+ *
+ * Combines `tiny_voca_lexicon.tsv` and `tiny_voca_homographs.json` when available on disk with
+ * full Dizione v4 text normalization, English morphology (voicing-aware plurals, possessives,
+ * past tense, participles, prefixes, compounds), function-word clause stress & liaison,
+ * rule-based G2P fallback, and user pronunciation overrides.
+ */
+class TinyVocaPhonemizer internal constructor(
+    private val lexicon: Map<String, String> = emptyMap(),
+    private val homographResolver: DizioneHomographResolver = DizioneHomographResolver(),
+    initialOverrides: Map<String, String> = emptyMap()
 ) {
+    constructor(lexicon: Map<String, String> = emptyMap()) : this(
+        lexicon = lexicon,
+        homographResolver = DizioneHomographResolver(),
+        initialOverrides = emptyMap()
+    )
+    private val overrides = LinkedHashMap<String, List<PhoneUnit>>()
+    private val normalizer = DizioneNormalizer(::isKnownLexiconWord)
+    private val wordCache: MutableMap<String, List<PhoneUnit>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<PhoneUnit>>(512, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<PhoneUnit>>?): Boolean {
+                return size > WORD_CACHE_LIMIT
+            }
+        }
+    )
+
+    init {
+        if (initialOverrides.isNotEmpty()) {
+            setOverrides(initialOverrides)
+        }
+    }
+
+    fun setOverrides(entries: Map<String, String>) {
+        synchronized(wordCache) {
+            overrides.clear()
+            for ((rawKey, rawPron) in entries) {
+                val key = rawKey.trim().lowercase(Locale.US)
+                if (key.isEmpty()) continue
+                val parsed = parseOverridePronunciation(key, rawPron)
+                if (parsed.isNotEmpty()) {
+                    overrides[key] = parsed
+                }
+            }
+            wordCache.clear()
+        }
+    }
+
+    fun lexiconSize(): Int = lexicon.size
+
+    fun hasHomographsModel(): Boolean = homographResolver.hasModel
+
     fun phonemizePrepared(
         prepared: PreparedSpeechText,
         maxTokensPerUtterance: Int = SAFE_UTTERANCE_TOKEN_LIMIT
@@ -71,6 +138,18 @@ class TinyVocaPhonemizer(
             emitSentenceUtterances(sentence.words, sentence.displayStart, sentence.displayEnd, limit, out)
         }
         return out
+    }
+
+    /**
+     * Phonemizes raw text directly (matching Dizione v4's `phonemize(text)` contract) without
+     * requiring UI highlight spans. Useful for golden-reference testing and diagnostics.
+     */
+    fun phonemizeDirect(text: String): DirectPhonemizationResult {
+        val stream = normalizer.tokenize(text)
+        if (stream.isEmpty()) {
+            return DirectPhonemizationResult(emptyList(), LongArray(0), LongArray(0), emptyList())
+        }
+        return encodeStreamToTokens(stream, ensureTerminalPunct = false)
     }
 
     private fun emitSentenceUtterances(
@@ -87,7 +166,6 @@ class TinyVocaPhonemizer(
             return
         }
         if (words.size == 1) {
-            // Single massive token: truncate safely inside limit while keeping <bos>/<eos>.
             val keep = (limit - 1).coerceAtLeast(2)
             val truncatedIds = LongArray(keep + 1)
             val truncatedStress = LongArray(keep + 1)
@@ -102,9 +180,7 @@ class TinyVocaPhonemizer(
                 PhonemizedUtterance(
                     tokenIds = truncatedIds,
                     stress = truncatedStress,
-                    wordRanges = listOf(
-                        wRange.copy(phonemeEnd = wRange.phonemeEnd.coerceAtMost(keep))
-                    ),
+                    wordRanges = listOf(wRange.copy(phonemeEnd = wRange.phonemeEnd.coerceAtMost(keep))),
                     sentenceDisplayStart = sentenceDisplayStart,
                     sentenceDisplayEnd = sentenceDisplayEnd
                 )
@@ -112,17 +188,14 @@ class TinyVocaPhonemizer(
             return
         }
 
-        // Prefer splitting on clause punctuation if near middle; else binary split words.
         val mid = words.size / 2
         val clauseSplit = (1 until words.size - 1)
             .filter { words[it].hasClauseEnd }
             .minByOrNull { kotlin.math.abs(it - mid) }
             ?.let { it + 1 }
             ?: mid
-        val firstHalf = words.subList(0, clauseSplit)
-        val secondHalf = words.subList(clauseSplit, words.size)
-        emitSentenceUtterances(firstHalf, sentenceDisplayStart, sentenceDisplayEnd, limit, out)
-        emitSentenceUtterances(secondHalf, sentenceDisplayStart, sentenceDisplayEnd, limit, out)
+        emitSentenceUtterances(words.subList(0, clauseSplit), sentenceDisplayStart, sentenceDisplayEnd, limit, out)
+        emitSentenceUtterances(words.subList(clauseSplit, words.size), sentenceDisplayStart, sentenceDisplayEnd, limit, out)
     }
 
     internal fun encodeWordsSlice(
@@ -130,49 +203,137 @@ class TinyVocaPhonemizer(
         sentenceDisplayStart: Int,
         sentenceDisplayEnd: Int
     ): PhonemizedUtterance {
-        val ids = ArrayList<Long>(words.size * 6 + 4)
-        val stress = ArrayList<Long>(words.size * 6 + 4)
-        val wordRanges = ArrayList<PhonemizedWordRange>(words.size)
+        if (words.isEmpty()) {
+            return PhonemizedUtterance(LongArray(0), LongArray(0), emptyList(), sentenceDisplayStart, sentenceDisplayEnd)
+        }
 
+        // Build slice text alongside per-character MappedSpokenWord index ownership so normalized
+        // expansions ($12.50, 2026, Dr., 24kHz, on-device) map all output tokens back to their exact UI word.
+        val sliceBuilder = StringBuilder(words.size * 8)
+        val ownerBuffer = ArrayList<Int>(words.size * 8)
+        for (idx in words.indices) {
+            val w = words[idx]
+            for (ch in w.word) {
+                sliceBuilder.append(ch)
+                ownerBuffer.add(idx)
+            }
+            if (w.trailingPunctuation.isNotEmpty()) {
+                for (ch in w.trailingPunctuation) {
+                    sliceBuilder.append(ch)
+                    ownerBuffer.add(-1)
+                }
+            }
+            if (idx + 1 < words.size) {
+                sliceBuilder.append(' ')
+                ownerBuffer.add(-1)
+            }
+        }
+
+        val stream = normalizer.tokenize(sliceBuilder.toString(), ownerBuffer.toIntArray())
+        val written = stream.map { tok ->
+            when (tok) {
+                is NormalizedPunct -> tok.mark
+                is NormalizedWord -> tok.raw.ifEmpty { tok.text.ifEmpty { "x" } }
+            }
+        }
+
+        val ids = ArrayList<Long>(words.size * 8 + 4)
+        val stress = ArrayList<Long>(words.size * 8 + 4)
         ids.add(BOS_ID)
         stress.add(0L)
 
-        for (word in words) {
-            val prevId = ids.last()
-            if (isPhonemeOrUnk(prevId)) {
-                ids.add(SP_ID)
-                stress.add(0L)
-            }
+        // Track min..max token bounds for every UI word index touched in this utterance.
+        val wordStartPos = IntArray(words.size) { -1 }
+        val wordEndPos = IntArray(words.size) { -1 }
 
-            val phones = wordToPhonemes(word.word)
-            val phonemeStart = ids.size
-            if (phones.isEmpty()) {
-                ids.add(UNK_ID)
-                stress.add(0L)
-            } else {
-                for ((id, s) in phones) {
-                    ids.add(id)
-                    stress.add(s)
+        val clauseWords = ArrayList<NormalizedWord>(16)
+        val clausePlaces = ArrayList<Int>(16)
+
+        fun flushClause() {
+            if (clauseWords.isEmpty()) return
+            val units = buildClauseUnits(clauseWords, clausePlaces, written)
+            DizioneSentenceProcessor.stressClause(units)
+            DizioneSentenceProcessor.joinClause(units)
+
+            for (unit in units) {
+                val prevId = ids.last()
+                if (!unit.attach && isPhonemeOrUnk(prevId)) {
+                    ids.add(SP_ID)
+                    stress.add(0L)
+                    // If this attached or expanded unit belongs to the SAME UI word that was just active,
+                    // extend that word's end boundary across its internal `<sp>` separator later on.
+                }
+                val unitStart = ids.size
+                if (unit.phones.isEmpty()) {
+                    ids.add(UNK_ID)
+                    stress.add(0L)
+                } else {
+                    for (pu in unit.phones) {
+                        val mappedSyms = DizioneSymbols.canonical(pu.phone)
+                        if (mappedSyms == null) {
+                            ids.add(UNK_ID)
+                            stress.add(0L)
+                        } else {
+                            for (i in mappedSyms.indices) {
+                                val sym = mappedSyms[i]
+                                val id = SYMBOL_TO_ID[sym] ?: UNK_ID
+                                ids.add(id)
+                                val assignedStress = if (id != UNK_ID && sym in DizioneSymbols.VOWELS && i == 0) pu.stress.toLong() else 0L
+                                stress.add(assignedStress)
+                            }
+                        }
+                    }
+                }
+                val unitEnd = ids.size
+                val spanned = unit.spanUiWordIndices.filter { it in words.indices }.distinct()
+                if (spanned.size > 1 && unitEnd - unitStart >= spanned.size) {
+                    val totalChars = spanned.sumOf { words[it].word.length.coerceAtLeast(1) }.coerceAtLeast(1)
+                    var cursor = unitStart
+                    var consumedChars = 0
+                    for (k in spanned.indices) {
+                        val wIdx = spanned[k]
+                        val nextCursor = if (k == spanned.lastIndex) {
+                            unitEnd
+                        } else {
+                            consumedChars += words[wIdx].word.length.coerceAtLeast(1)
+                            val target = unitStart + ((consumedChars.toDouble() / totalChars.toDouble()) * (unitEnd - unitStart)).toInt()
+                            val remainingWords = spanned.size - 1 - k
+                            target.coerceIn(cursor + 1, unitEnd - remainingWords)
+                        }
+                        if (wordStartPos[wIdx] < 0) wordStartPos[wIdx] = cursor
+                        wordEndPos[wIdx] = nextCursor
+                        cursor = nextCursor
+                    }
+                } else {
+                    val ownerIdx = unit.uiWordIndex
+                    if (ownerIdx in words.indices) {
+                        if (wordStartPos[ownerIdx] < 0) {
+                            wordStartPos[ownerIdx] = unitStart
+                        }
+                        wordEndPos[ownerIdx] = unitEnd
+                    }
                 }
             }
-            val phonemeEnd = ids.size
-            wordRanges.add(
-                PhonemizedWordRange(
-                    word = word,
-                    phonemeStart = phonemeStart,
-                    phonemeEnd = phonemeEnd
-                )
-            )
 
-            // Emit supported trailing punctuation tokens cleanly outside word's phoneme range.
-            for (ch in word.trailingPunctuation) {
-                val punctId = PUNCT_CHAR_TO_ID[ch] ?: continue
-                if (ids.last() != punctId) {
+            clauseWords.clear()
+            clausePlaces.clear()
+        }
+
+        for (place in stream.indices) {
+            val tok = stream[place]
+            if (tok is NormalizedPunct) {
+                flushClause()
+                val punctId = if (tok.mark.length == 1) PUNCT_CHAR_TO_ID[tok.mark[0]] else null
+                if (punctId != null && ids.last() != punctId) {
                     ids.add(punctId)
                     stress.add(0L)
                 }
+            } else if (tok is NormalizedWord) {
+                clauseWords.add(tok)
+                clausePlaces.add(place)
             }
         }
+        flushClause()
 
         // Ensure terminal sentence punctuation like tiny-voca's `finished()` helper when missing.
         val lastNonEos = ids.last()
@@ -180,9 +341,23 @@ class TinyVocaPhonemizer(
             ids.add(PUNCT_PERIOD_ID)
             stress.add(0L)
         }
-
         ids.add(EOS_ID)
         stress.add(0L)
+
+        val wordRanges = ArrayList<PhonemizedWordRange>(words.size)
+        for (idx in words.indices) {
+            val start = wordStartPos[idx]
+            val end = wordEndPos[idx]
+            if (start >= 0 && end > start) {
+                wordRanges.add(
+                    PhonemizedWordRange(
+                        word = words[idx],
+                        phonemeStart = start,
+                        phonemeEnd = end
+                    )
+                )
+            }
+        }
 
         return PhonemizedUtterance(
             tokenIds = ids.toLongArray(),
@@ -193,190 +368,399 @@ class TinyVocaPhonemizer(
         )
     }
 
+    private fun encodeStreamToTokens(
+        stream: List<NormalizedToken>,
+        ensureTerminalPunct: Boolean
+    ): DirectPhonemizationResult {
+        val written = stream.map { tok ->
+            when (tok) {
+                is NormalizedPunct -> tok.mark
+                is NormalizedWord -> tok.raw.ifEmpty { tok.text.ifEmpty { "x" } }
+            }
+        }
+        val symbols = ArrayList<String>(stream.size * 6 + 4)
+        val ids = ArrayList<Long>(stream.size * 6 + 4)
+        val stress = ArrayList<Long>(stream.size * 6 + 4)
+        val unknown = ArrayList<String>()
+
+        symbols.add("<bos>")
+        ids.add(BOS_ID)
+        stress.add(0L)
+
+        val clauseWords = ArrayList<NormalizedWord>(16)
+        val clausePlaces = ArrayList<Int>(16)
+
+        fun flushClause() {
+            if (clauseWords.isEmpty()) return
+            val units = buildClauseUnits(clauseWords, clausePlaces, written)
+            DizioneSentenceProcessor.stressClause(units)
+            DizioneSentenceProcessor.joinClause(units)
+
+            for (unit in units) {
+                if (!unit.attach && isPhonemeOrUnk(ids.last())) {
+                    symbols.add("<sp>")
+                    ids.add(SP_ID)
+                    stress.add(0L)
+                }
+                for (pu in unit.phones) {
+                    val mappedSyms = DizioneSymbols.canonical(pu.phone)
+                    if (mappedSyms == null) {
+                        unknown.add(pu.phone)
+                        symbols.add("<unk>")
+                        ids.add(UNK_ID)
+                        stress.add(0L)
+                    } else {
+                        for (i in mappedSyms.indices) {
+                            val sym = mappedSyms[i]
+                            val id = SYMBOL_TO_ID[sym]
+                            if (id != null && sym in DizioneSymbols.PHONES) {
+                                symbols.add(sym)
+                                ids.add(id)
+                                val assignedStress = if (sym in DizioneSymbols.VOWELS && i == 0) pu.stress.toLong() else 0L
+                                stress.add(assignedStress)
+                            } else {
+                                unknown.add(sym)
+                                symbols.add("<unk>")
+                                ids.add(UNK_ID)
+                                stress.add(0L)
+                            }
+                        }
+                    }
+                }
+            }
+            clauseWords.clear()
+            clausePlaces.clear()
+        }
+
+        for (place in stream.indices) {
+            when (val tok = stream[place]) {
+                is NormalizedPunct -> {
+                    flushClause()
+                    val mark = tok.mark
+                    val pid = if (mark.length == 1) PUNCT_CHAR_TO_ID[mark[0]] else null
+                    if (pid != null && ids.last() != pid) {
+                        symbols.add(mark)
+                        ids.add(pid)
+                        stress.add(0L)
+                    }
+                }
+                is NormalizedWord -> {
+                    clauseWords.add(tok)
+                    clausePlaces.add(place)
+                }
+            }
+        }
+        flushClause()
+
+        if (ensureTerminalPunct && ids.last() !in TERMINAL_PUNCT_IDS) {
+            symbols.add(".")
+            ids.add(PUNCT_PERIOD_ID)
+            stress.add(0L)
+        }
+        symbols.add("<eos>")
+        ids.add(EOS_ID)
+        stress.add(0L)
+
+        return DirectPhonemizationResult(
+            symbols = symbols,
+            tokenIds = ids.toLongArray(),
+            stress = stress.toLongArray(),
+            unknownSymbols = unknown
+        )
+    }
+
+    private fun buildClauseUnits(
+        words: List<NormalizedWord>,
+        places: List<Int>,
+        written: List<String>
+    ): MutableList<ClauseUnit> {
+        val units = ArrayList<ClauseUnit>(words.size)
+        var index = 0
+        while (index < words.size) {
+            val token = words[index]
+            if (token.phones != null) {
+                units.add(
+                    ClauseUnit(
+                        word = token.text,
+                        phones = token.phones,
+                        kind = "p",
+                        finalForm = null,
+                        attach = token.attach,
+                        source = "inline",
+                        uiWordIndex = token.ownerWordIndex
+                    )
+                )
+                index++
+                continue
+            }
+            if (token.spell) {
+                units.add(
+                    ClauseUnit(
+                        word = token.text,
+                        phones = spellLetters(token.text),
+                        kind = "p",
+                        finalForm = null,
+                        attach = token.attach,
+                        source = "letters",
+                        uiWordIndex = token.ownerWordIndex
+                    )
+                )
+                index++
+                continue
+            }
+
+            val phraseMatch = matchPhrase(words, index)
+            if (phraseMatch != null) {
+                val (size, entry) = phraseMatch
+                if (entry.forms.size == 1) {
+                    units.add(
+                        ClauseUnit(
+                            word = words.subList(index, index + size).joinToString(" ") { it.text },
+                            phones = entry.forms[0],
+                            kind = entry.stressClass.name.lowercase(Locale.US),
+                            finalForm = entry.finalForm,
+                            attach = token.attach,
+                            source = "phrase",
+                            uiWordIndex = token.ownerWordIndex,
+                            spanUiWordIndices = words.subList(index, index + size).map { it.ownerWordIndex }
+                        )
+                    )
+                } else {
+                    val kindCode = entry.stressClass.name.lowercase(Locale.US)
+                    for (pos in entry.forms.indices) {
+                        val tok = words[index + pos]
+                        units.add(
+                            ClauseUnit(
+                                word = tok.text,
+                                phones = entry.forms[pos],
+                                kind = kindCode,
+                                finalForm = null,
+                                attach = tok.attach && pos == 0,
+                                source = "phrase",
+                                uiWordIndex = tok.ownerWordIndex
+                            )
+                        )
+                    }
+                }
+                index += size
+                continue
+            }
+
+            val overridePhones = synchronized(wordCache) { overrides[token.text] }
+            if (overridePhones != null) {
+                units.add(
+                    ClauseUnit(
+                        word = token.text,
+                        phones = overridePhones,
+                        kind = "c",
+                        finalForm = null,
+                        attach = token.attach,
+                        source = "override",
+                        uiWordIndex = token.ownerWordIndex
+                    )
+                )
+                index++
+                continue
+            }
+
+            if (homographResolver.covers(token.text) && token.text !in DizioneTables.EXCEPTIONS) {
+                val resolvedPhones = homographResolver.resolve(
+                    word = token.text,
+                    clauseWords = written,
+                    wordIndex = places[index],
+                    joinedHyphen = token.attach
+                )
+                if (resolvedPhones != null) {
+                    units.add(
+                        ClauseUnit(
+                            word = token.text,
+                            phones = resolvedPhones,
+                            kind = "c",
+                            finalForm = null,
+                            attach = token.attach,
+                            source = "homograph",
+                            uiWordIndex = token.ownerWordIndex
+                        )
+                    )
+                    index++
+                    continue
+                }
+            }
+
+            val fn = DizioneTables.FUNCTION_WORDS[token.text]
+            if (fn != null) {
+                units.add(
+                    ClauseUnit(
+                        word = token.text,
+                        phones = fn.form,
+                        kind = fn.stressClass.name.lowercase(Locale.US),
+                        finalForm = fn.finalForm,
+                        attach = token.attach,
+                        source = "function",
+                        uiWordIndex = token.ownerWordIndex
+                    )
+                )
+                index++
+                continue
+            }
+
+            val phones = lookupContentWord(token.text)
+            units.add(
+                ClauseUnit(
+                    word = token.text,
+                    phones = phones,
+                    kind = "c",
+                    finalForm = null,
+                    attach = token.attach,
+                    source = "word",
+                    uiWordIndex = token.ownerWordIndex
+                )
+            )
+            index++
+        }
+        return units
+    }
+
+    private fun matchPhrase(words: List<NormalizedWord>, index: Int): Pair<Int, PhraseEntry>? {
+        val maxLen = minOf(MAX_PHRASE_WORDS, words.size - index)
+        for (size in maxLen downTo 2) {
+            val span = words.subList(index, index + size)
+            if (span[0].phones != null || span[0].spell) continue
+            if (span.drop(1).any { it.phones != null || it.spell || it.attach }) continue
+            val hasOverride = synchronized(wordCache) { span.any { it.text in overrides } }
+            if (hasOverride) continue
+            val key = span.joinToString(" ") { it.text }
+            val entry = DizioneTables.PHRASES[key]
+            if (entry != null) return size to entry
+        }
+        return null
+    }
+
     internal fun wordToPhonemes(rawWord: String): List<Pair<Long, Long>> {
-        val trimmed = rawWord.trim()
-        if (trimmed.isEmpty()) return emptyList()
-
-        // Numeric tokens ("42", "2026", "3.14")
-        if (trimmed.all { it.isDigit() }) {
-            return numberToWords(trimmed).flatMap { lookupSingleWord(it) }
-        }
-        // Hyphenated tokens ("on-device")
-        if (trimmed.contains('-')) {
-            val parts = trimmed.split('-').filter { it.isNotBlank() }
-            if (parts.size > 1) {
-                return parts.flatMap { wordToPhonemes(it) }
+        val direct = phonemizeDirect(rawWord)
+        val result = ArrayList<Pair<Long, Long>>(direct.tokenIds.size)
+        for (i in direct.tokenIds.indices) {
+            val id = direct.tokenIds[i]
+            if (id != BOS_ID && id != EOS_ID) {
+                result.add(id to direct.stress[i])
             }
-        }
-        return lookupSingleWord(trimmed)
-    }
-
-    private fun lookupSingleWord(word: String): List<Pair<Long, Long>> {
-        val lower = word.lowercase(Locale.US)
-        lexicon[lower]?.let { entry ->
-            return parseLexiconPhonemes(entry)
-        }
-        BUILTIN_WORDS[lower]?.let { entry ->
-            return parseLexiconPhonemes(entry)
-        }
-        // Simple English morphology suffixes against lexicon
-        if (lower.endsWith("'s") && lower.length > 2) {
-            val base = lower.dropLast(2)
-            (lexicon[base] ?: BUILTIN_WORDS[base])?.let { entry ->
-                val basePhones = parseLexiconPhonemes(entry).toMutableList()
-                basePhones.add(SYMBOL_TO_ID["z"]!! to 0L)
-                return basePhones
-            }
-        }
-        if (lower.endsWith("s") && !lower.endsWith("ss") && lower.length > 3) {
-            val base = lower.dropLast(1)
-            (lexicon[base] ?: BUILTIN_WORDS[base])?.let { entry ->
-                val basePhones = parseLexiconPhonemes(entry).toMutableList()
-                basePhones.add(SYMBOL_TO_ID["s"]!! to 0L)
-                return basePhones
-            }
-        }
-        if (lower.endsWith("ing") && lower.length > 5) {
-            val base = lower.dropLast(3)
-            val baseWithE = base + "e"
-            (lexicon[base] ?: lexicon[baseWithE] ?: BUILTIN_WORDS[base] ?: BUILTIN_WORDS[baseWithE])?.let { entry ->
-                val basePhones = parseLexiconPhonemes(entry).toMutableList()
-                basePhones.add(SYMBOL_TO_ID["ɪ"]!! to 0L)
-                basePhones.add(SYMBOL_TO_ID["ŋ"]!! to 0L)
-                return basePhones
-            }
-        }
-        return fallbackG2p(lower)
-    }
-
-    private fun parseLexiconPhonemes(ipaString: String): List<Pair<Long, Long>> {
-        val tokens = ipaString.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        val result = ArrayList<Pair<Long, Long>>(tokens.size)
-        for (tok in tokens) {
-            val stressLevel: Long
-            val symbol: String
-            when {
-                tok.startsWith("ˈ") -> {
-                    stressLevel = 1L
-                    symbol = tok.substring(1)
-                }
-                tok.startsWith("ˌ") -> {
-                    stressLevel = 2L
-                    symbol = tok.substring(1)
-                }
-                else -> {
-                    stressLevel = 0L
-                    symbol = tok
-                }
-            }
-            val id = SYMBOL_TO_ID[symbol] ?: UNK_ID
-            result.add(id to if (id == UNK_ID) 0L else stressLevel)
         }
         return result
     }
 
-    private fun fallbackG2p(word: String): List<Pair<Long, Long>> {
-        val out = ArrayList<Pair<Long, Long>>(word.length)
-        var i = 0
-        var assignedPrimaryStress = false
-        val len = word.length
-
-        fun emit(sym: String, isVowel: Boolean = false) {
-            val id = SYMBOL_TO_ID[sym] ?: return
-            val stressVal = if (isVowel && !assignedPrimaryStress) {
-                assignedPrimaryStress = true
-                1L
-            } else {
-                0L
-            }
-            out.add(id to stressVal)
-        }
-
-        while (i < len) {
-            val rem = len - i
-            val two = if (rem >= 2) word.substring(i, i + 2) else ""
-            val three = if (rem >= 3) word.substring(i, i + 3) else ""
-
-            when {
-                three == "tch" -> { emit("tʃ"); i += 3 }
-                three == "ing" && i + 3 == len -> { emit("ɪ", true); emit("ŋ"); i += 3 }
-                two == "th" -> { emit("θ"); i += 2 }
-                two == "sh" -> { emit("ʃ"); i += 2 }
-                two == "ch" -> { emit("tʃ"); i += 2 }
-                two == "ng" -> { emit("ŋ"); i += 2 }
-                two == "ph" -> { emit("f"); i += 2 }
-                two == "qu" -> { emit("k"); emit("w"); i += 2 }
-                two == "ee" || two == "ea" -> { emit("iː", true); i += 2 }
-                two == "oo" -> { emit("uː", true); i += 2 }
-                two == "ai" || two == "ay" -> { emit("eɪ", true); i += 2 }
-                two == "oa" -> { emit("oʊ", true); i += 2 }
-                two == "ou" || two == "ow" -> { emit("aʊ", true); i += 2 }
-                two == "oi" || two == "oy" -> { emit("ɔɪ", true); i += 2 }
-                two == "ar" -> { emit("ɑːɹ", true); i += 2 }
-                two == "or" -> { emit("ɔːɹ", true); i += 2 }
-                two == "er" || two == "ir" || two == "ur" -> { emit("ɜː", true); i += 2 }
-                else -> {
-                    when (val ch = word[i]) {
-                        'a' -> emit("æ", true)
-                        'e' -> if (i != len - 1 || len <= 2) emit("ɛ", true)
-                        'i' -> emit("ɪ", true)
-                        'o' -> emit("ɑː", true)
-                        'u' -> emit("ʌ", true)
-                        'y' -> if (i == 0) emit("j") else emit("i", true)
-                        'b' -> emit("b")
-                        'c' -> if (i + 1 < len && word[i + 1] in "eiy") emit("s") else emit("k")
-                        'd' -> emit("d")
-                        'f' -> emit("f")
-                        'g' -> emit("ɡ")
-                        'h' -> emit("h")
-                        'j' -> emit("dʒ")
-                        'k' -> emit("k")
-                        'l' -> emit("l")
-                        'm' -> emit("m")
-                        'n' -> emit("n")
-                        'p' -> emit("p")
-                        'q' -> emit("k")
-                        'r' -> emit("ɹ")
-                        's' -> emit("s")
-                        't' -> emit("t")
-                        'v' -> emit("v")
-                        'w' -> emit("w")
-                        'x' -> { emit("k"); emit("s") }
-                        'z' -> emit("z")
-                        else -> Unit
-                    }
-                    i++
-                }
-            }
-        }
-        return out
+    private fun isKnownLexiconWord(word: String): Boolean {
+        val lower = word.lowercase(Locale.US)
+        if (synchronized(wordCache) { lower in overrides }) return true
+        return lower in lexicon ||
+            lower in DizioneTables.FUNCTION_WORDS ||
+            lower in DizioneTables.EXCEPTIONS ||
+            lower in DizioneTables.CORE_FALLBACK_WORDS ||
+            lower in BUILTIN_WORDS
     }
 
-    private fun numberToWords(digits: String): List<String> {
-        val value = digits.toLongOrNull()
-        if (value == null || value > 9999) {
-            return digits.map { DIGIT_WORDS[it - '0'] }
+    private fun lookupKnownBase(word: String): List<PhoneUnit>? {
+        val lower = word.lowercase(Locale.US)
+        synchronized(wordCache) { overrides[lower] }?.let { return it }
+        DizioneTables.EXCEPTIONS[lower]?.let { return it }
+        lexicon[lower]?.let { entry -> return DizioneSymbols.parseIpaPhones(entry) }
+        DizioneTables.CORE_FALLBACK_WORDS[lower]?.let { return it }
+        BUILTIN_WORDS[lower]?.let { entry -> return DizioneSymbols.parseIpaPhones(entry) }
+        return null
+    }
+
+    private fun lookupOrdinaryBase(word: String): List<PhoneUnit>? {
+        if (word.length < 3) return null
+        val hasInflection = listOf("s", "es", "ed", "ing").any { ending ->
+            val candidate = word + ending
+            candidate in lexicon || candidate in BUILTIN_WORDS
         }
-        if (value == 0L) return listOf("zero")
-        val out = mutableListOf<String>()
-        val n = value.toInt()
-        if (n >= 1000) {
-            out += ONES[n / 1000]
-            out += "thousand"
+        return if (hasInflection) lookupKnownBase(word) else null
+    }
+
+    private fun lookupFromParts(word: String): List<PhoneUnit>? {
+        if (word.endsWith("'s") && word.length > 3) {
+            val base = lookupFromParts(word.dropLast(2))
+            if (base != null) return DizioneMorphology.plural(base)
         }
-        val remH = n % 1000
-        if (remH >= 100) {
-            out += ONES[remH / 100]
-            out += "hundred"
+        val leighMatch = LEIGH_REGEX.find(word)
+        if (leighMatch != null) {
+            return lookupContentWord(LEIGH_REGEX.replace(word, "ley"))
         }
-        val remT = remH % 100
-        if (remT in 1..19) {
-            out += ONES[remT]
-        } else if (remT >= 20) {
-            out += TENS[remT / 10]
-            if (remT % 10 > 0) out += ONES[remT % 10]
+        for (tail in VIRUS_TAILS) {
+            if (word.endsWith(tail) && word.length - tail.length > 2) {
+                val second = lookupKnownBase(tail) ?: continue
+                val first = lookupContentWord(word.dropLast(tail.length))
+                return DizioneSentenceProcessor.promote(
+                    DizioneSymbols.settleStress(DizioneMorphology.compound(first, second))
+                )
+            }
         }
-        return out
+        return null
+    }
+
+    private fun lookupContentWord(word: String): List<PhoneUnit> {
+        val lower = word.lowercase(Locale.US)
+        wordCache[lower]?.let { return it }
+
+        var phones = lookupKnownBase(lower)
+        if (phones == null) {
+            phones = DizioneMorphology.derive(lower, ::lookupKnownBase, ::lookupOrdinaryBase)
+            if (phones != null) {
+                phones = DizioneSymbols.settleStress(phones)
+            }
+        }
+        if (phones == null) {
+            phones = lookupFromParts(lower)
+        }
+        if (phones == null && lower.endsWith("'s") && lower.length > 3) {
+            phones = DizioneMorphology.plural(guessPronunciation(lower.dropLast(2)))
+        }
+        if (phones == null) {
+            phones = guessPronunciation(lower)
+        }
+        wordCache[lower] = phones
+        return phones
+    }
+
+    private fun guessPronunciation(word: String): List<PhoneUnit> {
+        val cleaned = word.trim()
+        if (cleaned.isEmpty()) return emptyList()
+        if (cleaned.length <= 2 && !cleaned.any { it.isVowelLetter() }) {
+            return spellLetters(cleaned)
+        }
+        val predicted = EnglishG2pFallback.phonemize(cleaned)
+        if (predicted.isEmpty()) return spellLetters(cleaned)
+        return DizioneSentenceProcessor.promote(DizioneSymbols.settleStress(predicted))
+    }
+
+    private fun spellLetters(letters: String): List<PhoneUnit> {
+        val lower = letters.lowercase(Locale.US)
+        val possessive = lower.endsWith("'s")
+        val stem = if (possessive) lower.dropLast(2) else lower
+        val names = stem.mapNotNull { DizioneTables.LETTERS[it] }
+        val out = ArrayList<PhoneUnit>(names.size * 2 + 2)
+        for (idx in names.indices) {
+            val namePhones = names[idx]
+            for (pu in namePhones) {
+                val adjStress = if (pu.stress != 0 && idx < names.lastIndex) 2 else pu.stress
+                out.add(PhoneUnit(pu.phone, adjStress))
+            }
+        }
+        return if (possessive && out.isNotEmpty()) DizioneMorphology.plural(out) else out
+    }
+
+    private fun parseOverridePronunciation(word: String, pronunciation: String): List<PhoneUnit> {
+        val parts = pronunciation.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return emptyList()
+        return try {
+            if (DizioneArpabet.isArpabet(parts)) {
+                DizioneArpabet.convert(word, parts)
+            } else {
+                DizioneSymbols.parseIpaPhones(pronunciation)
+            }
+        } catch (_: Throwable) {
+            DizioneSymbols.parseIpaPhones(pronunciation)
+        }
     }
 
     companion object {
@@ -384,6 +768,10 @@ class TinyVocaPhonemizer(
         const val SAFE_UTTERANCE_TOKEN_LIMIT = 500
         const val HOP_SAMPLES = 256L
         const val SAMPLE_RATE = 24_000
+        private const val WORD_CACHE_LIMIT = 4096
+        private val MAX_PHRASE_WORDS by lazy {
+            DizioneTables.PHRASES.keys.maxOfOrNull { it.count { c -> c == ' ' } + 1 } ?: 3
+        }
 
         const val PAD_ID = 0L
         const val BOS_ID = 1L
@@ -395,53 +783,20 @@ class TinyVocaPhonemizer(
         const val PUNCT_PERIOD_ID = 6L
 
         private val TERMINAL_PUNCT_IDS = setOf(6L, 7L, 8L, 16L)
+        private val LEIGH_REGEX = Regex("""(?<=[a-z]{2})leigh(?=s?$)""")
+        private val VIRUS_TAILS = listOf("viruses", "virus")
+        private val WHITESPACE_REGEX = Regex("""\s+""")
 
-        // Exact vocab table verified from https://huggingface.co/n4ze3m/tiny-voca/raw/main/config.json
-        val VOCAB_SYMBOLS: List<String> = listOf(
-            "<pad>", "<bos>", "<eos>", "<sp>", "<unk>",
-            ",", ".", "?", "!", ";", ":", "\"", "'", "(", ")", "—", "…",
-            "p", "b", "t", "d", "k", "ɡ", "f", "v", "θ", "ð", "s", "z", "ʃ", "ʒ", "h",
-            "m", "n", "ŋ", "l", "ɹ", "j", "w", "tʃ", "dʒ", "ɾ", "ʔ",
-            "ə", "ɐ", "ɚ", "ᵻ", "ɪ", "i", "iː", "ɛ", "æ", "ʌ", "ɑː", "ɔ", "ɔː",
-            "ʊ", "uː", "ɜː", "eɪ", "aɪ", "ɔɪ", "oʊ", "aʊ", "iə", "oː",
-            "ɑːɹ", "ɔːɹ", "oːɹ", "ɪɹ", "ɛɹ", "ʊɹ", "aɪɚ", "aɪə", "əl", "n̩"
-        )
-
-        val SYMBOL_TO_ID: Map<String, Long> = VOCAB_SYMBOLS
-            .mapIndexed { idx, sym -> sym to idx.toLong() }
-            .toMap()
-
-        private val PUNCT_CHAR_TO_ID: Map<Char, Long> = mapOf(
-            ',' to 5L,
-            '.' to 6L,
-            '?' to 7L,
-            '!' to 8L,
-            ';' to 9L,
-            ':' to 10L,
-            '"' to 11L,
-            '\'' to 12L,
-            '(' to 13L,
-            ')' to 14L,
-            '—' to 15L,
-            '-' to 15L,
-            '…' to 16L
-        )
+        // Exact vocab table verified from https://huggingface.co/n4ze3m/tiny-voca/raw/main/config.json (v4, 76 symbols)
+        val VOCAB_SYMBOLS: List<String> = DizioneSymbols.VOCAB_SYMBOLS
+        val SYMBOL_TO_ID: Map<String, Long> = DizioneSymbols.SYMBOL_TO_ID
+        private val PUNCT_CHAR_TO_ID: Map<Char, Long> = DizioneSymbols.PUNCT_CHAR_TO_ID
 
         private fun isPhonemeOrUnk(id: Long): Boolean = id == UNK_ID || id >= 17L
 
-        private val DIGIT_WORDS = listOf(
-            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"
-        )
-        private val ONES = listOf(
-            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
-            "seventeen", "eighteen", "nineteen"
-        )
-        private val TENS = listOf(
-            "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"
-        )
+        private fun Char.isVowelLetter(): Boolean = this in "aeiouyAEIOUY"
 
-        // Compact built-in core English lexicon so standalone tests & pre-lexicon fallback are accurate.
+        // Minimal offline words guaranteed even when external lexicon file has not been downloaded yet.
         private val BUILTIN_WORDS = mapOf(
             "a" to "ə",
             "the" to "ð ə",
@@ -478,21 +833,130 @@ class TinyVocaPhonemizer(
             "to" to "t ə",
             "in" to "ɪ n",
             "of" to "ʌ v",
-            "for" to "f ɔːɹ"
+            "for" to "f ɔːɹ",
+            "alpha" to "ˈæ l f ə",
+            "beta" to "b ˈeɪ t ə",
+            "gamma" to "ɡ ˈæ m ə",
+            "today" to "t ə d ˈeɪ",
+            "save" to "s ˈeɪ v",
+            "or" to "ɔːɹ",
+            "next" to "n ˈɛ k s t",
+            "sentence" to "s ˈɛ n t ə n s",
+            "dollar" to "d ˈɑː l ɚ",
+            "dollars" to "d ˈɑː l ɚ z",
+            "cent" to "s ˈɛ n t",
+            "cents" to "s ˈɛ n t s",
+            "kilohertz" to "k ˈɪ l ə h ɜː t s"
         )
 
-        fun loadLexiconFile(file: File): Map<String, String> {
-            if (!file.isFile) return emptyMap()
+        fun validateAndLoadLexiconFile(file: File): Pair<Map<String, String>, LexiconLoadReport> {
+            if (!file.isFile) {
+                return emptyMap<String, String>() to LexiconLoadReport(
+                    entryCount = 0,
+                    invalidLines = 0,
+                    isValid = false,
+                    errorReason = "Lexicon file missing"
+                )
+            }
+            val size = file.length()
+            if (size <= 0L) {
+                return emptyMap<String, String>() to LexiconLoadReport(
+                    entryCount = 0,
+                    invalidLines = 0,
+                    isValid = false,
+                    errorReason = "Lexicon file is empty",
+                    sourceBytes = 0L
+                )
+            }
+
             val map = HashMap<String, String>(131_072)
+            var invalidLines = 0
+            var inspectedLines = 0
+            var headerError: String? = null
+
             file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                for (line in lines) {
-                    val tab = line.indexOf('\t')
-                    if (tab > 0 && tab + 1 < line.length) {
-                        map[line.substring(0, tab)] = line.substring(tab + 1)
+                for (rawLine in lines) {
+                    val line = rawLine.trimEnd('\r')
+                    if (line.isBlank()) continue
+                    if (inspectedLines < 5) {
+                        val lowerTrimmed = line.trimStart().lowercase(Locale.US)
+                        if (lowerTrimmed.startsWith("<!doctype") ||
+                            lowerTrimmed.startsWith("<html") ||
+                            lowerTrimmed.startsWith("<?xml") ||
+                            lowerTrimmed.startsWith("{")
+                        ) {
+                            headerError = "Corrupted lexicon payload (HTML/JSON error page instead of TSV)"
+                            break
+                        }
                     }
+                    inspectedLines++
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0 || tab + 1 >= line.length) {
+                        invalidLines++
+                        continue
+                    }
+                    val word = line.substring(0, tab).trim()
+                    val pron = line.substring(tab + 1).trim()
+                    if (word.isEmpty() || pron.isEmpty()) {
+                        invalidLines++
+                        continue
+                    }
+                    map[word] = pron
                 }
             }
-            return map
+
+            if (headerError != null) {
+                return emptyMap<String, String>() to LexiconLoadReport(
+                    entryCount = 0,
+                    invalidLines = invalidLines,
+                    isValid = false,
+                    errorReason = headerError,
+                    sourceBytes = size
+                )
+            }
+
+            val valid = map.isNotEmpty() && invalidLines <= map.size
+            val reason = when {
+                map.isEmpty() -> "No valid TSV entries parsed from lexicon"
+                invalidLines > map.size -> "Corrupted lexicon TSV ($invalidLines invalid vs ${map.size} valid lines)"
+                else -> null
+            }
+            return (if (valid) map else emptyMap()) to LexiconLoadReport(
+                entryCount = map.size,
+                invalidLines = invalidLines,
+                isValid = valid,
+                errorReason = reason,
+                sourceBytes = size
+            )
+        }
+
+        fun loadLexiconFile(file: File): Map<String, String> = validateAndLoadLexiconFile(file).first
+
+        fun parseOverridesText(text: String): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            for (rawLine in text.lineSequence()) {
+                val stripped = rawLine.substringBefore('#').trim()
+                if (stripped.isEmpty()) continue
+                val sepIdx = when {
+                    '=' in stripped -> stripped.indexOf('=')
+                    '\t' in stripped -> stripped.indexOf('\t')
+                    else -> -1
+                }
+                if (sepIdx <= 0 || sepIdx + 1 >= stripped.length) continue
+                val key = stripped.substring(0, sepIdx).trim().lowercase(Locale.US)
+                val valStr = stripped.substring(sepIdx + 1).trim()
+                if (key.isNotEmpty() && valStr.isNotEmpty()) {
+                    out[key] = valStr
+                }
+            }
+            return out
+        }
+
+        fun loadOverridesFile(file: File): Map<String, String> {
+            if (!file.isFile || file.length() <= 0L) return emptyMap()
+            return runCatching {
+                parseOverridesText(file.readText(Charsets.UTF_8))
+            }.getOrDefault(emptyMap())
         }
     }
 }

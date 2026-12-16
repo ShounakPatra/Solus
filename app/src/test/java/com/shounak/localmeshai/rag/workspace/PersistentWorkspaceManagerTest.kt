@@ -103,11 +103,12 @@ class PersistentWorkspaceManagerTest {
             engineProvider = { activeEngine }
         )
         val ws = manager.createWorkspace("Mobile ML")
-        manager.ingestText(
+        val npuDoc = manager.ingestText(
             ws.id,
             "npu.txt",
             "Hexagon NPU and MediaTek APU execute quantized LiteRT models with lower battery draw."
         ).getOrThrow()
+        assertTrue(npuDoc > 0)
 
         // Upgrade/switch active embedder to 384-dim engine.
         activeEngine = UniversalSemanticEmbeddingEngine("universal-fnv1a-384", 384)
@@ -164,7 +165,8 @@ class PersistentWorkspaceManagerTest {
         val srcRoot = tempFolder.root.resolve("backup_src/files")
         val sourceRepo = ChatSessionRepository(srcRoot)
         val ws = sourceWsMgr.createWorkspace("Company Handbook")
-        sourceWsMgr.ingestText(ws.id, "policy.txt", "Remote work stipends cover offline hardware kits.").getOrThrow()
+        val policyDoc = sourceWsMgr.ingestText(ws.id, "policy.txt", "Remote work stipends cover offline hardware kits.").getOrThrow()
+        assertTrue(policyDoc > 0)
 
         val originalSession = ChatSession(
             id = "chat-1",

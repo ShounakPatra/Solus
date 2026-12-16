@@ -110,7 +110,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
+            com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("app_exited")
             ModelRuntimeCoordinator.shutdownScope.launch {
+                com.shounak.localmeshai.ai.tts.TinyVocaManager.releaseIfInitializedSafely("app_exited")
                 ModelRuntimeCoordinator.releaseAll()
                 AppCacheCleaner.clearAppCache(applicationContext)
             }
@@ -146,7 +148,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appSettingsData by mainViewModel.appSettingsData.collectAsState()
 
-            LocalMeshAITheme(darkTheme = appSettingsData.enableDarkMode) {
+            LocalMeshAITheme(
+                darkTheme = appSettingsData.enableDarkMode,
+                customTextColorArgb = appSettingsData.customTextColorArgb
+            ) {
                 com.shounak.localmeshai.features.WorkspaceAppearance {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

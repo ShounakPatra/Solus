@@ -90,7 +90,9 @@ class CacheCleanupCoordinator(
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        // App went to background / closing
+        // App went to background / closing: stop active TinyVoca playback immediately
+        // and arm the idle runtime unload timer.
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("app_backgrounded")
         onAppBackgrounded()
         requestCleanup(CleanupReason.BackgroundClose)
     }

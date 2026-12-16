@@ -90,6 +90,7 @@ class RuntimeStreamingContractTest {
         assertEquals(authoritativeFinal, terminalPublished)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun testRejectsCallbacksAfterTermination(): Unit = runBlocking {
         val channel = Channel<String>(Channel.UNLIMITED)

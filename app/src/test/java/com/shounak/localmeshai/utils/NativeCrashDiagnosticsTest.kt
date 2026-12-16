@@ -146,4 +146,36 @@ class NativeCrashDiagnosticsTest {
             merged
         )
     }
+
+    @Test
+    fun `anr trace parser extracts main thread and never blames libLiteRtClGlAccelerator as native crash`() {
+        val sampleAnrDump = """
+            "main" prio=5 tid=1 Native
+              | state=S schedstat=( 12000 5000 12 )
+              native: #00 pc 0000000000081234  /system/lib64/libc.so (syscall+28)
+              at android.os.MessageQueue.nativePollOnce(Native method)
+              at androidx.compose.ui.platform.AndroidUiDispatcher.performFrameDispatch(AndroidUiDispatcher.kt:120)
+            "DefaultDispatcher-worker-1" daemon prio=5 tid=19 Runnable
+              native: #00 pc 0000000000123456  /data/app/lib/arm64/libLiteRtClGlAccelerator.so (CompileKernel+44)
+        """.trimIndent()
+
+        val parsed = AnrTraceParser.parseText(
+            text = sampleAnrDump,
+            exitDescription = "[INPUT DISPATCHING TIMEOUT ANR] bg anr: Input dispatching timed out"
+        )
+        assertEquals(AnrTraceParser.ANR_SIGNAL_LABEL, parsed.signal)
+        assertEquals("", parsed.crashingLibrary)
+        assertEquals("", parsed.abortMessage)
+        assertTrue(parsed.frames.any { it.contains("main") })
+        assertTrue(parsed.frames.any { it.contains("MessageQueue.nativePollOnce") })
+        assertFalse(parsed.frames.any { it.contains("libLiteRtClGlAccelerator.so") })
+        assertFalse(parsed.summaryCause.contains("Native Crash"))
+
+        val tombstonePath = NativeTombstoneParser.parseText(
+            text = "Exit Reason: App Not Responding (ANR) (code=6, status=0)\n$sampleAnrDump",
+            exitDescription = "[INPUT DISPATCHING TIMEOUT ANR] bg anr: Input dispatching timed out"
+        )
+        assertEquals(AnrTraceParser.ANR_SIGNAL_LABEL, tombstonePath.signal)
+        assertEquals("", tombstonePath.crashingLibrary)
+    }
 }

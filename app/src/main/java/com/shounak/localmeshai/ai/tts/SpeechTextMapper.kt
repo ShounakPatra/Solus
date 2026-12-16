@@ -53,13 +53,47 @@ data class PreparedSpeechText(
  * `[displayStart, displayEnd)` span in the original UI message.
  */
 object SpeechTextMapper {
-    val WORD_REGEX = Regex("""[\p{L}\p{N}'-]+""")
-
     private val THINK_CLOSE_REGEX = Regex("""</think>""", RegexOption.IGNORE_CASE)
     private val THINK_OPEN_REGEX = Regex("""<think>""", RegexOption.IGNORE_CASE)
-    private val ABBREVIATIONS = Regex(
-        """(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)|\b[A-Z])\.$""",
+
+    private const val DOTTED_ABBREVS_PATTERN =
+        """(?:[A-Za-z]\.){2,}[A-Za-z]?\.?|\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|approx|fig|est|inc|ltd|co|no)\."""
+    private const val MONTH_DAY_ABBREVS_PATTERN =
+        """\b(?:jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\."""
+    private const val CURRENCY_CODES_PATTERN = """(?:USD|EUR|GBP|JPY|INR|CHF|CAD|AUD|CNY)"""
+
+    val WORD_REGEX = Regex(
+        """(?:https?://|www\.)[^\s,;!?)]+""" +
+            """|[\w.+-]+@[\w-]+(?:\.[\w-]+)+""" +
+            """|(?:(?<![\p{L}\p{N}])-)?(?:[${'$'}£€¥₹]\s?-?\d+(?:[.,]\d+)*(?:[kKmMbBtT]\b)?|$CURRENCY_CODES_PATTERN\s?-?\d+(?:[.,]\d+)*(?:[kKmMbBtT]\b)?)""" +
+            """|\d+(?:[.,]\d+)*\s?(?:[${'$'}£€¥₹]|¢|$CURRENCY_CODES_PATTERN\b)""" +
+            """|$DOTTED_ABBREVS_PATTERN""" +
+            """|$MONTH_DAY_ABBREVS_PATTERN""" +
+            """|\d{4}[-/]\d{1,2}[-/]\d{1,2}""" +
+            """|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}""" +
+            """|\d{1,3}:[0-5]\d(?::[0-5]\d)?""" +
+            """|[vV]?\d+(?:\.\d+)+(?:-\d+)?""" +
+            """|\d+/\d+""" +
+            """|\d*[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒]+""" +
+            """|\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:%|°[CFKcfk]?|[\p{L}²³]+)?""" +
+            """|\d+(?:\.\d+)?(?:%|°[CFKcfk]?|[\p{L}²³]+)?""" +
+            """|'?[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*(?:'s|'|[²³])?""",
         RegexOption.IGNORE_CASE
+    )
+
+    private val ABBREVIATIONS = Regex(
+        """(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|approx|fig|est|min|max|e\.g|i\.e|a\.m|p\.m)|\b[A-Z])\.$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NON_BREAKING_ABBREV_WITH_DOT = Regex(
+        """^(?:e\.g\.|i\.e\.|mr\.|mrs\.|ms\.|dr\.|prof\.|sr\.|jr\.|vs\.|no\.|fig\.|approx\.)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BREAK_CANDIDATE_STARTERS = setOf(
+        "the", "he", "she", "it", "i", "we", "they", "this", "that", "there",
+        "but", "and", "in", "on", "at", "a", "an", "if", "when", "what",
+        "why", "how", "who", "my", "our", "you", "then", "so", "now",
+        "after", "before", "however", "tomorrow", "yesterday", "today"
     )
 
     fun map(rawDisplayText: String): PreparedSpeechText {
@@ -317,7 +351,9 @@ object SpeechTextMapper {
                     cleanEnd = cleanEnd,
                     trailingPunctuation = trailing,
                     sentenceIndex = currentSentenceIdx,
-                    hasSentenceEnd = trailing.any { it == '.' || it == '?' || it == '!' || it == '…' },
+                    hasSentenceEnd = trailing.any { it == '.' || it == '?' || it == '!' || it == '…' } ||
+                        (match.value.endsWith('.') && idx == rawMatches.lastIndex) ||
+                        (idx + 1 < sentenceSplitStarts.size && idx + 1 == sentenceSplitStarts[currentSentenceIdx + 1]),
                     hasClauseEnd = trailing.any { it == ',' || it == ';' || it == ':' || it == '—' || it == '-' }
                 )
             )
@@ -366,10 +402,18 @@ object SpeechTextMapper {
             val nextStart = matches[idx + 1].range.first
             val gap = cleanText.substring(end, nextStart)
             if (gap.any { it == '.' || it == '?' || it == '!' || it == '…' }) {
-                val wordWithDot = match.value + "."
+                val wordWithDot = if (match.value.endsWith('.')) match.value else "${match.value}."
                 val isAbbrev = gap.trimStart().startsWith('.') && ABBREVIATIONS.containsMatchIn(wordWithDot)
                 val isDecimal = gap.startsWith('.') && match.value.all { it.isDigit() } && matches[idx + 1].value.all { it.isDigit() }
                 if (!isAbbrev && !isDecimal) {
+                    starts.add(idx + 1)
+                }
+            } else if (match.value.endsWith('.')) {
+                val nextVal = matches[idx + 1].value
+                val nextCap = nextVal.isNotEmpty() && nextVal[0].isUpperCase()
+                if (nextCap && !NON_BREAKING_ABBREV_WITH_DOT.matches(match.value) &&
+                    nextVal.lowercase() in BREAK_CANDIDATE_STARTERS
+                ) {
                     starts.add(idx + 1)
                 }
             }

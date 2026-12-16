@@ -192,7 +192,7 @@ class DownloadControllerTest {
                 ): DownloadResult {
                     onProgress(DownloadProgress(0.5f, 500L, 1000L, 100L))
                     progressSignal.complete(Unit)
-                    runCatching { pauseSignal.await() }
+                    try { pauseSignal.await() } catch (_: Throwable) {}
                     return DownloadResult(
                         localPath = artifactStorage.getModelDir(modelId).resolve(fileName).absolutePath,
                         bytesDownloaded = 1000L
@@ -260,7 +260,7 @@ class DownloadControllerTest {
                 ): DownloadResult {
                     onProgress(DownloadProgress(0.3f, 300L, 1000L, 50L))
                     progressSignal.complete(Unit)
-                    runCatching { cancelSignal.await() }
+                    try { cancelSignal.await() } catch (_: Throwable) {}
                     return DownloadResult("path", 1000L)
                 }
 
@@ -331,7 +331,7 @@ class DownloadControllerTest {
                     val currentAttempt = ++attemptCount
                     if (currentAttempt == 1) {
                         attempt1Started.complete(Unit)
-                        runCatching { attempt1Hold.await() }
+                        try { attempt1Hold.await() } catch (_: Throwable) {}
                         return DownloadResult("stale_path", 500L)
                     } else {
                         attempt2Completed.complete(Unit)
@@ -515,7 +515,7 @@ class DownloadControllerTest {
                     val attempt = ++count
                     if (attempt == 1) {
                         attempt1Started.complete(Unit)
-                        runCatching { attempt1Hold.await() }
+                        try { attempt1Hold.await() } catch (_: Throwable) {}
                         return DownloadResult("p1", 100L)
                     } else {
                         attempt2Completed.complete(Unit)

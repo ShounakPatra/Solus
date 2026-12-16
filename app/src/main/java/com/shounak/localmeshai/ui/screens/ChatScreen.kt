@@ -744,6 +744,7 @@ fun ChatScreen(
         activeFindMatchIdx = 0
         chatViewModel.setExternalTemporaryDraftMode(false)
         if (!chatViewModel.selectChatSession(sessionId)) return
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("text_chat_switched")
         activeHistoryChatType = HistorySessionType.Text
         selectedBitmap = null
         selectedFileUri = null
@@ -766,6 +767,7 @@ fun ChatScreen(
         findInChatQuery = ""
         activeFindMatchIdx = 0
         if (visionViewModel.selectChatSession(sessionId) == null) return
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("vision_chat_switched")
         chatViewModel.setExternalTemporaryDraftMode(visionViewModel.temporaryChat.value)
         activeHistoryChatType = HistorySessionType.Vision
         chatViewModel.selectDraftContext("vision:$sessionId")
@@ -893,6 +895,7 @@ fun ChatScreen(
     /** Starts an empty chat and discards the composer's unsent media, including temp recordings and photos. */
     fun startFreshChat() {
         cancelMicRecording()
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("new_chat")
         attachmentMenuExpanded = false
         isFindInChatOpen = false
         findInChatQuery = ""
@@ -1464,6 +1467,15 @@ fun ChatScreen(
         textMessages.isEmpty()
 
     val showLiveAurora = !hasMessagesInChat && !isPendingChatHold
+    var isComposerFocused by remember { mutableStateOf(false) }
+    val customChatBgPath = appSettingsData.chatBackgroundPath
+    val hasCustomChatBg = remember(appSettingsData.chatBackgroundMode, customChatBgPath) {
+        appSettingsData.chatBackgroundMode != com.shounak.localmeshai.utils.AppSettings.CHAT_BG_AURORA &&
+            customChatBgPath.isNotBlank() &&
+            java.io.File(customChatBgPath).isFile
+    }
+    val pauseBackgroundAnimation = appSettingsData.pauseBackgroundWhenTypingOrBusy &&
+        (isComposerFocused || isKeyboardOpen || isBusyWithInference)
 
     Box(
         modifier = Modifier
@@ -1510,18 +1522,31 @@ fun ChatScreen(
                             .fillMaxSize()
                             .background(chatBackground)
                     )
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showLiveAurora,
-                        enter = fadeIn(tween(450)),
-                        exit = fadeOut(tween(300)),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        com.shounak.localmeshai.ui.components.LiveAuroraBackground(
-                            accentColor = if (selectedModelPath != null && appSettingsData.enableDynamicThemes) {
-                                ModelTheme.getAccentColor(selectedModel?.id)
-                            } else null,
+                    if (hasCustomChatBg) {
+                        com.shounak.localmeshai.ui.components.ChatBackgroundMediaLayer(
+                            backgroundPath = customChatBgPath,
+                            mode = appSettingsData.chatBackgroundMode,
+                            dimAlpha = appSettingsData.chatBackgroundDim,
+                            blurDp = appSettingsData.chatBackgroundBlurDp,
+                            pauseAnimation = pauseBackgroundAnimation,
+                            isDarkMode = appSettingsData.enableDarkMode,
                             modifier = Modifier.fillMaxSize()
                         )
+                    } else {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showLiveAurora,
+                            enter = fadeIn(tween(450)),
+                            exit = fadeOut(tween(300)),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            com.shounak.localmeshai.ui.components.LiveAuroraBackground(
+                                accentColor = if (selectedModelPath != null && appSettingsData.enableDynamicThemes) {
+                                    ModelTheme.getAccentColor(selectedModel?.id)
+                                } else null,
+                                pauseAnimation = pauseBackgroundAnimation,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Box(
@@ -1844,7 +1869,6 @@ fun ChatScreen(
                     // ── Chat input box with integrated morphing action row ──
                     // Collapses to a single compact pill at rest and morphs smoothly into a 2-row
                     // composer (revealing Model Selector & Thinking) when focused or active.
-                    var isComposerFocused by remember { mutableStateOf(false) }
                     var isModelMenuOpen by remember { mutableStateOf(false) }
                     var isComposerTextOverflowing by remember { mutableStateOf(false) }
                     var wasKeyboardOpen by remember { mutableStateOf(false) }
@@ -4832,7 +4856,7 @@ private fun HazeCircleActionButton(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    tintColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.26f),
+    tintColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.52f),
     borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.44f),
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -5166,7 +5190,7 @@ private fun CombinedChatActionsPill(
     val colors = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     val pillShape = CircleShape
-    val tintColor = colors.surfaceContainerHigh.copy(alpha = 0.26f)
+    val tintColor = colors.surfaceContainerHigh.copy(alpha = 0.52f)
     val borderColor = colors.outline.copy(alpha = 0.44f)
 
     Box(modifier = modifier) {
@@ -5987,16 +6011,20 @@ private fun ModernNewChatButton(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val colors = MaterialTheme.colorScheme
 
-    HazeCircleActionButton(
+    LiquidGlassButton(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         },
         hazeState = hazeState,
-        modifier = modifier
+        shape = CircleShape,
+        tintColor = colors.surfaceContainerHigh.copy(alpha = 0.35f),
+        modifier = modifier.size(46.dp),
+        contentPadding = PaddingValues(0.dp)
     ) {
-        com.shounak.localmeshai.ui.components.AppIcons.NewChat(tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        com.shounak.localmeshai.ui.components.AppIcons.NewChat(tint = colors.onSurface)
     }
 }
 

@@ -18,7 +18,7 @@ class RagEmbeddingSwitchTest {
         val document = manager.ingestText("cars.txt", "The battery powers the vehicle.")
         val chunks = manager.vectorStore.getChunksForDocument(document.documentId).map { it.id to it.text }
         val lexical = UniversalSemanticEmbeddingEngine()
-        manager.switchEmbeddingEngine(lexical, InMemoryRagVectorStore(null, expectedDimension = lexical.dimension)).getOrThrow()
+        assertTrue(manager.switchEmbeddingEngine(lexical, InMemoryRagVectorStore(null, expectedDimension = lexical.dimension)).isSuccess)
         assertTrue(neural.released)
         assertSame(lexical, manager.embeddingEngine)
         assertEquals(chunks, manager.vectorStore.getChunksForDocument(document.documentId).map { it.id to it.text })
@@ -126,7 +126,7 @@ class RagEmbeddingSwitchTest {
     fun switchReleasesThePreviousEngine() = runBlocking {
         val first = FakeEngine()
         val manager = RagManager(null, first, InMemoryRagVectorStore(null, expectedDimension = 8, algorithmId = "fake-8"))
-        manager.switchEmbeddingEngine(UniversalSemanticEmbeddingEngine(), InMemoryRagVectorStore(null, expectedDimension = 384)).getOrThrow()
+        assertTrue(manager.switchEmbeddingEngine(UniversalSemanticEmbeddingEngine(), InMemoryRagVectorStore(null, expectedDimension = 384)).isSuccess)
         assertTrue(first.released)
     }
 

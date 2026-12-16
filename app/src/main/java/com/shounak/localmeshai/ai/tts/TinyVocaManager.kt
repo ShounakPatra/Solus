@@ -64,7 +64,15 @@ private data class QueuedSentenceRequest(
 internal data class SynthesizedUtteranceResult(
     val pcm16: ShortArray,
     val sampleCount: Long,
-    val durations: LongArray?
+    val durations: DoubleArray?
+)
+
+data class LexiconDiagnostics(
+    val lexiconLoaded: Boolean = false,
+    val lexiconEntries: Int = 0,
+    val homographsLoaded: Boolean = false,
+    val overrideEntries: Int = 0,
+    val errorMessage: String? = null
 )
 
 /**
@@ -119,6 +127,9 @@ class TinyVocaManager internal constructor(
     private val _isModelResidentInRam = MutableStateFlow(false)
     val isModelResidentInRam: StateFlow<Boolean> = _isModelResidentInRam.asStateFlow()
 
+    private val _lexiconDiagnostics = MutableStateFlow(LexiconDiagnostics())
+    val lexiconDiagnostics: StateFlow<LexiconDiagnostics> = _lexiconDiagnostics.asStateFlow()
+
     private val pendingQueuedUtterances = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile private var queuedQueueEmptyCallback: (() -> Unit)? = null
     private var sentenceQueueChannel: Channel<QueuedSentenceRequest>? = null
@@ -135,6 +146,12 @@ class TinyVocaManager internal constructor(
 
     val lexiconFile: File
         get() = File(modelFile.parentFile ?: File(appContext.filesDir, "models"), "tiny_voca_lexicon.tsv")
+
+    val homographsFile: File
+        get() = File(modelFile.parentFile ?: File(appContext.filesDir, "models"), "tiny_voca_homographs.json")
+
+    val overridesFile: File
+        get() = File(modelFile.parentFile ?: File(appContext.filesDir, "models"), "tiny_voca_overrides.txt")
 
     val hasBundledAsset: Boolean
         get() = false
@@ -193,12 +210,45 @@ class TinyVocaManager internal constructor(
                     }
                 }
                 if (phonemizer == null) {
-                    val loadedLexicon = runCatching {
-                        TinyVocaPhonemizer.loadLexiconFile(lexiconFile)
-                    }.getOrDefault(emptyMap())
-                    phonemizer = TinyVocaPhonemizer(loadedLexicon)
+                    val (loadedLexicon, lexReport) = TinyVocaPhonemizer.validateAndLoadLexiconFile(lexiconFile)
+                    if (!lexReport.isValid && lexiconFile.exists()) {
+                        safeLog {
+                            Log.w(TAG, "Removing unusable TinyVoca lexicon (${lexReport.errorReason}): ${lexiconFile.absolutePath}")
+                        }
+                        lexiconFile.delete()
+                    } else if (!lexReport.isValid) {
+                        safeLog {
+                            Log.w(TAG, "TinyVoca lexicon unavailable (${lexReport.errorReason}); using offline G2P + built-in core words.")
+                        }
+                    }
+                    val loadedHomographs = if (homographsFile.isFile) {
+                        DizioneHomographResolver.loadFromFile(homographsFile).also { resolver ->
+                            if (!resolver.hasModel) {
+                                safeLog { Log.w(TAG, "Removing invalid homographs file: ${homographsFile.absolutePath}") }
+                                homographsFile.delete()
+                            }
+                        }
+                    } else {
+                        DizioneHomographResolver()
+                    }
+                    val loadedOverrides = TinyVocaPhonemizer.loadOverridesFile(overridesFile)
+                    phonemizer = TinyVocaPhonemizer(
+                        lexicon = loadedLexicon,
+                        homographResolver = loadedHomographs,
+                        initialOverrides = loadedOverrides
+                    )
+                    _lexiconDiagnostics.value = LexiconDiagnostics(
+                        lexiconLoaded = lexReport.isValid,
+                        lexiconEntries = lexReport.entryCount,
+                        homographsLoaded = loadedHomographs.hasModel,
+                        overrideEntries = loadedOverrides.size,
+                        errorMessage = if (lexReport.isValid) null else lexReport.errorReason
+                    )
                     safeLog {
-                        Log.i(TAG, "TinyVoca phonemizer ready (lexiconEntries=${loadedLexicon.size})")
+                        Log.i(
+                            TAG,
+                            "TinyVoca phonemizer ready (lexiconEntries=${loadedLexicon.size}, homographs=${loadedHomographs.hasModel}, overrides=${loadedOverrides.size})"
+                        )
                     }
                 }
                 val ready = ortSession != null && phonemizer != null
@@ -238,18 +288,24 @@ class TinyVocaManager internal constructor(
         return job
     }
 
+    private val idleLock = Any()
+
     private fun cancelIdleUnload() {
-        idleUnloadJob?.cancel()
-        idleUnloadJob = null
+        synchronized(idleLock) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        }
     }
 
     private fun scheduleIdleUnload() {
         if (idleTimeoutMs <= 0L) return
-        cancelIdleUnload()
-        idleUnloadJob = scope.launch {
-            delay(idleTimeoutMs)
-            if (!_isSpeaking.value && !_isInitializing.value) {
-                unloadFromMemory("idle_timeout")
+        synchronized(idleLock) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = scope.launch {
+                delay(idleTimeoutMs)
+                if (!_isSpeaking.value && !_isInitializing.value) {
+                    unloadFromMemory("idle_timeout")
+                }
             }
         }
     }
@@ -328,8 +384,8 @@ class TinyVocaManager internal constructor(
     }
 
     /**
-     * Download TinyVoca ONNX weights (~21.4 MB) and pronunciation lexicon (~3.45 MB) from Hugging Face.
-     * Never called automatically.
+     * Download TinyVoca ONNX weights (~21.4 MB), pronunciation lexicon (~3.45 MB), and
+     * context-aware homographs classifier from Hugging Face. Never called automatically.
      */
     fun downloadTinyVoca(
         onProgress: ((Float) -> Unit)? = null,
@@ -345,8 +401,10 @@ class TinyVocaManager internal constructor(
 
             val tempModel = File(targetDir, "tiny_voca.tmp")
             val tempLexicon = File(targetDir, "tiny_voca_lexicon.tmp")
+            val tempHomographs = File(targetDir, "tiny_voca_homographs.tmp")
             val modelUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/onnx/model.onnx"
             val lexiconUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/phonemizer/lexicon.tsv"
+            val homographsUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/phonemizer/homographs.json"
 
             try {
                 downloadArtifact(
@@ -355,28 +413,25 @@ class TinyVocaManager internal constructor(
                     destFile = modelFile,
                     fallbackSize = 21_400_000L
                 ) { fraction ->
-                    val scaled = (fraction * 0.85f).coerceIn(0.01f, 0.85f)
+                    val scaled = (fraction * 0.80f).coerceIn(0.01f, 0.80f)
                     _downloadProgress.value = scaled
                     withContext(Dispatchers.Main) { onProgress?.invoke(scaled) }
                 }
 
-                // Download pronunciation lexicon for natural CMU-aligned IPA (optional failure tolerated cleanly).
-                try {
-                    downloadArtifact(
-                        url = lexiconUrl,
-                        tempFile = tempLexicon,
-                        destFile = lexiconFile,
-                        fallbackSize = 3_454_357L
-                    ) { fraction ->
-                        val scaled = (0.85f + fraction * 0.14f).coerceIn(0.85f, 0.99f)
-                        _downloadProgress.value = scaled
-                        withContext(Dispatchers.Main) { onProgress?.invoke(scaled) }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Exception) {
-                    tempLexicon.delete()
-                    safeLog { Log.w(TAG, "Optional lexicon download failed; using offline G2P rules: ${err.message}") }
+                downloadPronunciationAssets(
+                    lexiconUrl = lexiconUrl,
+                    homographsUrl = homographsUrl,
+                    tempLexicon = tempLexicon,
+                    tempHomographs = tempHomographs
+                ) { fraction ->
+                    val scaled = (0.80f + fraction * 0.19f).coerceIn(0.80f, 0.99f)
+                    _downloadProgress.value = scaled
+                    withContext(Dispatchers.Main) { onProgress?.invoke(scaled) }
+                }
+
+                // Force phonemizer rebuild so newly downloaded lexicon/homographs take effect immediately.
+                initMutex.withLock {
+                    phonemizer = null
                 }
 
                 checkModelStatus()
@@ -392,6 +447,7 @@ class TinyVocaManager internal constructor(
                 Log.e(TAG, "Failed to download TinyVoca: ${e.message}", e)
                 tempModel.delete()
                 tempLexicon.delete()
+                tempHomographs.delete()
                 _downloadProgress.value = null
                 withContext(Dispatchers.Main) {
                     onError?.invoke(e.message ?: "Download failed")
@@ -400,10 +456,145 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    private suspend fun downloadArtifact(
+    /**
+     * Re-downloads missing or corrupted pronunciation assets (`lexicon.tsv` and `homographs.json`)
+     * without re-downloading the 21 MB ONNX model.
+     */
+    suspend fun repairPronunciationAssets(): LexiconDiagnostics = withContext(Dispatchers.IO) {
+        val targetDir = modelFile.parentFile ?: File(appContext.filesDir, "models")
+        if (!targetDir.exists()) targetDir.mkdirs()
+        val tempLexicon = File(targetDir, "tiny_voca_lexicon.tmp")
+        val tempHomographs = File(targetDir, "tiny_voca_homographs.tmp")
+        downloadPronunciationAssets(
+            lexiconUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/phonemizer/lexicon.tsv",
+            homographsUrl = "https://huggingface.co/n4ze3m/tiny-voca/resolve/main/phonemizer/homographs.json",
+            tempLexicon = tempLexicon,
+            tempHomographs = tempHomographs,
+            onFraction = {}
+        )
+        initMutex.withLock {
+            phonemizer = null
+        }
+        if (ortSession != null) {
+            ensureInitializedOnDemand()
+        } else {
+            val (loadedLexicon, lexReport) = TinyVocaPhonemizer.validateAndLoadLexiconFile(lexiconFile)
+            val loadedHomographs = if (homographsFile.isFile) DizioneHomographResolver.loadFromFile(homographsFile) else DizioneHomographResolver()
+            val loadedOverrides = TinyVocaPhonemizer.loadOverridesFile(overridesFile)
+            _lexiconDiagnostics.value = LexiconDiagnostics(
+                lexiconLoaded = lexReport.isValid,
+                lexiconEntries = loadedLexicon.size,
+                homographsLoaded = loadedHomographs.hasModel,
+                overrideEntries = loadedOverrides.size,
+                errorMessage = if (lexReport.isValid) null else lexReport.errorReason
+            )
+        }
+        _lexiconDiagnostics.value
+    }
+
+    private suspend fun downloadPronunciationAssets(
+        lexiconUrl: String,
+        homographsUrl: String,
+        tempLexicon: File,
+        tempHomographs: File,
+        onFraction: suspend (Float) -> Unit
+    ) {
+        var lexError: String? = null
+        var lexEntries = 0
+        try {
+            downloadArtifactToTemp(
+                url = lexiconUrl,
+                tempFile = tempLexicon,
+                fallbackSize = 3_454_357L
+            ) { f -> onFraction(f * 0.7f) }
+            val (_, report) = TinyVocaPhonemizer.validateAndLoadLexiconFile(tempLexicon)
+            if (report.isValid && report.entryCount >= MIN_HF_LEXICON_ENTRIES) {
+                replaceFileAtomically(tempLexicon, lexiconFile)
+                lexEntries = report.entryCount
+            } else {
+                tempLexicon.delete()
+                lexError = report.errorReason
+                    ?: "Downloaded lexicon too small (${report.entryCount} entries < $MIN_HF_LEXICON_ENTRIES)"
+                safeLog { Log.w(TAG, "Rejected downloaded TinyVoca lexicon: $lexError") }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            tempLexicon.delete()
+            lexError = err.message ?: "Lexicon download failed"
+            safeLog { Log.w(TAG, "Pronunciation lexicon download failed: $lexError") }
+        }
+
+        var homoLoaded = homographsFile.isFile && DizioneHomographResolver.loadFromFile(homographsFile).hasModel
+        try {
+            downloadArtifactToTemp(
+                url = homographsUrl,
+                tempFile = tempHomographs,
+                fallbackSize = 850_000L
+            ) { f -> onFraction(0.7f + f * 0.3f) }
+            val resolver = DizioneHomographResolver.loadFromFile(tempHomographs)
+            if (resolver.hasModel) {
+                replaceFileAtomically(tempHomographs, homographsFile)
+                homoLoaded = true
+            } else {
+                tempHomographs.delete()
+                safeLog { Log.w(TAG, "Rejected invalid homographs.json payload from download.") }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            tempHomographs.delete()
+            safeLog { Log.w(TAG, "Homographs asset download failed: ${err.message}") }
+        }
+
+        val overridesCount = TinyVocaPhonemizer.loadOverridesFile(overridesFile).size
+        _lexiconDiagnostics.value = LexiconDiagnostics(
+            lexiconLoaded = lexError == null && lexiconFile.isFile,
+            lexiconEntries = if (lexError == null) lexEntries else _lexiconDiagnostics.value.lexiconEntries,
+            homographsLoaded = homoLoaded,
+            overrideEntries = overridesCount,
+            errorMessage = lexError
+        )
+    }
+
+    /**
+     * Adds or updates a persistent pronunciation override (IPA or ARPAbet) for a word or name.
+     */
+    fun setCustomPronunciation(word: String, pronunciation: String): Boolean {
+        val key = word.trim().lowercase()
+        val value = pronunciation.trim()
+        if (key.isEmpty() || value.isEmpty()) return false
+        val current = getCustomPronunciations().toMutableMap()
+        current[key] = value
+        writeOverridesFile(current)
+        phonemizer?.setOverrides(current)
+        _lexiconDiagnostics.value = _lexiconDiagnostics.value.copy(overrideEntries = current.size)
+        return true
+    }
+
+    fun removeCustomPronunciation(word: String): Boolean {
+        val key = word.trim().lowercase()
+        if (key.isEmpty()) return false
+        val current = getCustomPronunciations().toMutableMap()
+        if (current.remove(key) == null) return false
+        writeOverridesFile(current)
+        phonemizer?.setOverrides(current)
+        _lexiconDiagnostics.value = _lexiconDiagnostics.value.copy(overrideEntries = current.size)
+        return true
+    }
+
+    fun getCustomPronunciations(): Map<String, String> = TinyVocaPhonemizer.loadOverridesFile(overridesFile)
+
+    private fun writeOverridesFile(entries: Map<String, String>) {
+        val parent = overridesFile.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val content = entries.entries.joinToString("\n") { (k, v) -> "$k\t$v" }
+        overridesFile.writeText(content, Charsets.UTF_8)
+    }
+
+    private suspend fun downloadArtifactToTemp(
         url: String,
         tempFile: File,
-        destFile: File,
         fallbackSize: Long,
         onFraction: suspend (Float) -> Unit
     ) {
@@ -428,12 +619,26 @@ class TinyVocaManager internal constructor(
                     output.flush()
                 }
             }
-            if (destFile.exists()) destFile.delete()
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
-            }
         }
+    }
+
+    private fun replaceFileAtomically(tempFile: File, destFile: File) {
+        if (destFile.exists()) destFile.delete()
+        if (!tempFile.renameTo(destFile)) {
+            tempFile.copyTo(destFile, overwrite = true)
+            tempFile.delete()
+        }
+    }
+
+    private suspend fun downloadArtifact(
+        url: String,
+        tempFile: File,
+        destFile: File,
+        fallbackSize: Long,
+        onFraction: suspend (Float) -> Unit
+    ) {
+        downloadArtifactToTemp(url, tempFile, fallbackSize, onFraction)
+        replaceFileAtomically(tempFile, destFile)
     }
 
     fun restoreOrDownloadTinyVoca(
@@ -679,6 +884,7 @@ class TinyVocaManager internal constructor(
         sentenceQueueChannel = channel
         queuePlaybackJob = scope.launch(Dispatchers.IO) {
             var track: AudioTrack? = null
+            var clockTracker = PlaybackClockTracker()
             val timelineRef = AtomicReference<List<WordSampleSpan>>(emptyList())
             val segmentsRef = AtomicReference<List<PlaybackUtteranceSegment>>(emptyList())
             val totalWrittenSamples = java.util.concurrent.atomic.AtomicLong(0L)
@@ -714,11 +920,13 @@ class TinyVocaManager internal constructor(
                         if (synth.pcm16.isEmpty()) continue
 
                         if (track == null) {
+                            clockTracker = PlaybackClockTracker()
                             track = createVoiceAudioTrack()
                             activeAudioTrack = track
                             track.play()
                             syncJob = launchPlaybackSyncMonitor(
                                 track = track,
+                                clockTracker = clockTracker,
                                 timelineRef = timelineRef,
                                 segmentsRef = segmentsRef,
                                 totalSamplesProvider = { totalWrittenSamples.get() },
@@ -727,13 +935,23 @@ class TinyVocaManager internal constructor(
                         }
 
                         val offset = totalWrittenSamples.get()
-                        val spans = SpeechTimelineBuilder.buildUtteranceSpans(
-                            utterance = utt,
-                            durations = synth.durations,
-                            audioSampleCount = synth.sampleCount,
-                            cumulativeSampleOffset = offset,
-                            utteranceId = item.utteranceId
-                        )
+                        val spans = if (synth.durations != null) {
+                            SpeechTimelineBuilder.buildUtteranceSpans(
+                                utterance = utt,
+                                durations = synth.durations,
+                                audioSampleCount = synth.sampleCount,
+                                cumulativeSampleOffset = offset,
+                                utteranceId = item.utteranceId
+                            )
+                        } else {
+                            SpeechTimelineBuilder.buildUtteranceSpans(
+                                utterance = utt,
+                                durations = null,
+                                audioSampleCount = synth.sampleCount,
+                                cumulativeSampleOffset = offset,
+                                utteranceId = item.utteranceId
+                            )
+                        }
                         if (spans.isNotEmpty()) {
                             timelineRef.set(timelineRef.get() + spans)
                         }
@@ -753,7 +971,7 @@ class TinyVocaManager internal constructor(
                     pendingQueuedUtterances.remove(item.utteranceId)
                     if (pendingQueuedUtterances.isEmpty()) {
                         track?.let { activeTrack ->
-                            awaitAudioTrackDrain(activeTrack, totalWrittenSamples.get())
+                            awaitAudioTrackDrain(activeTrack, totalWrittenSamples.get(), clockTracker)
                         }
                         if (currentCoroutineContext().isActive) {
                             for (seg in segmentsRef.get()) {
@@ -816,6 +1034,7 @@ class TinyVocaManager internal constructor(
         val timelineRef = AtomicReference<List<WordSampleSpan>>(emptyList())
         val totalWrittenSamples = java.util.concurrent.atomic.AtomicLong(0L)
         var track: AudioTrack? = null
+        var clockTracker = PlaybackClockTracker()
         var syncJob: Job? = null
 
         try {
@@ -825,12 +1044,14 @@ class TinyVocaManager internal constructor(
                 if (synth.pcm16.isEmpty()) continue
 
                 if (track == null) {
+                    clockTracker = PlaybackClockTracker()
                     track = createVoiceAudioTrack()
                     activeAudioTrack = track
                     track.play()
                     syncJob = scope.launch(Dispatchers.Default) {
                         monitorPlaybackHeadAndEmitHighlights(
                             track = track,
+                            clockTracker = clockTracker,
                             messageIdProvider = { messageId },
                             timelineRef = timelineRef
                         )
@@ -838,12 +1059,21 @@ class TinyVocaManager internal constructor(
                 }
 
                 val sampleOffset = totalWrittenSamples.get()
-                val newSpans = SpeechTimelineBuilder.buildUtteranceSpans(
-                    utterance = utterance,
-                    durations = synth.durations,
-                    audioSampleCount = synth.sampleCount,
-                    cumulativeSampleOffset = sampleOffset
-                )
+                val newSpans = if (synth.durations != null) {
+                    SpeechTimelineBuilder.buildUtteranceSpans(
+                        utterance = utterance,
+                        durations = synth.durations,
+                        audioSampleCount = synth.sampleCount,
+                        cumulativeSampleOffset = sampleOffset
+                    )
+                } else {
+                    SpeechTimelineBuilder.buildUtteranceSpans(
+                        utterance = utterance,
+                        durations = null,
+                        audioSampleCount = synth.sampleCount,
+                        cumulativeSampleOffset = sampleOffset
+                    )
+                }
                 if (newSpans.isNotEmpty()) {
                     timelineRef.set(timelineRef.get() + newSpans)
                 }
@@ -853,7 +1083,7 @@ class TinyVocaManager internal constructor(
             }
 
             if (track != null && currentCoroutineContext().isActive) {
-                awaitAudioTrackDrain(track, totalWrittenSamples.get())
+                awaitAudioTrackDrain(track, totalWrittenSamples.get(), clockTracker)
             }
         } catch (e: CancellationException) {
             throw e
@@ -929,7 +1159,7 @@ class TinyVocaManager internal constructor(
             }
 
             session.run(tensors).use { results ->
-                val (rawAudio, durations) = extractOutputs(session.outputNames, results)
+                val (rawAudio, durations) = extractOutputsWithDoubleDurations(session.outputNames, results)
                 val pcm16 = floatToPeakLimitedPcm16(rawAudio)
                 SynthesizedUtteranceResult(
                     pcm16 = pcm16,
@@ -946,6 +1176,7 @@ class TinyVocaManager internal constructor(
 
     private fun launchPlaybackSyncMonitor(
         track: AudioTrack,
+        clockTracker: PlaybackClockTracker,
         timelineRef: AtomicReference<List<WordSampleSpan>>,
         segmentsRef: AtomicReference<List<PlaybackUtteranceSegment>>,
         totalSamplesProvider: () -> Long,
@@ -953,6 +1184,7 @@ class TinyVocaManager internal constructor(
     ): Job = scope.launch(Dispatchers.Default) {
         monitorPlaybackHeadAndEmitHighlights(
             track = track,
+            clockTracker = clockTracker,
             messageIdProvider = messageIdProvider,
             timelineRef = timelineRef,
             segmentsRef = segmentsRef
@@ -961,12 +1193,12 @@ class TinyVocaManager internal constructor(
 
     private suspend fun monitorPlaybackHeadAndEmitHighlights(
         track: AudioTrack,
+        clockTracker: PlaybackClockTracker,
         messageIdProvider: () -> String,
         timelineRef: AtomicReference<List<WordSampleSpan>>,
         segmentsRef: AtomicReference<List<PlaybackUtteranceSegment>> = AtomicReference(emptyList())
     ) {
         val timestamp = AudioTimestamp()
-        var lastMonotonicSample = 0L
         var lastEmitted: SpeechHighlightState? = null
         val emittedCompletedIds = HashSet<String>()
 
@@ -981,9 +1213,9 @@ class TinyVocaManager internal constructor(
                 track = track,
                 timestamp = timestamp,
                 headFrames = headFrames,
-                previousSample = lastMonotonicSample
+                previousSample = clockTracker.lastMonotonicSample,
+                clockTracker = clockTracker
             )
-            lastMonotonicSample = currentSample
 
             val currentSegments = segmentsRef.get()
             for (seg in currentSegments) {
@@ -991,7 +1223,8 @@ class TinyVocaManager internal constructor(
                     currentSample >= seg.endSample &&
                     emittedCompletedIds.add(seg.utteranceId)
                 ) {
-                    _completedUtteranceIds.tryEmit(seg.utteranceId)
+                    val emitted = _completedUtteranceIds.tryEmit(seg.utteranceId)
+                    if (!emitted && seg.utteranceId.isEmpty()) break
                 }
             }
 
@@ -1027,14 +1260,36 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    private suspend fun awaitAudioTrackDrain(track: AudioTrack, totalSamples: Long) {
+    private suspend fun awaitAudioTrackDrain(
+        track: AudioTrack,
+        totalSamples: Long,
+        clockTracker: PlaybackClockTracker
+    ) {
         if (totalSamples <= 0L) return
-        val maxWaitMs = ((totalSamples * 1000L) / SAMPLE_RATE) + 1_500L
+        val maxWaitMs = ((totalSamples * 1000L) / SAMPLE_RATE) + 2_000L
         val startedMs = android.os.SystemClock.elapsedRealtime()
+        val timestamp = AudioTimestamp()
+        var headReachedTotalAtMs = -1L
+
         while (currentCoroutineContext().isActive) {
             val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalSamples)
-            if (head >= totalSamples) break
-            if (android.os.SystemClock.elapsedRealtime() - startedMs > maxWaitMs) break
+            val compensated = resolveLatencyCompensatedSample(
+                track = track,
+                timestamp = timestamp,
+                headFrames = head,
+                previousSample = clockTracker.lastMonotonicSample,
+                clockTracker = clockTracker
+            )
+            if (compensated >= totalSamples) break
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (head >= totalSamples) {
+                if (headReachedTotalAtMs < 0L) {
+                    headReachedTotalAtMs = nowMs
+                } else if (nowMs - headReachedTotalAtMs >= clockTracker.estimatedPipelineLatencyMs() + 40L) {
+                    break
+                }
+            }
+            if (nowMs - startedMs > maxWaitMs) break
             delay(SYNC_POLL_INTERVAL_MS)
         }
     }
@@ -1096,7 +1351,8 @@ class TinyVocaManager internal constructor(
         const val STARTUP_PREWARM_DELAY_MS = 4_000L
         const val SAMPLE_RATE = SpeechTimelineBuilder.SAMPLE_RATE
         const val HOP_SAMPLES = SpeechTimelineBuilder.HOP_SAMPLES
-        private const val SYNC_POLL_INTERVAL_MS = 20L // 50 Hz lock
+        private const val SYNC_POLL_INTERVAL_MS = 16L // ~60 Hz hardware clock lock
+        private const val MIN_HF_LEXICON_ENTRIES = 10_000
 
         val WORD_REGEX = SpeechTextMapper.WORD_REGEX
 
@@ -1107,6 +1363,18 @@ class TinyVocaManager internal constructor(
             return instance ?: synchronized(this) {
                 instance ?: TinyVocaManager(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun stopIfInitialized(reason: String = "external_stop") {
+            val active = instance ?: return
+            try {
+                safeStop(active, reason)
+            } catch (_: Throwable) {}
+        }
+
+        private fun safeStop(active: TinyVocaManager, reason: String) {
+            active.safeLog { Log.i(TAG, "Stopping TinyVoca playback ($reason)") }
+            active.stop()
         }
 
         fun releaseIfInitialized(reason: String = "trim_memory") {
@@ -1160,17 +1428,28 @@ class TinyVocaManager internal constructor(
             track: AudioTrack,
             timestamp: AudioTimestamp,
             headFrames: Long,
-            previousSample: Long
+            previousSample: Long,
+            clockTracker: PlaybackClockTracker? = null
         ): Long {
             val hasTs = runCatching { track.getTimestamp(timestamp) }.getOrDefault(false)
-            val estimated = if (hasTs && timestamp.framePosition >= 0L) {
-                val ageNs = (System.nanoTime() - timestamp.nanoTime).coerceIn(0L, 500_000_000L)
-                val tsSample = timestamp.framePosition + ((ageNs * SAMPLE_RATE) / 1_000_000_000L)
-                tsSample.coerceIn(0L, headFrames)
-            } else {
-                headFrames
+            if (clockTracker != null) {
+                return clockTracker.update(
+                    hasTs = hasTs,
+                    tsFramePosition = if (hasTs) timestamp.framePosition else -1L,
+                    tsNanoTime = if (hasTs) timestamp.nanoTime else 0L,
+                    headFrames = headFrames,
+                    nowNanoTime = System.nanoTime()
+                )
             }
-            return maxOf(previousSample, estimated).coerceAtMost(headFrames)
+            val single = PlaybackClockTracker(SAMPLE_RATE)
+            val computed = single.update(
+                hasTs = hasTs,
+                tsFramePosition = if (hasTs) timestamp.framePosition else -1L,
+                tsNanoTime = if (hasTs) timestamp.nanoTime else 0L,
+                headFrames = headFrames,
+                nowNanoTime = System.nanoTime()
+            )
+            return maxOf(previousSample, computed).coerceAtMost(headFrames.coerceAtLeast(0L))
         }
 
         internal fun floatToPeakLimitedPcm16(samples: FloatArray): ShortArray {
@@ -1190,6 +1469,15 @@ class TinyVocaManager internal constructor(
             outputNames: Set<String>,
             results: OrtSession.Result
         ): Pair<FloatArray, LongArray?> {
+            val (audio, doubleDurations) = extractOutputsWithDoubleDurations(outputNames, results)
+            val longDurations = doubleDurations?.let { arr -> LongArray(arr.size) { arr[it].roundToLong() } }
+            return audio to longDurations
+        }
+
+        internal fun extractOutputsWithDoubleDurations(
+            outputNames: Set<String>,
+            results: OrtSession.Result
+        ): Pair<FloatArray, DoubleArray?> {
             val audioName = outputNames.firstOrNull { it.equals("audio", ignoreCase = true) }
                 ?: outputNames.firstOrNull()
                 ?: error("TinyVoca ONNX model has no audio output tensor")
@@ -1204,28 +1492,115 @@ class TinyVocaManager internal constructor(
             val durationsArr = durationsName?.let { name ->
                 val durVal: OnnxValue? = results.get(name).orElse(null)
                 val durTensor = durVal as? OnnxTensor ?: return@let null
-                extractDurationsFromTensor(durTensor)
+                extractDurationsAsDoubleFromTensor(durTensor)
             }
             return audioArr to durationsArr
         }
 
-        internal fun extractDurationsFromTensor(tensor: OnnxTensor): LongArray {
+        internal fun extractDurationsAsDoubleFromTensor(tensor: OnnxTensor): DoubleArray {
             tensor.longBuffer?.let { buf ->
                 val arr = LongArray(buf.remaining())
                 buf.get(arr)
-                return arr
+                return DoubleArray(arr.size) { arr[it].toDouble() }
             }
             tensor.intBuffer?.let { buf ->
                 val arr = IntArray(buf.remaining())
                 buf.get(arr)
-                return LongArray(arr.size) { arr[it].toLong() }
+                return DoubleArray(arr.size) { arr[it].toDouble() }
             }
             tensor.floatBuffer?.let { buf ->
                 val arr = FloatArray(buf.remaining())
                 buf.get(arr)
-                return LongArray(arr.size) { arr[it].roundToLong() }
+                return DoubleArray(arr.size) { arr[it].toDouble() }
             }
-            return LongArray(0)
+            return DoubleArray(0)
         }
+
+        internal fun extractDurationsFromTensor(tensor: OnnxTensor): LongArray {
+            val d = extractDurationsAsDoubleFromTensor(tensor)
+            return LongArray(d.size) { d[it].roundToLong() }
+        }
+    }
+}
+
+/**
+ * Tracks latency-compensated AudioTrack hardware playback progress across HAL pre-roll
+ * and transient mid-sentence `getTimestamp == false` glitches so spoken word highlights
+ * never jump forward to the uncompensated HAL buffer write head.
+ */
+internal class PlaybackClockTracker(
+    private val sampleRate: Int = SpeechTimelineBuilder.SAMPLE_RATE
+) {
+    var lastMonotonicSample: Long = 0L
+        private set
+    private var hasTimestamp = false
+    private var lastTsFramePosition = 0L
+    private var lastTsNanoTime = 0L
+    private var smoothedLatencySamples = 0.0
+    private var hasLatencyEstimate = false
+
+    @Synchronized
+    fun update(
+        hasTs: Boolean,
+        tsFramePosition: Long,
+        tsNanoTime: Long,
+        headFrames: Long,
+        nowNanoTime: Long
+    ): Long {
+        val clampedHead = headFrames.coerceAtLeast(0L)
+        if (hasTs && tsFramePosition >= 0L) {
+            val observedLatency = (clampedHead - tsFramePosition).coerceAtLeast(0L)
+            if (observedLatency <= sampleRate.toLong() * 3L) {
+                smoothedLatencySamples = if (!hasLatencyEstimate) {
+                    observedLatency.toDouble()
+                } else {
+                    smoothedLatencySamples * 0.8 + observedLatency.toDouble() * 0.2
+                }
+                hasLatencyEstimate = true
+            }
+            hasTimestamp = true
+            lastTsFramePosition = tsFramePosition
+            lastTsNanoTime = tsNanoTime
+
+            val ageNs = (nowNanoTime - tsNanoTime).coerceIn(0L, MAX_TIMESTAMP_EXTRAPOLATION_NS)
+            val extrapolated = tsFramePosition + ((ageNs * sampleRate.toLong()) / 1_000_000_000L)
+            val candidate = extrapolated.coerceIn(0L, clampedHead)
+            lastMonotonicSample = maxOf(lastMonotonicSample, candidate)
+            return lastMonotonicSample
+        }
+
+        if (!hasTimestamp) {
+            // Hold at 0 during initial AudioFlinger pre-roll until hardware presentation begins,
+            // with an emulator safety-valve above FALLBACK_ASSUMED_LATENCY_SAMPLES.
+            val candidate = if (clampedHead > FALLBACK_ASSUMED_LATENCY_SAMPLES) {
+                clampedHead - FALLBACK_ASSUMED_LATENCY_SAMPLES
+            } else {
+                0L
+            }
+            lastMonotonicSample = maxOf(lastMonotonicSample, candidate)
+            return lastMonotonicSample
+        }
+
+        val ageSinceAnchorNs = (nowNanoTime - lastTsNanoTime).coerceIn(0L, MAX_TIMESTAMP_EXTRAPOLATION_NS)
+        val fromLastAnchor = lastTsFramePosition + ((ageSinceAnchorNs * sampleRate.toLong()) / 1_000_000_000L)
+        val latencyFloorCap = if (hasLatencyEstimate) {
+            (clampedHead - smoothedLatencySamples.roundToLong()).coerceAtLeast(0L)
+        } else {
+            (clampedHead - FALLBACK_ASSUMED_LATENCY_SAMPLES).coerceAtLeast(0L)
+        }
+        val candidate = minOf(fromLastAnchor, latencyFloorCap).coerceIn(0L, clampedHead)
+        lastMonotonicSample = maxOf(lastMonotonicSample, candidate)
+        return lastMonotonicSample
+    }
+
+    @Synchronized
+    fun estimatedPipelineLatencyMs(): Long {
+        val samples = if (hasLatencyEstimate) smoothedLatencySamples.roundToLong() else FALLBACK_ASSUMED_LATENCY_SAMPLES
+        return ((samples * 1000L) / sampleRate.toLong()).coerceIn(40L, 1_000L)
+    }
+
+    companion object {
+        const val MAX_TIMESTAMP_EXTRAPOLATION_NS = 150_000_000L // 150 ms cap
+        const val FALLBACK_ASSUMED_LATENCY_SAMPLES = 4_800L // 200 ms @ 24 kHz
     }
 }

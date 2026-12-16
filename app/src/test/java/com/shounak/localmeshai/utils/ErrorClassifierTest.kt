@@ -203,4 +203,32 @@ class ErrorClassifierTest {
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Generation was interrupted; retry available."))
         assertTrue(ErrorClassifier.shouldAllowRepoReportForInlineError("OrtException: Invalid graph node shape mismatch"))
     }
+
+    @Test
+    fun anrDuringLiteRtGpuWarmupIsNotMisclassifiedAsNativeCrash() {
+        val bgAnr = ErrorClassifier.explainCrashReport(
+            title = "App Not Responding (ANR) during litert_gpu_init",
+            details = """
+                Exit Reason: App Not Responding (ANR) (code=6, status=0)
+                Description: [INPUT DISPATCHING TIMEOUT ANR] bg anr: Input dispatching timed out
+                Process: com.shounak.localmeshai (importance=400)
+            """.trimIndent()
+        )
+        assertFalse(bgAnr.isReportableBug)
+        assertEquals("SYSTEM EXIT", bgAnr.categoryBadge)
+
+        val fgGpuAnr = ErrorClassifier.explainCrashReport(
+            title = "App Not Responding (ANR) during litert_gpu_init",
+            details = """
+                Exit Reason: App Not Responding (ANR) (code=6, status=0)
+                Action: litert_gpu_init
+                Model: Gemma 4 E4B IT (LiteRT) | Backend: LiteRT-LM GPU | Ctx: 4096
+                Process: com.shounak.localmeshai (importance=100)
+            """.trimIndent()
+        )
+        assertEquals("ANR", fgGpuAnr.categoryBadge)
+        assertFalse(fgGpuAnr.isReportableBug)
+        assertTrue(fgGpuAnr.headline.contains("GPU", ignoreCase = true))
+        assertTrue(fgGpuAnr.recommendation.contains("CPU", ignoreCase = true))
+    }
 }

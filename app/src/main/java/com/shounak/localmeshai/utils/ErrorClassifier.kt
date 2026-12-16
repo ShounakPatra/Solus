@@ -404,6 +404,7 @@ object ErrorClassifier {
             }
         }
 
+        val isBackgroundAnr = lower.contains("bg anr:") || lower.contains("] bg anr")
         val isExpectedOsOrUserStop = lower.contains("reason_user_requested") ||
             lower.contains("reason_user_stopped") ||
             lower.contains("reason_excessive_resource_usage") ||
@@ -413,10 +414,11 @@ object ErrorClassifier {
             lower.contains("cancellationexception") ||
             lower.contains("stopped by user") ||
             lower.contains("generation was interrupted") ||
+            isBackgroundAnr ||
             (importance != null && importance >= CrashReportManager.BACKGROUND_IMPORTANCE_THRESHOLD)
         if (isExpectedOsOrUserStop) {
             return CrashExplanation(
-                headline = if (importance != null && importance >= CrashReportManager.BACKGROUND_IMPORTANCE_THRESHOLD) {
+                headline = if (isBackgroundAnr || (importance != null && importance >= CrashReportManager.BACKGROUND_IMPORTANCE_THRESHOLD)) {
                     "Closed by Android in Background"
                 } else {
                     "Session Stopped by System or User"
@@ -462,6 +464,34 @@ object ErrorClassifier {
             )
         }
 
+        val isAnr = lower.contains("app not responding") ||
+            lower.contains("reason_anr") ||
+            lower.contains("input dispatching timed") ||
+            Regex("""\(code=6,\s*status=""").containsMatchIn(lower)
+        if (isAnr) {
+            val isGpuWarmupAnr = lower.contains("litert_gpu_init") ||
+                lower.contains("liblitertclglaccelerator") ||
+                lower.contains("litert-lm gpu")
+            return if (isGpuWarmupAnr) {
+                CrashExplanation(
+                    headline = "GPU Shader Warm-Up Timeout (ANR)",
+                    summary = "First-time LiteRT-LM OpenCL/GPU shader compilation${modelClause} briefly stalled Android UI input.",
+                    recommendation = "Keep Solus in the foreground for a few seconds during first-time GPU warm-up, or switch the compute backend pill to CPU or NPU.",
+                    isMostReportedIssue = true,
+                    categoryBadge = "ANR",
+                    isReportableBug = false
+                )
+            } else {
+                CrashExplanation(
+                    headline = "App Unresponsive (ANR)",
+                    summary = "Solus became busy on the main thread longer than Android allows and was stopped by the system.",
+                    recommendation = "Avoid starting multiple heavy model operations at once and send this report if it happens repeatedly.",
+                    categoryBadge = "ANR",
+                    isReportableBug = true
+                )
+            }
+        }
+
         val isNativeCrash = lower.contains("sigsegv") ||
             lower.contains("sigabrt") ||
             lower.contains("native crash") ||
@@ -478,16 +508,6 @@ object ErrorClassifier {
                 summary = "The native inference library crashed$libClause while running${modelClause.ifBlank { " the model" }}.",
                 recommendation = "Try switching the compute backend (CPU / Vulkan GPU) from the top accelerator selector, lower Context Length, or use a GGUF (Q4_K_M) build. Please send this log so we can guard this device/model pair.",
                 categoryBadge = "NATIVE ENGINE",
-                isReportableBug = true
-            )
-        }
-
-        if (lower.contains("app not responding") || lower.contains("reason_anr")) {
-            return CrashExplanation(
-                headline = "App Unresponsive (ANR)",
-                summary = "Solus became busy on the main thread longer than Android allows and was stopped by the system.",
-                recommendation = "Avoid starting multiple heavy model operations at once and send this report if it happens repeatedly.",
-                categoryBadge = "ANR",
                 isReportableBug = true
             )
         }

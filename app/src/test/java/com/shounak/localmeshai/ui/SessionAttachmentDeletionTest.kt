@@ -190,12 +190,13 @@ class SessionAttachmentDeletionTest {
             messages = listOf(msg1, msg2, msg3)
         )
 
-        assertTrue(File(session.imagePath!!).exists())
+        val rootPath = session.imagePath
+        assertTrue(!rootPath.isNullOrBlank() && File(rootPath).exists())
         assertTrue(File(session.messages[2].imagePath!!).exists())
 
         // Simulate deleteChatSession file cleanup
-        session.imagePath?.let { path ->
-            val f = File(path)
+        if (!rootPath.isNullOrBlank()) {
+            val f = File(rootPath)
             if (f.exists()) f.delete()
         }
         session.messages.forEach { msg ->

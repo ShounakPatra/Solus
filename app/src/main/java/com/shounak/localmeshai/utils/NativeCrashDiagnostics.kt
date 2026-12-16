@@ -296,13 +296,19 @@ object NativeTombstoneParser {
         exitStatus: Int = 0,
         exitDescription: String? = null
     ): NativeTombstoneSummary {
-        val signalMatch = SIGNAL_LINE_REGEX.find(text)
-        val signal = if (signalMatch != null) {
-            val sigName = signalMatch.groupValues[1].trim()
-            val codeName = signalMatch.groupValues[2].trim()
-            if (codeName.isNotBlank()) "$sigName ($codeName)" else sigName
-        } else {
-            signalFromStatusOrDescription(exitStatus, exitDescription, text)
+        val isAnrText = AnrTraceParser.isAnrReportText(text, exitDescription)
+        val signalMatch = if (isAnrText) null else SIGNAL_LINE_REGEX.find(text)
+        val signal = when {
+            isAnrText -> AnrTraceParser.ANR_SIGNAL_LABEL
+            signalMatch != null -> {
+                val sigName = signalMatch.groupValues[1].trim()
+                val codeName = signalMatch.groupValues[2].trim()
+                if (codeName.isNotBlank()) "$sigName ($codeName)" else sigName
+            }
+            else -> signalFromStatusOrDescription(exitStatus, exitDescription, text)
+        }
+        if (isAnrText) {
+            return AnrTraceParser.parseText(text, exitDescription)
         }
 
         val rawAbort = ABORT_MSG_REGEX.findAll(text)
@@ -694,6 +700,84 @@ object NativeTombstoneParser {
     }
 }
 
+/**
+ * Extracts main-thread diagnostics from Android ANR traces (`ApplicationExitInfo.REASON_ANR`)
+ * without misclassifying an ANR timeout as a native signal crash or blaming arbitrary `.so` libraries
+ * from unrelated background threads.
+ */
+object AnrTraceParser {
+    const val ANR_SIGNAL_LABEL = "App Not Responding (ANR)"
+    private const val MAX_MAIN_LINES = 12
+    private val MAIN_THREAD_HEADER_REGEX = Regex("""^\s*"main"\s+.*""")
+    private val OTHER_THREAD_HEADER_REGEX = Regex("""^\s*"[^"]+"\s+(?:daemon\s+)?prio=\d+.*""")
+    private val ANR_FRAME_LINE_REGEX = Regex(
+        """^\s*(?:\|\s*(?:state|held mutexes|sysTid)=.*|at\s+\S+.*|native:\s+#\d+.*|-\s+(?:waiting|locked|blocked)\b.*)"""
+    )
+
+    fun isAnrReportText(reportText: String, exitDescription: String? = null): Boolean {
+        val combined = if (exitDescription.isNullOrBlank()) reportText else "$exitDescription\n$reportText"
+        val lower = combined.lowercase(Locale.US)
+        return lower.contains("exit reason: app not responding (anr)") ||
+            lower.contains("reason_anr") ||
+            lower.contains("input dispatching timed") ||
+            lower.contains("(code=6, status=")
+    }
+
+    fun parseStream(
+        stream: InputStream?,
+        exitDescription: String? = null
+    ): NativeTombstoneSummary {
+        if (stream == null) return parseText("", exitDescription)
+        val bytes = NativeTombstoneParser.readBoundedBytes(stream)
+        val text = if (bytes.isEmpty()) "" else bytes.toString(Charsets.UTF_8)
+        return parseText(text, exitDescription)
+    }
+
+    fun parseText(
+        text: String,
+        exitDescription: String? = null
+    ): NativeTombstoneSummary {
+        val safeDesc = CrashLogSanitizer.sanitize(exitDescription.orEmpty())
+            .takeIf { it.isNotBlank() && !NativeTombstoneParser.isSeLinuxContext(it) }
+            .orEmpty()
+            .take(180)
+        val frames = extractMainThreadFrames(text)
+        val cause = if (safeDesc.isNotBlank()) "$ANR_SIGNAL_LABEL — $safeDesc" else ANR_SIGNAL_LABEL
+        return NativeTombstoneSummary(
+            signal = ANR_SIGNAL_LABEL,
+            abortMessage = "",
+            crashingLibrary = "",
+            frames = frames,
+            summaryCause = cause
+        )
+    }
+
+    fun extractMainThreadFrames(text: String, maxLines: Int = MAX_MAIN_LINES): List<String> {
+        if (text.isBlank()) return emptyList()
+        val lines = text.lines()
+        val collected = mutableListOf<String>()
+        var inMainThread = false
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (!inMainThread) {
+                if (MAIN_THREAD_HEADER_REGEX.matches(rawLine)) {
+                    inMainThread = true
+                    collected.add(CrashLogSanitizer.sanitize(trimmed).take(140))
+                }
+                continue
+            }
+            if (trimmed.isEmpty() || OTHER_THREAD_HEADER_REGEX.matches(rawLine)) {
+                break
+            }
+            if (ANR_FRAME_LINE_REGEX.matches(rawLine)) {
+                collected.add(CrashLogSanitizer.sanitize(trimmed).take(140))
+                if (collected.size >= maxLines) break
+            }
+        }
+        return collected
+    }
+}
+
 data class CompactCrashPayload(
     val appInfo: String,
     val deviceInfo: String,
@@ -844,6 +928,20 @@ object CompactCrashIssueBuilder {
 
     private fun extractCrashCause(reportText: String, titleHint: String?): String {
         val lines = reportText.lines()
+        if (AnrTraceParser.isAnrReportText(reportText)) {
+            val desc = lines.firstOrNull { it.trimStart().startsWith("Description:") }
+                ?.substringAfter("Description:")?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: lines.firstOrNull { it.contains("INPUT DISPATCHING TIMEOUT ANR", ignoreCase = true) }
+                    ?.substringAfter("Signal:", missingDelimiterValue = "")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            return if (!desc.isNullOrBlank()) {
+                "${AnrTraceParser.ANR_SIGNAL_LABEL} — ${CrashLogSanitizer.sanitize(desc).take(180)}"
+            } else {
+                AnrTraceParser.ANR_SIGNAL_LABEL
+            }
+        }
         val parsedTombstone = NativeTombstoneParser.parseText(reportText)
         if (parsedTombstone.frames.isNotEmpty() || parsedTombstone.abortMessage.isNotBlank() ||
             (parsedTombstone.signal.isNotBlank() && parsedTombstone.signal != "Native Crash")
@@ -866,6 +964,21 @@ object CompactCrashIssueBuilder {
     }
 
     internal fun extractTopFrames(reportText: String, maxFrames: Int = 12): List<String> {
+        if (AnrTraceParser.isAnrReportText(reportText)) {
+            val anrMainFrames = AnrTraceParser.extractMainThreadFrames(reportText, maxLines = maxFrames)
+            if (anrMainFrames.isNotEmpty()) return anrMainFrames
+            val lines = reportText.lines()
+            val summaryIdx = lines.indexOfFirst { it.startsWith("#### 💥 Error Summary") || it.startsWith("### Error Summary") }
+            if (summaryIdx >= 0) {
+                return lines.drop(summaryIdx + 1)
+                    .dropWhile { it.isBlank() || it.startsWith("```") }
+                    .takeWhile { !it.startsWith("```") }
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .take(maxFrames)
+            }
+            return emptyList()
+        }
         val parsed = NativeTombstoneParser.parseText(reportText)
         if (parsed.frames.isNotEmpty()) {
             return parsed.frames.take(maxFrames)

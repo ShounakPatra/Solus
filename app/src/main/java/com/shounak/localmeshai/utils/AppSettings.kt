@@ -9,6 +9,13 @@ import kotlinx.coroutines.flow.asStateFlow
 data class AppSettingsData(
     val enableDarkMode: Boolean = true,
     val enableDynamicThemes: Boolean = true,
+    val customTextColorArgb: Int? = null,
+    val customColorSwatches: List<Int> = emptyList(),
+    val chatBackgroundMode: String = AppSettings.CHAT_BG_AURORA,
+    val chatBackgroundPath: String = "",
+    val chatBackgroundDim: Float = AppSettings.DEFAULT_CHAT_BG_DIM,
+    val chatBackgroundBlurDp: Float = AppSettings.DEFAULT_CHAT_BG_BLUR_DP,
+    val pauseBackgroundWhenTypingOrBusy: Boolean = false,
     val enableTelemetryBar: Boolean = true,
     val showThermalGuard: Boolean = true,
     val showRamGuard: Boolean = true,
@@ -76,6 +83,17 @@ class AppSettings internal constructor(
         return AppSettingsData(
             enableDarkMode = prefs.getBoolean(KEY_DARK_MODE, true),
             enableDynamicThemes = prefs.getBoolean(KEY_DYNAMIC_THEMES, true),
+            customTextColorArgb = if (prefs.contains(KEY_CUSTOM_TEXT_COLOR_ARGB)) {
+                prefs.getInt(KEY_CUSTOM_TEXT_COLOR_ARGB, 0) or OPAQUE_ALPHA_MASK
+            } else {
+                null
+            },
+            customColorSwatches = decodeColorSwatches(prefs.getString(KEY_CUSTOM_COLOR_SWATCHES, "")),
+            chatBackgroundMode = normalizeChatBackgroundMode(prefs.getString(KEY_CHAT_BG_MODE, CHAT_BG_AURORA)),
+            chatBackgroundPath = prefs.getString(KEY_CHAT_BG_PATH, "")?.trim().orEmpty(),
+            chatBackgroundDim = normalizeChatBackgroundDim(prefs.getFloat(KEY_CHAT_BG_DIM, DEFAULT_CHAT_BG_DIM)),
+            chatBackgroundBlurDp = normalizeChatBackgroundBlurDp(prefs.getFloat(KEY_CHAT_BG_BLUR_DP, DEFAULT_CHAT_BG_BLUR_DP)),
+            pauseBackgroundWhenTypingOrBusy = prefs.getBoolean(KEY_PAUSE_BG_ON_TYPING, false),
             enableTelemetryBar = prefs.getBoolean(KEY_TELEMETRY_BAR, true),
             showThermalGuard = prefs.getBoolean(KEY_THERMAL_GUARD, true),
             showRamGuard = prefs.getBoolean(KEY_RAM_GUARD, true),
@@ -145,6 +163,15 @@ class AppSettings internal constructor(
     @Synchronized fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
         val updated = transform(_settings.value).let {
             it.copy(
+                customTextColorArgb = it.customTextColorArgb?.let { argb -> argb or OPAQUE_ALPHA_MASK },
+                customColorSwatches = it.customColorSwatches
+                    .map { argb -> argb or OPAQUE_ALPHA_MASK }
+                    .distinct()
+                    .take(MAX_CUSTOM_COLOR_SWATCHES),
+                chatBackgroundMode = normalizeChatBackgroundMode(it.chatBackgroundMode),
+                chatBackgroundPath = it.chatBackgroundPath.trim(),
+                chatBackgroundDim = normalizeChatBackgroundDim(it.chatBackgroundDim),
+                chatBackgroundBlurDp = normalizeChatBackgroundBlurDp(it.chatBackgroundBlurDp),
                 huggingFaceToken = it.huggingFaceToken.trim(),
                 enabledToolSkills = it.enabledToolSkills.toSet(),
                 localApiPort = it.localApiPort.coerceIn(
@@ -161,9 +188,15 @@ class AppSettings internal constructor(
         com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(updated.customToolSkills)
         com.shounak.localmeshai.models.state.McpConfigCodec.decode(updated.mcpEndpointsJson)
         if (updated.huggingFaceToken != _settings.value.huggingFaceToken) tokenStore.write(updated.huggingFaceToken)
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(KEY_DARK_MODE, updated.enableDarkMode)
             .putBoolean(KEY_DYNAMIC_THEMES, updated.enableDynamicThemes)
+            .putString(KEY_CUSTOM_COLOR_SWATCHES, encodeColorSwatches(updated.customColorSwatches))
+            .putString(KEY_CHAT_BG_MODE, updated.chatBackgroundMode)
+            .putString(KEY_CHAT_BG_PATH, updated.chatBackgroundPath)
+            .putFloat(KEY_CHAT_BG_DIM, updated.chatBackgroundDim)
+            .putFloat(KEY_CHAT_BG_BLUR_DP, updated.chatBackgroundBlurDp)
+            .putBoolean(KEY_PAUSE_BG_ON_TYPING, updated.pauseBackgroundWhenTypingOrBusy)
             .putBoolean(KEY_TELEMETRY_BAR, updated.enableTelemetryBar)
             .putBoolean(KEY_THERMAL_GUARD, updated.showThermalGuard)
             .putBoolean(KEY_RAM_GUARD, updated.showRamGuard)
@@ -208,7 +241,12 @@ class AppSettings internal constructor(
             .putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
             .putString(KEY_MCP_ENDPOINTS_JSON, updated.mcpEndpointsJson)
             .putStringSet(KEY_APPROVED_MCP_TOOLS, updated.approvedMcpTools.toSet())
-            .apply()
+        if (updated.customTextColorArgb != null) {
+            editor.putInt(KEY_CUSTOM_TEXT_COLOR_ARGB, updated.customTextColorArgb)
+        } else {
+            editor.remove(KEY_CUSTOM_TEXT_COLOR_ARGB)
+        }
+        editor.apply()
         _settings.value = updated
     }
 
@@ -242,8 +280,70 @@ class AppSettings internal constructor(
     }
 
     companion object {
+        const val CHAT_BG_AURORA = "AURORA"
+        const val CHAT_BG_IMAGE = "IMAGE"
+        const val CHAT_BG_GIF = "GIF"
+        const val DEFAULT_CHAT_BG_DIM = 0.45f
+        const val MIN_CHAT_BG_DIM = 0f
+        const val MAX_CHAT_BG_DIM = 0.85f
+        const val DEFAULT_CHAT_BG_BLUR_DP = 0f
+        const val MIN_CHAT_BG_BLUR_DP = 0f
+        const val MAX_CHAT_BG_BLUR_DP = 24f
+        const val MAX_CUSTOM_COLOR_SWATCHES = 24
+        internal const val OPAQUE_ALPHA_MASK = 0xFF000000.toInt()
+
+        internal fun parseHexColorRgb(raw: String): Int? {
+            val cleaned = raw.trim().removePrefix("#")
+            if (cleaned.length != 6) return null
+            val rgb = cleaned.toIntOrNull(16) ?: return null
+            return rgb or OPAQUE_ALPHA_MASK
+        }
+
+        internal fun formatHexColorRgb(argb: Int): String {
+            return String.format(java.util.Locale.US, "#%06X", argb and 0x00FFFFFF)
+        }
+
+        internal fun encodeColorSwatches(swatches: List<Int>): String {
+            return swatches
+                .map { it or OPAQUE_ALPHA_MASK }
+                .distinct()
+                .take(MAX_CUSTOM_COLOR_SWATCHES)
+                .joinToString(",") { formatHexColorRgb(it) }
+        }
+
+        internal fun decodeColorSwatches(raw: String?): List<Int> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(',')
+                .mapNotNull(::parseHexColorRgb)
+                .distinct()
+                .take(MAX_CUSTOM_COLOR_SWATCHES)
+        }
+
+        internal fun normalizeChatBackgroundMode(raw: String?): String {
+            return when (raw?.trim()?.uppercase()) {
+                CHAT_BG_IMAGE -> CHAT_BG_IMAGE
+                CHAT_BG_GIF -> CHAT_BG_GIF
+                else -> CHAT_BG_AURORA
+            }
+        }
+
+        internal fun normalizeChatBackgroundDim(raw: Float): Float {
+            return if (raw.isFinite()) raw.coerceIn(MIN_CHAT_BG_DIM, MAX_CHAT_BG_DIM) else DEFAULT_CHAT_BG_DIM
+        }
+
+        internal fun normalizeChatBackgroundBlurDp(raw: Float): Float {
+            return if (raw.isFinite()) raw.coerceIn(MIN_CHAT_BG_BLUR_DP, MAX_CHAT_BG_BLUR_DP) else DEFAULT_CHAT_BG_BLUR_DP
+        }
+
         private const val KEY_DARK_MODE = "enable_dark_mode"
         private const val KEY_DYNAMIC_THEMES = "enable_dynamic_themes"
+        private const val KEY_CUSTOM_TEXT_COLOR_ARGB = "custom_text_color_argb"
+        private const val KEY_CUSTOM_COLOR_SWATCHES = "custom_color_swatches"
+        private const val KEY_CHAT_BG_MODE = "chat_background_mode"
+        private const val KEY_CHAT_BG_PATH = "chat_background_path"
+        private const val KEY_CHAT_BG_DIM = "chat_background_dim"
+        private const val KEY_CHAT_BG_BLUR_DP = "chat_background_blur_dp"
+        private const val KEY_PAUSE_BG_ON_TYPING = "pause_background_when_typing_or_busy"
         private const val KEY_TELEMETRY_BAR = "enable_telemetry_bar"
         private const val KEY_THERMAL_GUARD = "show_thermal_guard"
         private const val KEY_RAM_GUARD = "show_ram_guard"

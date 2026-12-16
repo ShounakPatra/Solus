@@ -320,8 +320,14 @@ object CrashReportManager {
      */
     internal fun shouldSuppressCrashPromptForExit(
         reason: Int,
-        importance: Int
+        importance: Int,
+        description: String? = null
     ): Boolean {
+        if (reason == ApplicationExitInfo.REASON_ANR &&
+            description?.contains("bg anr", ignoreCase = true) == true
+        ) {
+            return true
+        }
         if (importance < BACKGROUND_IMPORTANCE_THRESHOLD) return false
         return reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
             reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ||
@@ -332,6 +338,11 @@ object CrashReportManager {
     }
 
     internal fun isBackgroundExitReport(reportDetails: String): Boolean {
+        if (reportDetails.contains("bg anr:", ignoreCase = true) ||
+            reportDetails.contains("] bg anr", ignoreCase = true)
+        ) {
+            return true
+        }
         val importance = IMPORTANCE_REGEX.find(reportDetails)
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return false
         return importance >= BACKGROUND_IMPORTANCE_THRESHOLD
@@ -425,6 +436,7 @@ object CrashReportManager {
         val pid: Int,
         val importance: Int,
         val timestamp: Long,
+        val description: String,
         val tombstone: NativeTombstoneSummary,
         val formattedDetails: String
     )
@@ -464,15 +476,26 @@ object CrashReportManager {
                 else -> "Unexpected Exit (${candidate.reason})"
             }
             val tombstone = runCatching {
-                NativeTombstoneParser.parseStream(
-                    stream = candidate.traceInputStream,
-                    exitStatus = candidate.status,
-                    exitDescription = candidate.description
-                )
+                if (candidate.reason == ApplicationExitInfo.REASON_ANR) {
+                    AnrTraceParser.parseStream(
+                        stream = candidate.traceInputStream,
+                        exitDescription = candidate.description
+                    )
+                } else {
+                    NativeTombstoneParser.parseStream(
+                        stream = candidate.traceInputStream,
+                        exitStatus = candidate.status,
+                        exitDescription = candidate.description
+                    )
+                }
             }.getOrElse {
                 NativeTombstoneSummary(
                     signal = reasonLabel,
-                    abortMessage = CrashLogSanitizer.sanitize(candidate.description.orEmpty())
+                    abortMessage = if (candidate.reason == ApplicationExitInfo.REASON_ANR) {
+                        ""
+                    } else {
+                        CrashLogSanitizer.sanitize(candidate.description.orEmpty())
+                    }
                 )
             }
             val formatted = buildString {
@@ -502,6 +525,7 @@ object CrashReportManager {
                 pid = candidate.pid,
                 importance = candidate.importance,
                 timestamp = candidate.timestamp,
+                description = candidate.description.orEmpty(),
                 tombstone = tombstone,
                 formattedDetails = formatted.trim()
             )
@@ -525,15 +549,23 @@ object CrashReportManager {
         if (!alreadyCovered && !hasPendingCrashPrompt(context)) {
             val breadcrumb = NativeBreadcrumbStore.read(context)
                 ?.takeIf { it.lastAction != NativeBreadcrumbStore.ACTION_IDLE }
-            val title = buildString {
-                append("Unexpected App Crash: ")
-                if (capture.tombstone.signal.isNotBlank() && capture.tombstone.signal != "Native Crash") {
-                    append(capture.tombstone.signal)
-                    if (capture.tombstone.crashingLibrary.isNotBlank()) {
-                        append(" in ").append(capture.tombstone.crashingLibrary)
+            val title = if (capture.exitReason == ApplicationExitInfo.REASON_ANR) {
+                val actionSuffix = breadcrumb?.lastAction
+                    ?.takeIf { it.isNotBlank() && it != NativeBreadcrumbStore.ACTION_IDLE }
+                    ?.let { " during $it" }
+                    .orEmpty()
+                "${AnrTraceParser.ANR_SIGNAL_LABEL}$actionSuffix"
+            } else {
+                buildString {
+                    append("Unexpected App Crash: ")
+                    if (capture.tombstone.signal.isNotBlank() && capture.tombstone.signal != "Native Crash") {
+                        append(capture.tombstone.signal)
+                        if (capture.tombstone.crashingLibrary.isNotBlank()) {
+                            append(" in ").append(capture.tombstone.crashingLibrary)
+                        }
+                    } else {
+                        append(capture.reasonLabel)
                     }
-                } else {
-                    append(capture.reasonLabel)
                 }
             }
             val modelInfo = breadcrumb?.let { b ->
@@ -563,7 +595,11 @@ object CrashReportManager {
                 breadcrumb = breadcrumb
             )
             NativeBreadcrumbStore.markIdle(context)
-            val suppressPrompt = shouldSuppressCrashPromptForExit(capture.exitReason, capture.importance)
+            val suppressPrompt = shouldSuppressCrashPromptForExit(
+                reason = capture.exitReason,
+                importance = capture.importance,
+                description = capture.description
+            )
             if (suppressPrompt) {
                 Log.i(
                     TAG,

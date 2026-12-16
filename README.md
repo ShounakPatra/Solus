@@ -8,22 +8,22 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.0.8 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.0.9 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk" title="Download Solus v7.0.8 APK from GitHub">
-    <img src="https://raw.githubusercontent.com/ShounakPatra/Solus/main/docs/assets/download-solus-apk.svg?v=7.0.8" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk" title="Download Solus v7.0.9 APK from GitHub">
+    <img src="docs/assets/download-solus-apk.svg" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Get Solus v7.0.8 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8">GitHub Releases</a>.</sub>
+<sub>Get Solus v7.0.9 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9">GitHub Releases</a>.</sub>
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8"><img src="https://img.shields.io/badge/version-v7.0.8-0EA5E9?style=flat-square" alt="Version v7.0.8" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9"><img src="https://img.shields.io/badge/version-v7.0.9-0EA5E9?style=flat-square" alt="Version v7.0.9" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -33,7 +33,7 @@
   <a href="https://github.com/ShounakPatra/Solus/stargazers"><img src="https://img.shields.io/github/stars/ShounakPatra/Solus?style=flat-square&color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
-[What's New](#whats-new-in-v708) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
+[What's New](#whats-new-in-v709) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -42,13 +42,13 @@
 
 ---
 
-## What's New in v7.0.8
+## What's New in v7.0.9
 
-- **Bonsai Image 4B Pre-Flight RAM Guard & Safe Unload:** Releases active LLM/ONNX runtimes before loading Bonsai T2I and enforces available-RAM headroom (~4.6–4.8 GiB) prior to native initialization, blocking unsafe loads with clear user guidance instead of `SIGABRT`.
-- **Background LMK Noise Suppression & Clean Crash Dialogs:** Suppresses crash prompts for background Android memory reclaims (`importance >= 300`), hides `"Send to Repo"` on LMK kills and expected system/storage stops, ignores SELinux security labels in tombstone `Abort message` parsing, and stops filing cancelled `onnx_t2i` generations as crashes.
-- **Background Idle Model Unload & MediaTek Helio NPU Fix:** Adds an idle background runtime unload policy tied to **Settings → Auto-Unload** (preserving active inference/image generation), fixes `onTrimMemory` scale checks, enforces `ModelMemoryAssessment` pre-flight RAM checks across GGUF/MediaPipe, and fixes `MT6769V/CZ` (Helio G8x) NPU detection.
-- **Hands-Free Voice Mute Decoupled from Playback:** Muting in Hands-Free Voice now pauses only mic capture, Silero VAD, Whisper listening, and barge-in—allowing active LLM generation, TinyVoca speech playback, and live captions to continue uninterrupted until finished.
-- **Aurora Glass "Rename Model" Dialog & Build Pipeline:** Restyled the Model Manager Rename dialog with Haze `1.7.3` frosted Aurora Glass, converted unpatched heavy C++ dependencies (`stable-diffusion.cpp` and `vulkan-headers`) to pinned Git submodules (~335 MiB lighter index), and added ARM64 emulator instrumentation CI plus a weekly upstream native-dependency drift audit.
+- **Custom Animated GIF & Image Chat Backgrounds (#94):** Under **Settings → Appearance → Chat Background**, pick **Aurora**, **Custom Image**, or **Custom GIF** from local files with live **Dim** & **Blur** Aurora Glass sliders + reset pills, automatic low-RAM downsampling (`960 px` on 4 GB phones), and a **Pause animation when typing or generating** battery/RAM saver toggle.
+- **Custom App Text Color (`Edit Colors`):** Under **Settings → Appearance → Visual Themes → App Text Color**, customize global app text color via an Aurora Glass HSV/Hex/RGB picker with 32 basic swatches, savable custom swatches (long-press to delete), and one-tap **Reset / Default** restore, alongside unified Aurora Glass sliders across **Chat defaults**.
+- **Dizione v4 TinyVoca English Pronunciation & Normalization:** Ported upstream Dizione v4 normalization and morphology in pure offline Kotlin—speaking currencies (`$12.50`), decimals (`3.14`), dates, times, units (`24kHz`, `50km`), ordinals, contractions, voicing-aware plurals/`-ed`/`-ing`, silent-letter G2P fallback, vowel liaison, and context-aware homographs (`read`, `live`, `wind`, `present`), with validated `lexicon.tsv` + `homographs.json` downloads and user pronunciation overrides.
+- **Sample-Locked Word Highlighting (Zero Mid-Sentence Drift):** Rebuilt `PlaybackClockTracker` to hold through startup HAL pre-roll and mid-sentence `getTimestamp == false` glitches, switched ONNX durations to `Double`-precision cumulative sums anchored to real PCM sample counts (plus leading-silence trim compensation), fixed early `awaitAudioTrackDrain` cutoffs, and kept expanded tokens mapped to exact UI highlight spans.
+- **TinyVoca Auto-Pause & ANR Diagnostics Fix (#92):** Switching chats, opening a new chat, deleting the active chat, backgrounding, or exiting Solus stops active TinyVoca playback cleanly; Android ANR exits (`AnrTraceParser`) now extract main-thread state cleanly without mislabeling `libLiteRtClGlAccelerator.so` as a native crash (`docs/releases/v7.0.9.md`).
 
 ---
 
@@ -84,7 +84,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## How Solus compares
 
-| Feature | **Solus v7.0.8** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
+| Feature | **Solus v7.0.9** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |
@@ -102,7 +102,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## Get started in 60 seconds
 
-1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.0.8/app-release.apk.sha256) in [v7.0.8 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.0.8).
+1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk.sha256) in [v7.0.9 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9).
 2. **Download a model** inside **Models** (try **Gemma 3 270M** for instant low-RAM testing, **Llama 3.2 1B / Qwen3.5 4B** for daily chat, or **Gemma 4 E2B IT** for vision & audio) — or tap **+ Add model** to import any Hugging Face repo, direct URL, or local phone file.
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).

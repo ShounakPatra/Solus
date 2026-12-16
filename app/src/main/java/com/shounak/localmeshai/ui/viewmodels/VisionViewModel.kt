@@ -2241,6 +2241,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startNewChat() {
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("vision_chat_new")
         if (_temporaryChat.value) {
             val oldId = _currentSessionId.value
             val running = analysisJob
@@ -2300,6 +2301,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             return null
         }
         if (!conversationPrivacy.openSavedChat(busy = false, discardTemporary = ::startNewChat)) return null
+        if (session.id != _currentSessionId.value) {
+            com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("vision_chat_selected")
+        }
         retryDecodeJob?.cancel()
         val restoredBackendPref = session.backendPreference
             ?.takeIf { it in setOf("AUTO", "NPU", "VULKAN", "CPU") }
@@ -2417,6 +2421,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         _isDeletingHistory.value = true
         val running = analysisJob.takeIf { _currentSessionId.value in sessionIds }
         if (running != null) stopAnalyzing()
+        if (_currentSessionId.value in sessionIds) {
+            com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("active_vision_chat_deleted")
+        }
         viewModelScope.launch {
             try {
                 running?.join()

@@ -181,5 +181,12 @@ class CrashReportManagerTest {
         assertFalse(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=200)"))
         assertTrue(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=300)"))
         assertTrue(CrashReportManager.isBackgroundExitReport("Process: com.shounak.localmeshai (importance=400)"))
+
+        // Background ANR (Issue #92) is suppressed by importance or explicit bg anr description
+        val anr = android.app.ApplicationExitInfo.REASON_ANR
+        assertFalse(CrashReportManager.shouldSuppressCrashPromptForExit(anr, 100, "Input dispatching timed out"))
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(anr, 400, "bg anr: Input dispatching timed out"))
+        assertTrue(CrashReportManager.shouldSuppressCrashPromptForExit(anr, 100, "[INPUT DISPATCHING TIMEOUT ANR] bg anr: timed out"))
+        assertTrue(CrashReportManager.isBackgroundExitReport("Description: [INPUT DISPATCHING TIMEOUT ANR] bg anr: Input dispatching timed out"))
     }
 }

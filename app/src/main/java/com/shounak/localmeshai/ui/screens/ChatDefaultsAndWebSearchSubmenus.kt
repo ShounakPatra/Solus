@@ -118,7 +118,7 @@ fun ChatDefaultsSubmenu(
                 appSettings.updateSettings { it.copy(defaultTopK = AppSettings.DEFAULT_TOP_K) }
             },
             onValueChange = { newVal ->
-                appSettings.updateSettings { it.copy(defaultTopK = newVal.toInt()) }
+                appSettings.updateSettings { it.copy(defaultTopK = Math.round(newVal)) }
             }
         )
 
@@ -137,7 +137,7 @@ fun ChatDefaultsSubmenu(
                 appSettings.updateSettings { it.copy(defaultMaxLength = AppSettings.DEFAULT_MAX_LENGTH) }
             },
             onValueChange = { newVal ->
-                appSettings.updateSettings { it.copy(defaultMaxLength = newVal.toInt()) }
+                appSettings.updateSettings { it.copy(defaultMaxLength = Math.round(newVal)) }
             }
         )
 
@@ -183,30 +183,13 @@ fun ChatDefaultsSubmenu(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassButton(
+                        SliderResetGlassButton(
+                            enabled = isAutoUnloadModified,
+                            hazeState = hazeState,
                             onClick = {
                                 appSettings.updateSettings { it.copy(autoUnloadMinutes = AppSettings.DEFAULT_AUTO_UNLOAD_MINUTES) }
-                            },
-                            hazeState = hazeState,
-                            modifier = Modifier.height(28.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            tintColor = if (isAutoUnloadModified) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainerHighest.copy(alpha = 0.25f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Refresh,
-                                contentDescription = "Reset auto-unload to default",
-                                tint = if (isAutoUnloadModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                "Reset",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                fontWeight = if (isAutoUnloadModified) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isAutoUnloadModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
-                        }
+                            }
+                        )
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -256,39 +239,17 @@ fun ChatDefaultsSubmenu(
                         Text("—", color = colors.primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .glassEffect(
-                                hazeState = hazeState,
-                                shape = RoundedCornerShape(19.dp),
-                                blurRadius = 16.dp,
-                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.28f),
-                                borderAlpha = 0.30f
-                            )
-                            .border(
-                                0.8.dp,
-                                colors.outlineVariant.copy(alpha = 0.35f),
-                                RoundedCornerShape(19.dp)
-                            )
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Slider(
-                            value = settingsData.autoUnloadMinutes.toFloat().coerceIn(0f, 60f),
-                            onValueChange = { newVal ->
-                                appSettings.updateSettings { it.copy(autoUnloadMinutes = newVal.toInt()) }
-                            },
-                            valueRange = 0f..60f,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.primary,
-                                activeTrackColor = colors.primary,
-                                inactiveTrackColor = colors.onSurface.copy(alpha = 0.15f)
-                            )
-                        )
-                    }
+                    AuroraGlassSlider(
+                        value = settingsData.autoUnloadMinutes.toFloat().coerceIn(0f, 60f),
+                        onValueChange = { newVal ->
+                            appSettings.updateSettings { it.copy(autoUnloadMinutes = Math.round(newVal)) }
+                        },
+                        valueRange = 0f..60f,
+                        hazeState = hazeState,
+                        contentDescription = "Auto-Unload Timer",
+                        stateText = if (settingsData.autoUnloadMinutes <= 0) "Off" else "${settingsData.autoUnloadMinutes} min",
+                        modifier = Modifier.weight(1f)
+                    )
 
                     LiquidGlassButton(
                         onClick = {
@@ -745,28 +706,11 @@ private fun ChatDefaultSliderRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (onReset != null) {
-                        LiquidGlassButton(
-                            onClick = onReset,
+                        SliderResetGlassButton(
+                            enabled = isModified,
                             hazeState = hazeState,
-                            modifier = Modifier.height(28.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            tintColor = if (isModified) colors.primary.copy(alpha = 0.22f) else colors.surfaceContainerHighest.copy(alpha = 0.25f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Refresh,
-                                contentDescription = "Reset $title to default",
-                                tint = if (isModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                "Reset",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                fontWeight = if (isModified) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isModified) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
-                        }
+                            onClick = onReset
+                        )
                     }
 
                     Surface(
@@ -817,37 +761,15 @@ private fun ChatDefaultSliderRow(
                     Text("—", color = colors.primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .glassEffect(
-                            hazeState = hazeState,
-                            shape = RoundedCornerShape(19.dp),
-                            blurRadius = 16.dp,
-                            tintColor = colors.surfaceContainerHighest.copy(alpha = 0.28f),
-                            borderAlpha = 0.30f
-                        )
-                        .border(
-                            0.8.dp,
-                            colors.outlineVariant.copy(alpha = 0.35f),
-                            RoundedCornerShape(19.dp)
-                        )
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Slider(
-                        value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-                        onValueChange = onValueChange,
-                        valueRange = valueRange,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.primary,
-                            activeTrackColor = colors.primary,
-                            inactiveTrackColor = colors.onSurface.copy(alpha = 0.15f)
-                        )
-                    )
-                }
+                AuroraGlassSlider(
+                    value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                    onValueChange = onValueChange,
+                    valueRange = valueRange,
+                    hazeState = hazeState,
+                    contentDescription = title,
+                    stateText = valueText,
+                    modifier = Modifier.weight(1f)
+                )
 
                 LiquidGlassButton(
                     onClick = {

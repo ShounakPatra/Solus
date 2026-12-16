@@ -285,7 +285,7 @@ class MultimodalRagPipelineTest {
         val docBMedia = manager.documentMediaDir(ws.id, "docB").apply { mkdirs() }
         val imgB = File(docBMedia, "page_1_fig_1.jpg").apply { writeBytes(byteArrayOf(44, 55, 66)) }
 
-        manager.ingestMultimodalBlocks(
+        val alphaIngest = manager.ingestMultimodalBlocks(
             workspaceId = ws.id,
             documentName = "alpha.pdf",
             blocks = listOf(
@@ -294,8 +294,9 @@ class MultimodalRagPipelineTest {
             ),
             documentId = "docA"
         ).getOrThrow()
+        assertTrue(alphaIngest > 0)
 
-        manager.ingestMultimodalBlocks(
+        val betaIngest = manager.ingestMultimodalBlocks(
             workspaceId = ws.id,
             documentName = "beta.pdf",
             blocks = listOf(
@@ -304,6 +305,7 @@ class MultimodalRagPipelineTest {
             ),
             documentId = "docB"
         ).getOrThrow()
+        assertTrue(betaIngest > 0)
 
         assertEquals(2, manager.listWorkspaceDocuments(ws.id).size)
         assertTrue(imgA.isFile && imgB.isFile)

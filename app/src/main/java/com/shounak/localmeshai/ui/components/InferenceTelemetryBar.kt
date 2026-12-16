@@ -104,7 +104,7 @@ fun InferenceTelemetryBar(
                     text = "No model",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF94A3B8),
+                    color = colors.onSurfaceVariant,
                     maxLines = 1
                 )
             } else {
@@ -338,7 +338,7 @@ fun InferenceTelemetryBar(
                     text = String.format(Locale.US, "%.1fGB free", availableRamMb / 1024f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFF94A3B8),
+                    color = colors.onSurfaceVariant,
                     maxLines = 1
                 )
             }

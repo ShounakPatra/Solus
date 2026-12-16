@@ -3410,6 +3410,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewChat() {
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("chat_new")
         pendingLaunchDraftTarget = null
         if (_temporaryChat.value) {
             val oldId = _currentSessionId.value
@@ -3453,6 +3454,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         pendingLaunchDraftTarget = null
         if (sessionId == _currentSessionId.value) return true
+        com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("chat_selected")
         if (_isGenerating.value) {
             stopGenerating()
         }
@@ -3632,6 +3634,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _isDeletingHistory.value = true
         val running = generationJob.takeIf { _currentSessionId.value in sessionIds }
         if (running != null) stopGenerating()
+        if (_currentSessionId.value in sessionIds) {
+            com.shounak.localmeshai.ai.tts.TinyVocaManager.stopIfInitialized("active_chat_deleted")
+        }
         viewModelScope.launch {
             try {
                 running?.join()

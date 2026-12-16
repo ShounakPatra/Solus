@@ -529,8 +529,8 @@ class ModelLoadControllerTest {
         assertEquals(ShutdownResult.StaleNoOp, result)
 
         hold.complete(Unit)
-        loadJob.await()
-        Unit
+        val loaded = loadJob.await()
+        assertEquals("Gguf", loaded.runtimeKind)
     }
 
     @Test
