@@ -1307,7 +1307,7 @@ fun SettingsDialog(
                                 SettingsSubMenu.RAG -> {
                                     val embeddingStatus by ragManager.embeddingStatus.collectAsState()
                                     val filesRevision by ragManager.embeddingFilesRevision.collectAsState()
-                                    val neuralSpec = com.shounak.localmeshai.rag.embedding.EmbeddingModels.POTION_BASE_2M
+                                    val neuralSpec = com.shounak.localmeshai.rag.embedding.EmbeddingModels.selectedOrDefault(context)
                                     val neuralOn = settingsData.ragEmbeddingModel == neuralSpec.id
                                     val isModelInstalled = remember(filesRevision, embeddingStatus) {
                                         com.shounak.localmeshai.rag.embedding.EmbeddingModels.isInstalled(context, neuralSpec)
@@ -1483,7 +1483,7 @@ fun SettingsDialog(
                                             } else if (isModelInstalled) {
                                                 "Downloaded (${neuralSpec.displayName}) · $sizeLabel. Toggle on to search passages by meaning."
                                             } else {
-                                                "Downloads a $sizeLabel English search model (${neuralSpec.displayName}). Finds answers by meaning, not just matching keywords."
+                                                "Downloads a $sizeLabel search model (${neuralSpec.displayName}). Finds answers by meaning, not just matching keywords."
                                             }
                                         }
 

@@ -98,11 +98,12 @@ fun AddModelSheet(
     mainViewModel: MainViewModel,
     sheetSessionId: String,
     hazeState: HazeState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialTabIndex: Int = 0
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTabIndex by rememberSaveable(sheetSessionId) { mutableIntStateOf(initialTabIndex) }
     var isDismissing by remember { mutableStateOf(false) }
 
     val performDismiss: () -> Unit = {

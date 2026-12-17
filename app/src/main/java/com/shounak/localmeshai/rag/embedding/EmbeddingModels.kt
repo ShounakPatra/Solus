@@ -1,27 +1,32 @@
 package com.shounak.localmeshai.rag.embedding
 
 import android.content.Context
+import android.net.Uri
+import com.shounak.localmeshai.ai.hub.HubCompatibleModels
+import com.shounak.localmeshai.ai.hub.HubEmbedderCandidate
+import com.shounak.localmeshai.utils.AppSettings
+import com.shounak.localmeshai.utils.abortTransportOnCancellation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.nio.file.AtomicMoveNotSupportedException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
-import kotlinx.coroutines.Job
-import com.shounak.localmeshai.utils.abortTransportOnCancellation
 
 /**
- * Catalog of optional on-device embedding models for RAG.
+ * Catalog of optional on-device embedding models for RAG, plus models imported from a phone folder.
  *
- * Files are pinned to an immutable Hugging Face commit and verified by SHA-256,
- * the same policy the main model downloader uses.
+ * Catalog files are pinned to an immutable Hugging Face commit and verified by SHA-256, the same policy
+ * the main model downloader uses. An entry whose SHA-256 is empty gets its commit and checksums from the
+ * Hub on first download, then keeps them in [EmbeddingModelRegistry] so later downloads are identical.
  */
 object EmbeddingModels {
 
@@ -44,12 +49,24 @@ object EmbeddingModels {
         val calibrationFloor: Float,
         val calibrationSpan: Float,
         val model: RemoteFile,
+        /** Vocabulary or tokenizer file. Its name selects the format: `vocab.txt` is WordPiece, `tokenizer.json` is HF. */
         val vocab: RemoteFile,
         /** Release-asset folder tried when Hugging Face is unreachable; same SHA-256 checks apply. */
-        val mirrorBaseUrl: String? = null
+        val mirrorBaseUrl: String? = null,
+        /** Short language note shown in the model picker. */
+        val languageNote: String
     ) {
         val files: List<RemoteFile> get() = listOf(model, vocab)
         val downloadBytes: Long get() = files.sumOf { it.sizeBytes }
+
+        /** False for a model imported from a folder, which has no download source. */
+        val isRemote: Boolean get() = repository.isNotBlank()
+
+        /** True when checksums are still unknown and must be resolved from the Hub before downloading. */
+        val needsHashes: Boolean get() = isRemote && files.any { it.sha256.isEmpty() }
+
+        val tokenizerFormat: TokenizerFormat get() = TokenizerFormat.fromFileName(vocab.localName)
+
         fun url(file: RemoteFile) = "https://huggingface.co/$repository/resolve/$revision/${file.remotePath}"
         fun urls(file: RemoteFile): List<String> = listOfNotNull(url(file), mirrorBaseUrl?.let { "$it/${file.mirrorName}" })
     }
@@ -82,17 +99,97 @@ object EmbeddingModels {
             localName = "vocab.txt",
             sizeBytes = 219_690L,
             sha256 = "1394523a67ddd404a825428018c0582a6998bcfa044ecbcbf1f4d71adb94c61c"
-        )
+        ),
+        languageNote = "English"
+    )
+
+    /**
+     * MinishLab potion-multilingual-128M, static Model2Vec ONNX export in fp32 (about 512 MB).
+     * 256 dimensions. Tokenized by the XLM-R family SentencePiece Unigram model in `tokenizer.json`,
+     * covering 100+ languages including Spanish.
+     *
+     * Revision is `main`: the commit and file checksums are resolved from the Hub on first download and
+     * then pinned. Calibration is copied from potion-base-2M and has NOT been tuned for this model.
+     */
+    val POTION_MULTILINGUAL_128M = Spec(
+        id = "potion-multilingual-128M",
+        displayName = "potion-multilingual-128M",
+        repository = "minishlab/potion-multilingual-128M",
+        revision = "main",
+        dimension = 256,
+        queryPrefix = "",
+        calibrationFloor = 0.15f, // Untuned: copied from potion-base-2M.
+        calibrationSpan = 0.50f,  // Untuned: copied from potion-base-2M.
+        model = RemoteFile(
+            remotePath = "onnx/model.onnx",
+            localName = "model.onnx",
+            sizeBytes = 512_365_657L,
+            sha256 = ""
+        ),
+        vocab = RemoteFile(
+            remotePath = "tokenizer.json",
+            localName = "tokenizer.json",
+            sizeBytes = 18_616_131L,
+            sha256 = ""
+        ),
+        languageNote = "100+ languages incl. Spanish"
     )
 
     @Deprecated("Replaced by POTION_BASE_2M", ReplaceWith("POTION_BASE_2M"))
     val BGE_SMALL_EN_V15 = POTION_BASE_2M
 
-    val all: List<Spec> = listOf(POTION_BASE_2M)
+    /** Downloadable catalog entries. Imported folder models are listed by [options]. */
+    val all: List<Spec> = listOf(POTION_BASE_2M, POTION_MULTILINGUAL_128M)
 
+    /** Catalog lookup only. Use [find] with a context to include imported models. */
     fun find(id: String): Spec? = if (id == "bge-small-en-v1.5-int8") POTION_BASE_2M else all.firstOrNull { it.id == id }
 
-    fun directory(context: Context, spec: Spec): File = File(context.filesDir, "embeddings/${spec.id}")
+    /** Catalog entry or model imported from a folder. */
+    fun find(context: Context, id: String): Spec? =
+        find(id) ?: registry(context).localSpecs().firstOrNull { it.id == id }
+            ?: registry(context).hubSpecs().firstOrNull { it.id == id }
+
+    /** Every model the picker offers: the catalog, then imported folders, then Hub picks. */
+    fun options(context: Context): List<Spec> = all + registry(context).localSpecs() + registry(context).hubSpecs()
+
+    /** Spec for a Hub embedder. Its files are pinned to a commit and checksummed on first download. */
+    fun hubSpec(candidate: HubEmbedderCandidate): Spec = Spec(
+        id = candidate.id,
+        displayName = "HF: ${candidate.repoId}",
+        repository = candidate.repoId,
+        revision = "main",
+        dimension = candidate.dimension,
+        queryPrefix = "",
+        // Untuned: same calibration as potion-base-2M. Hub models have no reference scores here.
+        calibrationFloor = 0.15f,
+        calibrationSpan = 0.50f,
+        model = RemoteFile(remotePath = candidate.model.relativeUrl, localName = candidate.model.localName, sizeBytes = candidate.model.sizeBytes, sha256 = ""),
+        vocab = RemoteFile(remotePath = candidate.vocab.relativeUrl, localName = candidate.vocab.localName, sizeBytes = candidate.vocab.sizeBytes, sha256 = ""),
+        languageNote = if (candidate.multilingual) "Hub · multilingual" else "Hub · check model card"
+    )
+
+    /** Saves a Hub embedder so it can be downloaded and used like a catalog entry. */
+    fun registerHub(context: Context, candidate: HubEmbedderCandidate): Spec {
+        registry(context).putHub(candidate)
+        return hubSpec(candidate)
+    }
+
+    /** Options whose files are on disk. */
+    fun installed(context: Context): List<Spec> = options(context).filter { isInstalled(context, it) }
+
+    /**
+     * The neural model chosen in settings (`ragEmbeddingModel`). Falls back to potion-base-2M when
+     * search is keyword-only, so the picker and the Settings switch always have a model to show.
+     */
+    fun selectedOrDefault(context: Context): Spec =
+        find(context, selectedId(context)) ?: POTION_BASE_2M
+
+    /** The chosen neural model when its files are on disk. Null when search is built-in keyword search. */
+    fun active(context: Context): Spec? =
+        find(context, selectedId(context))?.takeIf { isInstalled(context, it) }
+
+    fun directory(context: Context, spec: Spec): File =
+        File(context.filesDir, "embeddings/" + spec.id.replace('/', '_'))
 
     fun isInstalled(context: Context, spec: Spec): Boolean = isInstalled(directory(context, spec), spec)
 
@@ -109,24 +206,50 @@ object EmbeddingModels {
         queryPrefix = spec.queryPrefix,
         calibrationFloor = spec.calibrationFloor,
         calibrationSpan = spec.calibrationSpan,
-        appContext = appContext
+        appContext = appContext,
+        tokenizerFormat = spec.tokenizerFormat
     )
 
+    /** Removes a model's files. An imported model is also forgotten, so it leaves the picker. */
     fun delete(context: Context, spec: Spec) {
         val dir = directory(context, spec)
         check(!dir.exists() || dir.deleteRecursively()) { "Could not remove ${spec.displayName} files. Retry deleting the search model." }
+        if (!spec.isRemote) registry(context).removeLocal(spec.id)
+        if (spec.id.startsWith(HubCompatibleModels.EMBED_ID_PREFIX)) registry(context).removeHub(spec.id)
     }
+
+    /**
+     * Copies a model folder chosen with the system folder picker into app storage and registers it.
+     * The folder needs a model `.onnx`, a `tokenizer.json` or `vocab.txt`, and a `config.json` with a
+     * `hidden_dim` or `dimension` field. Throws [IllegalArgumentException] with the missing items.
+     */
+    suspend fun importFolder(context: Context, treeUri: Uri): Spec =
+        importLocalFolder(context, treeUri)
 
     /**
      * Downloads every file of [spec] that is missing, verifying size and SHA-256 before an
      * atomic rename. [onProgress] receives (downloaded bytes, total bytes). Cancellable.
+     *
+     * For a catalog entry without pinned checksums, the commit and checksums are resolved from the Hub
+     * (or read from the registry pin saved by an earlier download) and pinned after success.
      */
     suspend fun download(
         context: Context,
         spec: Spec,
         client: OkHttpClient = defaultClient,
         onProgress: (Long, Long) -> Unit = { _, _ -> }
-    ) = download(directory(context, spec), spec, client, onProgress)
+    ) {
+        require(spec.isRemote) { "${spec.displayName} was imported from a folder and cannot be downloaded" }
+        if (!spec.needsHashes) {
+            download(directory(context, spec), spec, client, onProgress)
+            return
+        }
+        val store = registry(context)
+        val savedPin = store.pin(spec.id)?.takeIf { it.covers(spec) }
+        val resolved = if (savedPin != null) spec.withPins(savedPin) else HfFilePins.resolve(client, spec)
+        download(directory(context, spec), resolved, client, onProgress)
+        if (savedPin == null) store.savePin(spec.id, resolved.toPin())
+    }
 
     internal suspend fun download(
         dir: File,
@@ -174,6 +297,11 @@ object EmbeddingModels {
             }
         }
     }
+
+    private fun registry(context: Context): EmbeddingModelRegistry = EmbeddingModelRegistry.from(context)
+
+    private fun selectedId(context: Context): String =
+        AppSettings.getInstance(context).settings.value.ragEmbeddingModel
 
     private suspend fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

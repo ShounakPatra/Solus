@@ -1,15 +1,21 @@
 package com.shounak.localmeshai.memory
 
 import android.content.Context
+import com.shounak.localmeshai.rag.embedding.EmbeddingModels
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
  * Coordinator for managing persistent memories, preferences, and custom instructions.
- * Strictly decoupled from RAG and LLM engines.
+ * Strictly decoupled from LLM engines. Semantic retrieval uses the document-search embedder via [vectorIndex],
+ * and falls back to keyword matching whenever no embedder is available or embedding fails.
  */
 class PersistentMemoryManager(
     val context: Context? = null,
-    val memoryStore: MemoryStore = PersistentMemoryStore(context)
+    val memoryStore: MemoryStore = PersistentMemoryStore(context),
+    private val vectorIndex: MemoryVectorIndex = MemoryVectorIndex.forContext(context)
 ) {
 
     val loadState: kotlinx.coroutines.flow.StateFlow<com.shounak.localmeshai.data.StoreLoadState>
@@ -70,34 +76,92 @@ class PersistentMemoryManager(
         return if (added) entry else null
     }
 
+    /**
+     * Same-entity supersede by a canonical prefix ("my name is ..."), then by vector similarity.
+     * Use [addMemorySemantic] to get the vector check; this sync variant applies the keyword rule only.
+     */
     private fun findSupersededMemory(newContent: String): MemoryEntry? {
-        val lowerNew = newContent.lowercase(Locale.ROOT)
+        val foldedNew = MemoryRelevance.fold(newContent)
         val all = memoryStore.getAll()
 
         val prefix = when {
-            lowerNew.startsWith("my dog's name is ") -> "my dog's name is "
-            lowerNew.startsWith("my cat's name is ") -> "my cat's name is "
-            lowerNew.startsWith("my name is ") -> "my name is "
-            lowerNew.startsWith("my full name is ") -> "my full name is "
-            lowerNew.startsWith("call me ") -> "call me "
-            lowerNew.startsWith("i live in ") -> "i live in "
-            lowerNew.startsWith("i reside in ") -> "i reside in "
-            lowerNew.startsWith("my birthday is ") -> "my birthday is "
-            lowerNew.startsWith("my car is ") -> "my car is "
-            lowerNew.startsWith("my job is ") -> "my job is "
-            lowerNew.startsWith("my phone is ") -> "my phone is "
-            lowerNew.startsWith("my email is ") -> "my email is "
-            lowerNew.startsWith("my age is ") -> "my age is "
-            lowerNew.startsWith("i am ") && lowerNew.contains(" years old") -> "i am "
+            foldedNew.startsWith("my dog's name is ") -> "my dog's name is "
+            foldedNew.startsWith("my cat's name is ") -> "my cat's name is "
+            foldedNew.startsWith("my name is ") -> "my name is "
+            foldedNew.startsWith("my full name is ") -> "my full name is "
+            foldedNew.startsWith("call me ") -> "call me "
+            foldedNew.startsWith("i live in ") -> "i live in "
+            foldedNew.startsWith("i reside in ") -> "i reside in "
+            foldedNew.startsWith("my birthday is ") -> "my birthday is "
+            foldedNew.startsWith("my car is ") -> "my car is "
+            foldedNew.startsWith("my job is ") -> "my job is "
+            foldedNew.startsWith("my phone is ") -> "my phone is "
+            foldedNew.startsWith("my email is ") -> "my email is "
+            foldedNew.startsWith("my age is ") -> "my age is "
+            foldedNew.startsWith("i am ") && foldedNew.contains(" years old") -> "i am "
+            foldedNew.startsWith("mi nombre es ") -> "mi nombre es "
+            foldedNew.startsWith("me llamo ") -> "me llamo "
+            foldedNew.startsWith("vivo en ") -> "vivo en "
+            foldedNew.startsWith("mi perro se llama ") -> "mi perro se llama "
+            foldedNew.startsWith("mi gato se llama ") -> "mi gato se llama "
             else -> null
         }
 
         if (prefix != null) {
             return all.firstOrNull {
-                it.content.lowercase(Locale.ROOT).startsWith(prefix)
+                MemoryRelevance.fold(it.content).startsWith(prefix)
             }
         }
         return null
+    }
+
+    /**
+     * Like [addMemory], but also treats the new memory as superseding an existing memory in the same
+     * category when their embedding cosine is at least [MemoryRelevance.SUPERSEDE_THRESHOLD].
+     * Falls back to the keyword rule alone when no embedder is available.
+     */
+    suspend fun addMemorySemantic(
+        content: String,
+        category: MemoryCategory = MemoryCategory.GENERAL
+    ): MemoryEntry? {
+        val trimmed = content.trim()
+        if (trimmed.isBlank()) return null
+
+        val candidate = MemoryEntry(content = trimmed, category = category, isEnabled = true)
+        val superseded = findSupersededMemory(trimmed) ?: findSemanticSupersededMemory(candidate)
+        if (superseded != null) {
+            val updated = superseded.copy(
+                content = trimmed,
+                category = category,
+                isEnabled = true,
+                updatedAt = System.currentTimeMillis()
+            )
+            return if (memoryStore.update(updated)) updated else null
+        }
+        return if (memoryStore.add(candidate)) candidate else null
+    }
+
+    private suspend fun findSemanticSupersededMemory(candidate: MemoryEntry): MemoryEntry? {
+        val all = memoryStore.getAll()
+        val sameCategory = all.filter { it.category == candidate.category }
+        if (sameCategory.isEmpty()) return null
+
+        // The candidate's vector is cached under its own id; it is stored with that same id if it is added.
+        val set: MemoryVectorIndex.VectorSet? = try {
+            vectorIndex.vectorsFor(sameCategory + candidate, all.map { it.id }.toSet() + candidate.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (set == null) return null
+
+        val newVector = set.vectors[candidate.id] ?: return null
+        return sameCategory
+            .map { it to MemoryRelevance.cosine(newVector, set.vectors[it.id]) }
+            .filter { it.second >= MemoryRelevance.SUPERSEDE_THRESHOLD }
+            .maxByOrNull { it.second }
+            ?.first
     }
 
     fun updateMemory(entry: MemoryEntry): Boolean {
@@ -129,31 +193,54 @@ class PersistentMemoryManager(
     fun formatMemoryContext(query: String = ""): String {
         val active = memoryStore.getActive()
         if (active.isEmpty()) return ""
-
         val trimmedQuery = query.trim()
-        val isGreeting = isGreetingOrChitChat(trimmedQuery)
+        return buildMemoryBlock(
+            selectForQuery(trimmedQuery, active) { q, entries -> findRelevantMemories(q, entries) }
+        )
+    }
 
-        val relevantEntries = if (trimmedQuery.isBlank()) {
+    /**
+     * Same rules as [formatMemoryContext], but facts are chosen by [relevantMemories] (semantic when an
+     * embedder is available, keyword otherwise). Call from a background dispatcher.
+     */
+    suspend fun formatMemoryContextSemantic(query: String = ""): String {
+        val active = memoryStore.getActive()
+        if (active.isEmpty()) return ""
+        val trimmedQuery = query.trim()
+        return buildMemoryBlock(
+            selectForQuery(trimmedQuery, active) { q, entries -> relevantMemories(q, entries) }
+        )
+    }
+
+    /** Chooses which active memories a query should inject. [relevant] picks topic-matching entries. */
+    private inline fun selectForQuery(
+        trimmedQuery: String,
+        active: List<MemoryEntry>,
+        relevant: (String, List<MemoryEntry>) -> List<MemoryEntry>
+    ): List<MemoryEntry> {
+        return if (trimmedQuery.isBlank()) {
             active
-        } else if (isGreeting) {
+        } else if (isGreetingOrChitChat(trimmedQuery)) {
             // For greetings, NEVER inject user facts, preferences, or notes!
             // Only behavioral instructions (e.g. "always reply in Spanish") may apply.
             active.filter { it.category == MemoryCategory.INSTRUCTION }
         } else if (isOpenEndedRecallQuery(trimmedQuery)) {
             active
         } else if (isMemoryRecallQuery(trimmedQuery)) {
-            val matched = findRelevantMemories(trimmedQuery, active)
+            val matched = relevant(trimmedQuery, active)
             if (matched.isNotEmpty()) matched else active
         } else {
             // For general queries, keep instructions and only include facts relevant to the query topic
             val instructions = active.filter { it.category == MemoryCategory.INSTRUCTION }
-            val relevantFacts = findRelevantMemories(
+            val relevantFacts = relevant(
                 trimmedQuery,
                 active.filter { it.category != MemoryCategory.INSTRUCTION }
             )
             instructions + relevantFacts
         }
+    }
 
+    private fun buildMemoryBlock(relevantEntries: List<MemoryEntry>): String {
         if (relevantEntries.isEmpty()) return ""
 
         val sb = StringBuilder()
@@ -280,8 +367,19 @@ class PersistentMemoryManager(
             }
         }
 
+        // 1b. Spanish explicit triggers (accent-insensitive; offsets come from the original text)
+        for (trigger in SPANISH_EXPLICIT_TRIGGERS) {
+            val consumed = MemoryRelevance.foldedPrefixLength(trimmed, trigger)
+            if (consumed > 0) {
+                val cleaned = cleanMemoryContent(trimmed.substring(consumed).trim()) ?: return null
+                return Pair(cleaned, determineCategory(cleaned))
+            }
+        }
+
         // 2. Reject questions and common conversational commands
         if (trimmed.endsWith("?")) return null
+        val foldedStart = MemoryRelevance.fold(trimmed).trimStart('¿', '¡', ' ')
+        if (SPANISH_NON_MEMORY_STARTERS.any { foldedStart.startsWith(it) }) return null
 
         val nonMemoryStarters = listOf(
             "what ", "what's ", "whats ", "who ", "who's ", "whos ", "where ", "where's ", "wheres ",
@@ -315,6 +413,29 @@ class PersistentMemoryManager(
         ) {
             val cleaned = cleanMemoryContent(trimmed) ?: return null
             return Pair(cleaned, MemoryCategory.INSTRUCTION)
+        }
+
+        // 3b. Spanish rules, facts and preferences (matched accent-insensitively; content kept as written)
+        val foldedTrimmed = MemoryRelevance.fold(trimmed)
+        if (foldedTrimmed.startsWith("de ahora en adelante")) {
+            val consumed = MemoryRelevance.foldedPrefixLength(trimmed, "de ahora en adelante")
+            if (consumed > 0) {
+                val rule = trimmed.substring(consumed).trim().trimStart(',', ':', ' ').trim()
+                val cleaned = cleanMemoryContent(rule) ?: return null
+                return Pair(cleaned, MemoryCategory.INSTRUCTION)
+            }
+        }
+        if (SPANISH_INSTRUCTION_STARTERS.any { foldedTrimmed.startsWith(it) }) {
+            val cleaned = cleanMemoryContent(trimmed) ?: return null
+            return Pair(cleaned, MemoryCategory.INSTRUCTION)
+        }
+        if (SPANISH_FACT_STARTERS.any { foldedTrimmed.startsWith(it) }) {
+            val cleaned = cleanMemoryContent(trimmed) ?: return null
+            return Pair(cleaned, MemoryCategory.FACT)
+        }
+        if (SPANISH_PREFERENCE_STARTERS.any { foldedTrimmed.startsWith(it) }) {
+            val cleaned = cleanMemoryContent(trimmed) ?: return null
+            return Pair(cleaned, MemoryCategory.PREFERENCE)
         }
 
         // 4. First-person facts & attributes
@@ -441,6 +562,7 @@ class PersistentMemoryManager(
 
     private fun determineCategory(content: String): MemoryCategory {
         val lower = content.lowercase(Locale.ROOT)
+        val folded = MemoryRelevance.fold(content)
         return when {
             lower.contains("prefer") ||
             lower.contains("favorite") ||
@@ -450,7 +572,9 @@ class PersistentMemoryManager(
             lower.startsWith("i dislike ") ||
             lower.startsWith("i hate ") ||
             lower.startsWith("i don't like ") ||
-            lower.startsWith("i dont like ") -> MemoryCategory.PREFERENCE
+            lower.startsWith("i dont like ") ||
+            SPANISH_PREFERENCE_STARTERS.any { folded.startsWith(it) } ||
+            folded.contains("favorit") -> MemoryCategory.PREFERENCE
 
             lower.startsWith("always ") ||
             lower.startsWith("never ") ||
@@ -464,7 +588,8 @@ class PersistentMemoryManager(
             lower.startsWith("write in ") ||
             lower.startsWith("format ") ||
             lower.contains("bullet point") ||
-            lower.contains("concise") -> MemoryCategory.INSTRUCTION
+            lower.contains("concise") ||
+            SPANISH_INSTRUCTION_STARTERS.any { folded.startsWith(it) } -> MemoryCategory.INSTRUCTION
 
             lower.startsWith("my ") ||
             lower.startsWith("i am ") ||
@@ -478,7 +603,8 @@ class PersistentMemoryManager(
             lower.contains(" is my ") ||
             lower.contains(" are my ") ||
             lower.contains(" is named ") ||
-            lower.contains("'s name is ") -> MemoryCategory.FACT
+            lower.contains("'s name is ") ||
+            SPANISH_FACT_STARTERS.any { folded.startsWith(it) } -> MemoryCategory.FACT
 
             else -> MemoryCategory.GENERAL
         }
@@ -529,25 +655,30 @@ class PersistentMemoryManager(
 
     fun isGreetingOrChitChat(text: String): Boolean {
         if (text.isBlank()) return false
-        val lower = text.lowercase(Locale.ROOT).trim().removeSuffix("!").removeSuffix(".").removeSuffix("?").trim()
+        val lower = MemoryRelevance.fold(text).trim().trimStart('¿', '¡', ' ')
+            .removeSuffix("!").removeSuffix(".").removeSuffix("?").trim()
         val exactGreetings = setOf(
             "hi", "hello", "hey", "hii", "heyy", "hiii", "yo", "sup",
             "what's up", "whats up", "what's new", "whats new",
             "howdy", "how are you", "how are you doing", "how r u",
             "good morning", "good evening", "good afternoon", "good day",
             "greetings", "hey there", "hello there", "hi there",
-            "ok", "okay", "cool", "thanks", "thank you"
+            "ok", "okay", "cool", "thanks", "thank you",
+            // Spanish (accent-folded)
+            "hola", "buenos dias", "buenas", "buenas tardes", "buenas noches", "buen dia",
+            "que tal", "hola que tal", "como estas", "saludos", "gracias", "muchas gracias", "vale"
         )
         if (lower in exactGreetings) return true
         val starters = listOf(
-            "hi ", "hello ", "hey ", "howdy ", "good morning ", "good afternoon ", "good evening ", "greetings "
+            "hi ", "hello ", "hey ", "howdy ", "good morning ", "good afternoon ", "good evening ", "greetings ",
+            "hola ", "buenos dias ", "buenas tardes ", "buenas noches ", "saludos "
         )
         return starters.any { lower.startsWith(it) } && lower.length < 30
     }
 
     fun isOpenEndedRecallQuery(query: String): Boolean {
         if (query.isBlank()) return false
-        val lower = query.lowercase(Locale.ROOT).trim()
+        val lower = MemoryRelevance.fold(query).trim()
         val openRecallTriggers = listOf(
             "what do you know about me",
             "what do you remember about me",
@@ -559,14 +690,24 @@ class PersistentMemoryManager(
             "tell me about myself",
             "what have you stored about me",
             "show my memories",
-            "list my memories"
+            "list my memories",
+            // Spanish (accent-folded)
+            "que sabes de mi",
+            "que recuerdas de mi",
+            "que sabes sobre mi",
+            "que recuerdas sobre mi",
+            "hablame de mi",
+            "que memorias tienes",
+            "muestra mis memorias",
+            "lista mis memorias",
+            "que te dije"
         )
         return openRecallTriggers.any { lower.contains(it) }
     }
 
     fun isMemoryRecallQuery(query: String): Boolean {
         if (query.isBlank()) return false
-        val lower = query.lowercase(Locale.ROOT).trim()
+        val lower = MemoryRelevance.fold(query).trim()
         val queryStarters = listOf(
             "what things i like", "what things do i like", "what food i like", "what foods i like",
             "what do i like", "what i like", "what do i love", "what i love",
@@ -579,37 +720,75 @@ class PersistentMemoryManager(
             "what is my dog", "what's my dog", "what is my cat", "what's my cat",
             "what do you know about me", "what do you remember about me",
             "what did i tell you to remember", "what did i tell you", "what did i say earlier",
-            "do you remember what i", "do you know what i", "tell me what i like", "tell me about myself"
+            "do you remember what i", "do you know what i", "tell me what i like", "tell me about myself",
+            // Spanish (accent-folded)
+            "que me gusta", "que cosas me gustan", "que comida me gusta", "que comidas me gustan",
+            "que bebidas me gustan", "que prefiero", "cuales son mis preferencias",
+            "cual es mi nombre", "como me llamo", "donde vivo", "donde trabajo", "quien soy",
+            "que sabes de mi", "que recuerdas de mi"
         )
         return queryStarters.any { lower.startsWith(it) || lower.contains(it) }
     }
 
+    /** Keyword-only matching (Unicode-aware, accent-folded, synonym-expanded). Entries with overlap > 0, best first. */
     fun findRelevantMemories(query: String, entries: List<MemoryEntry>): List<MemoryEntry> {
-        val trimmedQuery = query.trim().lowercase(Locale.ROOT)
-        if (trimmedQuery.length < 3 || entries.isEmpty()) return emptyList()
+        if (query.trim().length < 3 || entries.isEmpty()) return emptyList()
 
-        val stopWords = setOf(
-            "what", "is", "my", "i", "do", "to", "the", "a", "an", "can", "you",
-            "tell", "me", "how", "who", "where", "when", "why", "are", "about",
-            "remember", "know", "recall", "say", "said", "and", "or", "in", "on", "at", "for"
-        )
-        val queryKeywords = trimmedQuery
-            .split(Regex("""[^a-zA-Z0-9]+"""))
-            .filter { it.length > 2 && it !in stopWords }
-
+        val queryKeywords = MemoryRelevance.tokenize(query, MemoryRelevance.QUERY_STOP_WORDS)
         if (queryKeywords.isEmpty()) return emptyList()
 
-        val expandedQuery = expandWithSynonyms(queryKeywords)
+        val expandedQuery = MemoryRelevance.expand(queryKeywords)
 
         return entries.mapNotNull { entry ->
-            val contentWords = entry.content.lowercase(Locale.ROOT)
-                .split(Regex("""[^a-zA-Z0-9]+"""))
-                .filter { it.length > 2 && it !in stopWords }
-                .toSet()
-            val expandedContent = expandWithSynonyms(contentWords)
-            val overlap = expandedQuery.count { it in expandedContent }
+            val overlap = MemoryRelevance.keywordHits(
+                expandedQuery,
+                MemoryRelevance.tokenize(entry.content, MemoryRelevance.QUERY_STOP_WORDS)
+            )
             if (overlap > 0) entry to overlap else null
         }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /**
+     * Hybrid memory retrieval: 0.7 * cosine + 0.3 * keyword overlap with the active document-search embedder.
+     * Keeps entries with cosine >= 0.35 (0.2 for the lexical engine) or any keyword overlap, returns the top [k].
+     * Falls back to [findRelevantMemories] (top [k]) when no embedder is available or embedding fails.
+     * Blank queries return an empty list. Call from a background dispatcher.
+     */
+    suspend fun relevantMemories(query: String, entries: List<MemoryEntry>, k: Int = 6): List<MemoryEntry> {
+        val trimmed = query.trim()
+        if (trimmed.length < 3 || entries.isEmpty() || k <= 0) return emptyList()
+
+        val semantic: List<MemoryEntry>? = try {
+            val universeIds = memoryStore.getAll().map { it.id }.toSet() + entries.map { it.id }
+            val set = vectorIndex.vectorsFor(entries, universeIds)
+            if (set == null) {
+                null
+            } else {
+                val queryVector = withContext(Dispatchers.Default) { set.engine.embedQuery(trimmed) }
+                MemoryRelevance.rankBySimilarity(
+                    queryTokens = MemoryRelevance.tokenize(trimmed, MemoryRelevance.QUERY_STOP_WORDS),
+                    entries = entries,
+                    vectors = set.vectors,
+                    queryVector = queryVector,
+                    threshold = MemoryRelevance.thresholdFor(set.engine.algorithmId),
+                    k = k
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+        return semantic ?: findRelevantMemories(trimmed, entries).take(k)
+    }
+
+    /** Label for the embedder behind [relevantMemories], e.g. "Semantic search: potion-multilingual-128M" or "Keyword search". */
+    suspend fun searchEngineLabel(): String {
+        val engine = vectorIndex.activeEngine() ?: return "Keyword search"
+        if (engine.algorithmId == EmbeddingModels.LEXICAL_ID) return "Keyword search"
+        val name = EmbeddingModels.find(engine.algorithmId)?.displayName ?: engine.algorithmId
+        return "Semantic search: $name"
     }
 
     /**
@@ -618,31 +797,22 @@ class PersistentMemoryManager(
      * Returns a clear, natural second-person answer if a matching memory is found.
      */
     fun findAnswerForUserQuery(query: String): String? {
-        val trimmedQuery = query.trim().lowercase(Locale.ROOT)
-        if (trimmedQuery.length < 3) return null
+        if (query.trim().length < 3) return null
         val active = memoryStore.getActive()
         if (active.isEmpty()) return null
 
-        val stopWords = setOf(
-            "what", "is", "my", "i", "do", "to", "the", "a", "an", "can", "you",
-            "tell", "me", "how", "who", "where", "when", "why", "are", "about",
-            "remember", "know", "recall", "say", "said"
-        )
-        val queryKeywords = trimmedQuery
-            .split(Regex("""[^a-zA-Z0-9]+"""))
-            .filter { it.length > 2 && it !in stopWords }
+        val answerStopWords = MemoryRelevance.QUERY_STOP_WORDS - setOf("in", "on", "at", "for", "and", "or")
+        val queryKeywords = MemoryRelevance.tokenize(query, answerStopWords)
 
         if (queryKeywords.isEmpty()) return null
 
-        val expandedQuery = expandWithSynonyms(queryKeywords)
+        val expandedQuery = MemoryRelevance.expand(queryKeywords)
 
         val matches = active.mapNotNull { entry ->
-            val contentWords = entry.content.lowercase(Locale.ROOT)
-                .split(Regex("""[^a-zA-Z0-9]+"""))
-                .filter { it.length > 2 && it !in stopWords }
-                .toSet()
-            val expandedContent = expandWithSynonyms(contentWords)
-            val overlap = expandedQuery.count { it in expandedContent }
+            val overlap = MemoryRelevance.keywordHits(
+                expandedQuery,
+                MemoryRelevance.tokenize(entry.content, answerStopWords)
+            )
             if (overlap > 0) entry to overlap else null
         }.sortedByDescending { it.second }
 
@@ -659,29 +829,39 @@ class PersistentMemoryManager(
         return "Based on what you told me, $descriptions."
     }
 
-    private fun expandWithSynonyms(words: Collection<String>): Set<String> {
-        val expanded = words.toMutableSet()
-        for (word in words) {
-            for (group in SYNONYM_GROUPS) {
-                if (word in group) {
-                    expanded.addAll(group)
-                }
-            }
-        }
-        return expanded
-    }
-
     companion object {
-        private val SYNONYM_GROUPS = listOf(
-            setOf("eat", "food", "foods", "eating", "dish", "dishes", "meal", "meals", "snack", "snacks"),
-            setOf("drink", "drinks", "drinking", "beverage", "beverages"),
-            setOf("like", "likes", "love", "loves", "prefer", "prefers", "preference", "preferences", "favorite", "favourite"),
-            setOf("live", "lives", "living", "reside", "resides", "stay", "stays", "city", "country", "home", "town"),
-            setOf("name", "names", "called", "call"),
-            setOf("dog", "dogs", "puppy", "puppies", "cat", "cats", "kitten", "kittens", "pet", "pets"),
-            setOf("work", "job", "profession", "career", "company", "occupation"),
-            setOf("go", "going", "visit", "visiting", "travel", "traveling", "trip", "destination", "place", "places", "tour", "touring")
+        /** Spanish explicit "remember this" triggers, accent-folded. Longer phrases first. */
+        private val SPANISH_EXPLICIT_TRIGGERS = listOf(
+            "recuerda que ", "recuerda: ", "recuerda ",
+            "acuérdate de que ", "acuerdate de que ", "acuérdate de ", "acuerdate de ",
+            "no olvides que ", "no olvides ",
+            "guarda esto: ", "guarda que ", "anota que ", "apunta que ",
+            "ten en cuenta que "
+        ).map { MemoryRelevance.fold(it) }
+
+        /** Spanish messages that are questions, greetings or commands, never memories (accent-folded). */
+        private val SPANISH_NON_MEMORY_STARTERS = listOf(
+            "que ", "quien", "cual", "cuales", "donde", "cuando", "como ", "por que", "puedes ", "podrias ",
+            "hola", "buenos dias", "buenas", "gracias", "adios", "dime ", "explicame ", "escribe ", "crea ",
+            "busca ", "muestrame ", "dame ", "ayudame ", "cuentame "
         )
+
+        /** Spanish rules and standing instructions (accent-folded). */
+        private val SPANISH_INSTRUCTION_STARTERS = listOf(
+            "siempre ", "nunca ", "no hagas ", "responde en ", "responde siempre ", "contesta en ", "habla en "
+        )
+
+        /** Spanish first-person facts (accent-folded). */
+        private val SPANISH_FACT_STARTERS = listOf(
+            "mi nombre es ", "me llamo ", "vivo en ", "trabajo en ", "trabajo como ", "estudio en ",
+            "tengo un ", "tengo una ", "mi perro se llama ", "mi gato se llama "
+        )
+
+        /** Spanish first-person preferences (accent-folded). */
+        private val SPANISH_PREFERENCE_STARTERS = listOf(
+            "me gusta ", "me gustan ", "me encanta ", "me encantan ", "no me gusta ", "prefiero "
+        )
+
         @Volatile
         private var INSTANCE: PersistentMemoryManager? = null
 

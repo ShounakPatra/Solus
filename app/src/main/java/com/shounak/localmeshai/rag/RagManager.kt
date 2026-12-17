@@ -1113,10 +1113,16 @@ class RagManager(
             if (modelId == EmbeddingModels.LEXICAL_ID) {
                 engine = UniversalSemanticEmbeddingEngine()
             } else {
-                val spec = requireNotNull(EmbeddingModels.find(modelId)) { "Unknown embedding model $modelId" }
-                _embeddingStatus.value = EmbeddingModelStatus.Downloading(0L, spec.downloadBytes)
-                EmbeddingModels.download(ctx, spec) { done, total ->
-                    _embeddingStatus.value = EmbeddingModelStatus.Downloading(done, total)
+                val spec = requireNotNull(EmbeddingModels.find(ctx, modelId)) { "Unknown embedding model $modelId" }
+                if (spec.isRemote) {
+                    _embeddingStatus.value = EmbeddingModelStatus.Downloading(0L, spec.downloadBytes)
+                    EmbeddingModels.download(ctx, spec) { done, total ->
+                        _embeddingStatus.value = EmbeddingModelStatus.Downloading(done, total)
+                    }
+                } else {
+                    check(EmbeddingModels.isInstalled(ctx, spec)) {
+                        "${spec.displayName} files are missing. Import the folder again."
+                    }
                 }
                 engine = EmbeddingModels.createEngine(ctx, spec)
             }
@@ -1150,6 +1156,32 @@ class RagManager(
         synchronized(this) {
             if (modelSwitchJob?.isActive == true) return
             modelSwitchJob = modelSwitchScope.launch { setEmbeddingModel(modelId) }
+        }
+    }
+
+    /**
+     * Deletes the files of an installed neural model ([modelId]). When it is the active embedder,
+     * search first switches back to the built-in lexical engine, which re-indexes the documents.
+     */
+    suspend fun removeEmbeddingModel(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext Result.failure(IllegalStateException("Android Context is required"))
+        if (modelId == embeddingEngine.algorithmId && modelId != EmbeddingModels.LEXICAL_ID) {
+            setEmbeddingModel(EmbeddingModels.LEXICAL_ID).onFailure { return@withContext Result.failure(it) }
+        }
+        val result: Result<Unit> = runCatching {
+            EmbeddingModels.find(ctx, modelId)?.let { EmbeddingModels.delete(ctx, it) }
+            Unit
+        }
+        _embeddingFilesRevision.value += 1
+        result.exceptionOrNull()?.let { _embeddingStatus.value = EmbeddingModelStatus.Failed(it.message ?: it.javaClass.simpleName) }
+        result
+    }
+
+    /** Fire-and-forget form of [removeEmbeddingModel], serialised with model switches. */
+    fun requestRemoveEmbeddingModel(modelId: String) {
+        synchronized(this) {
+            if (modelSwitchJob?.isActive == true) return
+            modelSwitchJob = modelSwitchScope.launch { removeEmbeddingModel(modelId) }
         }
     }
 
@@ -1277,7 +1309,7 @@ class RagManager(
 
         private fun create(context: Context): RagManager {
             val selected = com.shounak.localmeshai.utils.AppSettings.getInstance(context).settings.value.ragEmbeddingModel
-            val spec = EmbeddingModels.find(selected)
+            val spec = EmbeddingModels.find(context, selected)
             if (spec != null && EmbeddingModels.isInstalled(context, spec)) {
                 val engine = EmbeddingModels.createEngine(context, spec)
                 return RagManager(context, engine, storeFor(context, engine))

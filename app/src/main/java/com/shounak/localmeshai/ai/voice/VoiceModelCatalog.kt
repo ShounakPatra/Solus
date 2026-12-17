@@ -1,6 +1,7 @@
 package com.shounak.localmeshai.ai.voice
 
 import android.content.Context
+import com.shounak.localmeshai.utils.RepoFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -30,8 +31,18 @@ data class VoiceModelSpec(
     val repository: String,
     val revision: String,
     val description: String,
-    val artifacts: List<VoiceRemoteArtifact>
+    val artifacts: List<VoiceRemoteArtifact>,
+    /**
+     * When true, the repository's current commit and per-file sha256 (Hub LFS oid) are resolved
+     * right before download and every download is pinned to that commit. Artifacts then carry an
+     * empty [VoiceRemoteArtifact.expectedSha256] until resolution; size is still checked.
+     */
+    val resolveHashesAtDownload: Boolean = false
 ) {
+    /** Built-in specs point at a Hugging Face repository; imported local models do not. */
+    val isRemote: Boolean
+        get() = repository.isNotBlank()
+
     val totalSizeBytes: Long
         get() = artifacts.sumOf { it.expectedSizeBytes }
 
@@ -58,6 +69,13 @@ data class VoiceAssetsDownloadStatus(
 object VoiceModelCatalog {
     const val SILERO_VAD_ID = "silero-vad-onnx"
     const val WHISPER_TINY_EN_ID = "whisper-tiny-en-onnx"
+    const val WHISPER_BASE_ID = "whisper-base-onnx"
+    const val WHISPER_SMALL_ID = "whisper-small-onnx"
+    const val WHISPER_LARGE_V3_TURBO_ID = "whisper-large-v3-turbo-onnx"
+
+    /** Local file names the recognizer loads; remote artifacts are saved under these names. */
+    const val WHISPER_ENCODER_LOCAL_NAME = "encoder_model_quantized.onnx"
+    const val WHISPER_DECODER_LOCAL_NAME = "decoder_model_merged_quantized.onnx"
 
     val SILERO_VAD = VoiceModelSpec(
         id = SILERO_VAD_ID,
@@ -114,6 +132,141 @@ object VoiceModelCatalog {
         )
     )
 
+    val WHISPER_BASE = hubWhisperSpec(
+        id = WHISPER_BASE_ID,
+        displayName = "Whisper Base (multilingual, ONNX)",
+        repository = "onnx-community/whisper-base",
+        description = "Multilingual Whisper Base quantized ONNX (~77 MB). Speaks Spanish and English.",
+        encoderPath = "onnx/encoder_model_quantized.onnx",
+        encoderSizeBytes = 23_201_314L,
+        decoderPath = "onnx/decoder_model_merged_quantized.onnx",
+        decoderSizeBytes = 53_693_315L,
+        tokenizerSizeBytes = 2_480_466L,
+        configSizeBytes = 2_243L,
+        generationConfigSizeBytes = 3_832L
+    )
+
+    val WHISPER_SMALL = hubWhisperSpec(
+        id = WHISPER_SMALL_ID,
+        displayName = "Whisper Small (multilingual, ONNX)",
+        repository = "onnx-community/whisper-small",
+        description = "Multilingual Whisper Small quantized ONNX (~250 MB). Better quality than Base.",
+        encoderPath = "onnx/encoder_model_quantized.onnx",
+        encoderSizeBytes = 92_326_160L,
+        decoderPath = "onnx/decoder_model_merged_quantized.onnx",
+        decoderSizeBytes = 156_750_845L,
+        tokenizerSizeBytes = 2_480_466L,
+        configSizeBytes = 2_227L,
+        generationConfigSizeBytes = 3_893L
+    )
+
+    val WHISPER_LARGE_V3_TURBO = hubWhisperSpec(
+        id = WHISPER_LARGE_V3_TURBO_ID,
+        displayName = "Whisper large-v3-turbo (multilingual, Q4 ONNX)",
+        repository = "onnx-community/whisper-large-v3-turbo",
+        description = "Whisper large-v3-turbo Q4 ONNX (~760 MB). Best quality, needs roughly 1.5-2 GB free RAM and is slow on phones.",
+        encoderPath = "onnx/encoder_model_q4.onnx",
+        encoderSizeBytes = 424_942_775L,
+        decoderPath = "onnx/decoder_model_merged_q4.onnx",
+        decoderSizeBytes = 334_147_222L,
+        tokenizerSizeBytes = 2_480_617L,
+        configSizeBytes = 1_332L,
+        generationConfigSizeBytes = 3_897L
+    )
+
+    /** Piper voice (text-to-speech) files are stored under these names in the voice's directory. */
+    const val PIPER_ONNX_LOCAL_NAME = "voice.onnx"
+    const val PIPER_CONFIG_LOCAL_NAME = "voice.onnx.json"
+    const val PIPER_ES_MX_CLAUDE_HIGH_ID = "piper-es_MX-claude-high"
+
+    /** Optional Spanish (Mexico) Piper read-aloud voice; TinyVoca stays the default TTS. */
+    val PIPER_ES_MX_CLAUDE_HIGH = VoiceModelSpec(
+        id = PIPER_ES_MX_CLAUDE_HIGH_ID,
+        displayName = "Piper · Español (México) · claude",
+        repository = "rhasspy/piper-voices",
+        revision = "main",
+        description = "Piper neural Spanish (Mexico) voice 'claude', high quality, 22.05 kHz. Runs fully offline.",
+        artifacts = listOf(
+            VoiceRemoteArtifact(
+                id = "piper_es_mx_claude_high_onnx",
+                relativeUrl = "es/es_MX/claude/high/es_MX-claude-high.onnx",
+                localFileName = PIPER_ONNX_LOCAL_NAME,
+                expectedSizeBytes = 63_122_309L,
+                expectedSha256 = ""
+            ),
+            VoiceRemoteArtifact(
+                id = "piper_es_mx_claude_high_config",
+                relativeUrl = "es/es_MX/claude/high/es_MX-claude-high.onnx.json",
+                localFileName = PIPER_CONFIG_LOCAL_NAME,
+                expectedSizeBytes = 4_963L,
+                expectedSha256 = ""
+            )
+        ),
+        resolveHashesAtDownload = true
+    )
+
+    /**
+     * Hub-hosted Whisper pipeline. Remote file names differ per repo (e.g. `encoder_model_q4.onnx`),
+     * but the local names always match what [WhisperOnnxRecognizer] loads.
+     */
+    private fun hubWhisperSpec(
+        id: String,
+        displayName: String,
+        repository: String,
+        description: String,
+        encoderPath: String,
+        encoderSizeBytes: Long,
+        decoderPath: String,
+        decoderSizeBytes: Long,
+        tokenizerSizeBytes: Long,
+        configSizeBytes: Long,
+        generationConfigSizeBytes: Long
+    ) = VoiceModelSpec(
+        id = id,
+        displayName = displayName,
+        repository = repository,
+        revision = "main",
+        description = description,
+        artifacts = listOf(
+            VoiceRemoteArtifact(
+                id = "${id}_encoder",
+                relativeUrl = encoderPath,
+                localFileName = WHISPER_ENCODER_LOCAL_NAME,
+                expectedSizeBytes = encoderSizeBytes,
+                expectedSha256 = ""
+            ),
+            VoiceRemoteArtifact(
+                id = "${id}_decoder_merged",
+                relativeUrl = decoderPath,
+                localFileName = WHISPER_DECODER_LOCAL_NAME,
+                expectedSizeBytes = decoderSizeBytes,
+                expectedSha256 = ""
+            ),
+            VoiceRemoteArtifact(
+                id = "${id}_tokenizer",
+                relativeUrl = "tokenizer.json",
+                localFileName = "tokenizer.json",
+                expectedSizeBytes = tokenizerSizeBytes,
+                expectedSha256 = ""
+            ),
+            VoiceRemoteArtifact(
+                id = "${id}_config",
+                relativeUrl = "config.json",
+                localFileName = "config.json",
+                expectedSizeBytes = configSizeBytes,
+                expectedSha256 = ""
+            ),
+            VoiceRemoteArtifact(
+                id = "${id}_generation_config",
+                relativeUrl = "generation_config.json",
+                localFileName = "generation_config.json",
+                expectedSizeBytes = generationConfigSizeBytes,
+                expectedSha256 = ""
+            )
+        ),
+        resolveHashesAtDownload = true
+    )
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -130,7 +283,15 @@ object VoiceModelCatalog {
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
     fun directory(context: Context, spec: VoiceModelSpec): File =
-        File(context.filesDir, "voice/${spec.id}")
+        directoryForId(context, spec.id)
+
+    internal fun directoryForId(context: Context, id: String): File =
+        File(context.filesDir, "voice/" + id.replace('/', '_'))
+
+    /** Bumps [revision] so observers re-read selection or installed state. */
+    internal fun notifyChanged() {
+        _revision.value += 1L
+    }
 
     fun sileroVadFile(context: Context): File =
         File(directory(context, SILERO_VAD), "silero_vad.onnx")
@@ -172,7 +333,7 @@ object VoiceModelCatalog {
         specs: List<VoiceModelSpec>,
         bearerToken: String? = null
     ) = withContext(Dispatchers.IO) {
-        val pending = specs.filterNot { isInstalled(context, it) }
+        val pending = specs.filterNot { isInstalled(context, it) }.filter { it.isRemote }
         if (pending.isEmpty()) return@withContext
         val grandTotal = pending.sumOf { it.totalSizeBytes }
         var completedAcrossSpecs = 0L
@@ -185,9 +346,14 @@ object VoiceModelCatalog {
         try {
             for (spec in pending) {
                 currentCoroutineContext().ensureActive()
+                val target = if (spec.resolveHashesAtDownload) {
+                    resolveAtCommit(spec, bearerToken)
+                } else {
+                    spec
+                }
                 downloadSpec(
                     dir = directory(context, spec),
-                    spec = spec,
+                    spec = target,
                     bearerToken = bearerToken
                 ) { specDone, _ ->
                     _downloadStatus.value = VoiceAssetsDownloadStatus(
@@ -215,6 +381,73 @@ object VoiceModelCatalog {
         }
     }
 
+    /** Resolves the repo's current commit and file hashes, then pins [spec] to that commit. */
+    /**
+     * Resolves the current commit of [spec]'s repository and lists only the folders that hold its
+     * artifacts (not the whole tree: rhasspy/piper-voices has thousands of files).
+     */
+    internal suspend fun resolveAtCommit(spec: VoiceModelSpec, bearerToken: String?): VoiceModelSpec =
+        withContext(Dispatchers.IO) {
+            val commitSha = hubGetJson(
+                "https://huggingface.co/api/models/${spec.repository}/revision/${spec.revision}",
+                bearerToken
+            ).let { org.json.JSONObject(it).optString("sha") }
+            if (commitSha.isBlank()) throw IOException("Could not resolve ${spec.repository}")
+            val dirs = spec.artifacts.map { it.relativeUrl.substringBeforeLast('/', "") }.distinct()
+            val files = dirs.flatMap { dir ->
+                val url = buildString {
+                    append("https://huggingface.co/api/models/${spec.repository}/tree/$commitSha")
+                    if (dir.isNotEmpty()) append("/").append(dir)
+                }
+                parseTreeListing(hubGetJson(url, bearerToken))
+            }
+            pinArtifactsToCommit(spec, commitSha, files)
+        }
+
+    /** Parses one Hub `tree` page: files only, sha256 from the LFS pointer when present. */
+    internal fun parseTreeListing(json: String): List<RepoFile> {
+        val arr = org.json.JSONArray(json)
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            if (o.optString("type") != "file") return@mapNotNull null
+            val lfs = o.optJSONObject("lfs")
+            RepoFile(
+                path = o.getString("path"),
+                sizeBytes = lfs?.optLong("size", o.optLong("size")) ?: o.optLong("size"),
+                sha256 = lfs?.optString("oid")?.ifBlank { null }
+            )
+        }
+    }
+
+    private fun hubGetJson(url: String, bearerToken: String?): String {
+        val req = Request.Builder().url(url).header("Accept", "application/json")
+        if (!bearerToken.isNullOrBlank()) req.header("Authorization", "Bearer ${bearerToken.trim()}")
+        httpClient.newCall(req.build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code} from Hugging Face")
+            return r.body.string()
+        }
+    }
+
+    /**
+     * Pure mapping from a Hub file listing to pinned artifacts. Fails when a required file is
+     * missing or its size differs from the size the spec was built with.
+     */
+    internal fun pinArtifactsToCommit(spec: VoiceModelSpec, commitSha: String, files: List<RepoFile>): VoiceModelSpec {
+        require(commitSha.isNotBlank()) { "Empty commit SHA for ${spec.repository}" }
+        val pinned = spec.artifacts.map { artifact ->
+            val file = files.firstOrNull { it.path == artifact.relativeUrl }
+                ?: throw IOException("${artifact.relativeUrl} not found in ${spec.repository} at $commitSha")
+            if (file.sizeBytes != artifact.expectedSizeBytes) {
+                throw IOException(
+                    "Size mismatch for ${artifact.relativeUrl} in ${spec.repository}: " +
+                        "expected ${artifact.expectedSizeBytes}, Hub reports ${file.sizeBytes}"
+                )
+            }
+            artifact.copy(expectedSha256 = file.sha256.orEmpty())
+        }
+        return spec.copy(revision = commitSha, artifacts = pinned)
+    }
+
     internal suspend fun downloadSpec(
         dir: File,
         spec: VoiceModelSpec,
@@ -231,7 +464,8 @@ object VoiceModelCatalog {
         for (artifact in spec.artifacts) {
             currentCoroutineContext().ensureActive()
             val target = File(dir, artifact.localFileName)
-            if (target.isFile && target.length() == artifact.expectedSizeBytes && sha256(target) == artifact.expectedSha256) {
+            val targetComplete = target.isFile && target.length() == artifact.expectedSizeBytes
+            if (targetComplete && (artifact.expectedSha256.isEmpty() || sha256(target) == artifact.expectedSha256)) {
                 done += artifact.expectedSizeBytes
                 onProgress(done, total)
                 continue
@@ -316,10 +550,12 @@ object VoiceModelCatalog {
             part.delete()
             throw IOException("Size mismatch for ${artifact.localFileName}: expected ${artifact.expectedSizeBytes}, got $actualLength")
         }
-        val actualSha = sha256(part)
-        if (!actualSha.equals(artifact.expectedSha256, ignoreCase = true)) {
-            part.delete()
-            throw IOException("SHA-256 verification failed for ${artifact.localFileName}")
+        if (artifact.expectedSha256.isNotEmpty()) {
+            val actualSha = sha256(part)
+            if (!actualSha.equals(artifact.expectedSha256, ignoreCase = true)) {
+                part.delete()
+                throw IOException("SHA-256 verification failed for ${artifact.localFileName}")
+            }
         }
     }
 

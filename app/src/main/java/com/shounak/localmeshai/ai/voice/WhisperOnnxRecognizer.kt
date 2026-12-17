@@ -82,7 +82,12 @@ internal object WhisperGreedyDecoder {
  */
 class WhisperOnnxRecognizer(
     private val context: Context,
-    private val modelDir: File
+    private val modelDir: File,
+    /**
+     * Optional ISO 639-1 code (e.g. "es", "en") forced onto multilingual models instead of
+     * auto-detecting the language. Ignored when null, blank, or missing from the tokenizer.
+     */
+    private val forcedLanguageCode: String? = null
 ) : AutoCloseable {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val runMutex = Mutex()
@@ -222,11 +227,16 @@ class WhisperOnnxRecognizer(
                     tokens.add(sot)
                     val vocabSize = configJson.optInt("vocab_size", 51864)
                     if (vocabSize >= 51865) {
-                        val langLogits = runDecoderStep(tokens, encoderHidden, runOptions)
-                        val langToken = CandleBridge.languageTokens(tokenizerHandle)
-                            .filter { it in langLogits.indices }
-                            .maxByOrNull { langLogits[it] }
-                        if (langToken != null) tokens.add(langToken)
+                        val forcedToken = forcedLanguageToken()
+                        if (forcedToken != null) {
+                            tokens.add(forcedToken)
+                        } else {
+                            val langLogits = runDecoderStep(tokens, encoderHidden, runOptions)
+                            val langToken = CandleBridge.languageTokens(tokenizerHandle)
+                                .filter { it in langLogits.indices }
+                                .maxByOrNull { langLogits[it] }
+                            if (langToken != null) tokens.add(langToken)
+                        }
                     }
                     if (transcribeTok >= 0) tokens.add(transcribeTok)
                     tokens.add(noTimestamps)
@@ -274,6 +284,12 @@ class WhisperOnnxRecognizer(
             activeRunOptions.compareAndSet(runOptions, null)
             closeQuietly(runOptions)
         }
+    }
+
+    /** Token id of `<|code|>` when a language is forced and the tokenizer knows it; otherwise null. */
+    private fun forcedLanguageToken(): Int? {
+        val code = forcedLanguageCode?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        return CandleBridge.tokenId(tokenizerHandle, "<|$code|>").takeIf { it >= 0 }
     }
 
     private fun runDecoderStep(

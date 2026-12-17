@@ -21,6 +21,7 @@ haze = "1.7.3"
 pdfboxAndroid = "2.0.27.0"
 latexRenderer = "1.8.0"
 okhttp = "5.5.1"
+javascriptengine = "1.0.0"
 orgJson = "20260814"
 autoValueAnnotations = "1.11.1"
 
@@ -61,6 +62,7 @@ latex-base = { module = "io.github.huarangmeng:latex-base", version.ref = "latex
 latex-parser = { module = "io.github.huarangmeng:latex-parser", version.ref = "latexRenderer" }
 latex-renderer = { module = "io.github.huarangmeng:latex-renderer", version.ref = "latexRenderer" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+androidx-javascriptengine = { group = "androidx.javascriptengine", name = "javascriptengine", version.ref = "javascriptengine" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

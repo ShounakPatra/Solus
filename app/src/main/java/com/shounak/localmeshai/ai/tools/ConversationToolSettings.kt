@@ -22,7 +22,7 @@ internal data class ConversationToolSettings(
                 return ConversationToolSettings(false, false, emptySet(), "[]", false, "[]", emptySet())
             }
             val custom = CustomSkillCodec.decode(settings.customToolSkills).filter { it.id in settings.enabledToolSkills }.sortedBy { it.id }
-            val available = SkillCatalog.defaults + SkillCatalog.builtins.map { it.id } + custom.map { it.id }
+            val available = SkillCatalog.defaults + SkillCatalog.builtins.map { it.id } + custom.map { it.id } + JavaScriptTool.NAME + ImageGenerationTool.NAME
             val effective = mutableSetOf<String>()
             if (settings.enableToolCalling) {
                 effective.addAll(settings.enabledToolSkills.intersect(available).let {

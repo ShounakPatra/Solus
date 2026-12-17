@@ -35,13 +35,15 @@ class OnnxBertEmbeddingEngine(
     private val idleReleaseMillis: Long = 60_000L,
     private val calibrationFloor: Float = 0f,
     private val calibrationSpan: Float = 1f,
-    private val appContext: android.content.Context? = null
+    private val appContext: android.content.Context? = null,
+    /** Vocabulary format of [vocabFile]; inferred from its name unless given (`vocab.txt` or `tokenizer.json`). */
+    private val tokenizerFormat: TokenizerFormat = TokenizerFormat.fromFileName(vocabFile.name)
 ) : SemanticEmbeddingEngine {
 
     private val environment by lazy { OrtEnvironment.getEnvironment() }
     private val sessionMutex = Mutex()
     private var session: OrtSession? = null
-    private var tokenizer: WordPieceTokenizer? = null
+    private var tokenizer: EmbeddingTokenizer? = null
     private var hasTokenTypeIds = false
     private var isStaticEmbeddingBag = false
     private val releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -107,19 +109,29 @@ class OnnxBertEmbeddingEngine(
         releaseScope.launch { sessionMutex.withLock { closeLocked() } }
     }
 
-    private fun openLocked(): Pair<OrtSession, WordPieceTokenizer> {
+    private fun openLocked(): Pair<OrtSession, EmbeddingTokenizer> {
         releaseJob?.cancel()
         val existing = session
         val existingTokenizer = tokenizer
         if (existing != null && existingTokenizer != null) return existing to existingTokenizer
         require(modelFile.isFile) { "Embedding model is missing: ${modelFile.name}" }
         require(vocabFile.isFile) { "Embedding vocabulary is missing: ${vocabFile.name}" }
-        val tk = WordPieceTokenizer.fromVocabFile(vocabFile, maxTokens)
+        val tk: EmbeddingTokenizer = when (tokenizerFormat) {
+            TokenizerFormat.WORDPIECE_VOCAB ->
+                WordPieceEmbeddingTokenizer(WordPieceTokenizer.fromVocabFile(vocabFile, maxTokens))
+            TokenizerFormat.TOKENIZER_JSON ->
+                TokenizerJsonEmbeddingTokenizer.open(vocabFile, maxTokens)
+        }
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(intraOpThreads)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
-        val created = options.use { environment.createSession(modelFile.absolutePath, it) }
+        val created = try {
+            options.use { environment.createSession(modelFile.absolutePath, it) }
+        } catch (e: Throwable) {
+            tk.close()
+            throw e
+        }
         try {
             if ("offsets" in created.inputNames && "input_ids" in created.inputNames) {
                 isStaticEmbeddingBag = true
@@ -135,6 +147,7 @@ class OnnxBertEmbeddingEngine(
             }
         } catch (e: Throwable) {
             created.close()
+            tk.close()
             throw e
         }
         hasTokenTypeIds = "token_type_ids" in created.inputNames
@@ -241,6 +254,7 @@ class OnnxBertEmbeddingEngine(
     private fun closeLocked() {
         session?.close()
         session = null
+        tokenizer?.close()
         tokenizer = null
     }
 }

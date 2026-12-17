@@ -2,6 +2,8 @@ package com.shounak.localmeshai.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,18 +20,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shounak.localmeshai.ai.hub.HubModelClient
+import com.shounak.localmeshai.ai.hub.HubPiperVoice
+import com.shounak.localmeshai.ai.hub.HubSttCandidate
+import com.shounak.localmeshai.ai.tts.PiperLocalImport
+import com.shounak.localmeshai.ai.tts.TinyVocaManager
+import com.shounak.localmeshai.ai.tts.TtsEngineSettings
 import com.shounak.localmeshai.ai.voice.VoiceModelCatalog
+import com.shounak.localmeshai.ai.voice.VoiceModelSpec
+import com.shounak.localmeshai.ai.voice.VoiceSttLocalImport
+import com.shounak.localmeshai.ai.voice.VoiceSttModels
 import com.shounak.localmeshai.features.GlassActionDialog
 import com.shounak.localmeshai.utils.AppSettings
+import com.shounak.localmeshai.utils.DeviceUtils
+import com.shounak.localmeshai.utils.GlassDropdownMenu
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.glassEffect
 import dev.chrisbanes.haze.HazeState
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
  * Model Manager card for on-demand offline voice assets:
  * - Silero VAD ONNX (~2.3 MB)
- * - Whisper Tiny EN INT8 ONNX (~43 MB)
+ * - A speech-to-text Whisper model chosen by the user (Tiny EN by default), or one imported
+ *   from a folder on the phone.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -43,30 +59,158 @@ fun VoiceModelsCard(
     val revision by VoiceModelCatalog.revision.collectAsState()
     val downloadStatus by VoiceModelCatalog.downloadStatus.collectAsState()
 
+    val selectedSpec = remember(revision) { VoiceSttModels.selectedSpec(context) }
+    val menuSpecs = remember(revision) { VoiceSttModels.allSpecs(context) }
+    val installedById = remember(revision) {
+        menuSpecs.associate { it.id to VoiceModelCatalog.isInstalled(context, it) }
+    }
+    val languageCode = remember(revision) { VoiceSttModels.languageCode(context) }
+    val ramWarning = remember(revision, selectedSpec.id) { VoiceSttModels.ramWarning(context, selectedSpec) }
+
     val hasVad = remember(revision) { VoiceModelCatalog.isInstalled(context, VoiceModelCatalog.SILERO_VAD) }
-    val hasWhisper = remember(revision) { VoiceModelCatalog.isInstalled(context, VoiceModelCatalog.WHISPER_TINY_EN) }
-    val allVoiceSttReady = hasVad && hasWhisper
+    val hasStt = installedById[selectedSpec.id] == true
+    val needsDownload = !hasVad || (!hasStt && selectedSpec.isRemote)
 
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var sttMenuExpanded by remember { mutableStateOf(false) }
+    var languageMenuExpanded by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<VoiceModelSpec?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf<String?>(null) }
 
-    if (showDeleteConfirm) {
+    // Read-aloud voice (text-to-speech): TinyVoca by default, or a Piper voice.
+    val selectedTts = remember(revision) { TtsEngineSettings.selectedPiperSpec(context) }
+    val ttsPiperSpecs = remember(revision) { TtsEngineSettings.piperSpecs(context) }
+    val ttsSelectedInstalled = remember(revision) {
+        selectedTts?.let { VoiceModelCatalog.isInstalled(context, it) } == true
+    }
+    val tinyVocaDownloaded by TinyVocaManager.getInstance(context).isModelDownloaded.collectAsState()
+    var ttsMenuExpanded by remember { mutableStateOf(false) }
+    var pendingTtsDelete by remember { mutableStateOf<VoiceModelSpec?>(null) }
+    var ttsImporting by remember { mutableStateOf(false) }
+    var ttsImportError by remember { mutableStateOf<String?>(null) }
+
+    // Hugging Face browser: needs a saved token; the list is built when the dialog opens.
+    val hfToken = AppSettings.getInstance(context).settings.collectAsState().value.huggingFaceToken
+    val hasHfToken = hfToken.isNotBlank()
+    val totalRamGb = remember { DeviceUtils.getTotalRamGB(context) }
+    var hubBrowse by remember { mutableStateOf<HubBrowseTarget?>(null) }
+
+    val ttsImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        ttsImporting = true
+        ttsImportError = null
+        scope.launch {
+            PiperLocalImport.importFromTree(context, uri)
+                .onFailure { ttsImportError = it.message ?: "Could not import this voice folder." }
+            ttsImporting = false
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importing = true
+        importError = null
+        scope.launch {
+            VoiceSttLocalImport.importFromTree(context, uri)
+                .onFailure { importError = it.message ?: "Could not import this folder." }
+            importing = false
+        }
+    }
+
+    pendingDelete?.let { target ->
         GlassActionDialog(
             hazeState = hazeState,
-            onDismiss = { showDeleteConfirm = false },
-            title = "Delete offline voice models?",
+            onDismiss = { pendingDelete = null },
+            title = "Delete ${VoiceSttModels.menuLabel(target)}?",
             confirmLabel = "Delete",
             destructive = true,
             confirmEnabled = !downloadStatus.isDownloading,
             onConfirm = {
-                showDeleteConfirm = false
-                VoiceModelCatalog.delete(context, VoiceModelCatalog.SILERO_VAD)
-                VoiceModelCatalog.delete(context, VoiceModelCatalog.WHISPER_TINY_EN)
+                pendingDelete = null
+                VoiceSttModels.delete(context, target)
             }
         ) {
             Text(
-                "Removes Silero VAD (~2.3 MB) and Whisper Tiny EN (~43 MB) from local storage. You can re-download them anytime.",
+                text = if (target.isRemote) {
+                    "Removes this model from local storage. You can download it again anytime."
+                } else {
+                    "Removes this imported model from the app. Your original folder is not touched."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
+            )
+        }
+    }
+
+    pendingTtsDelete?.let { target ->
+        GlassActionDialog(
+            hazeState = hazeState,
+            onDismiss = { pendingTtsDelete = null },
+            title = "Delete ${ttsMenuLabel(target)}?",
+            confirmLabel = "Delete",
+            destructive = true,
+            confirmEnabled = !downloadStatus.isDownloading,
+            onConfirm = {
+                pendingTtsDelete = null
+                TtsEngineSettings.delete(context, target)
+            }
+        ) {
+            Text(
+                text = if (target.isRemote) {
+                    "Removes this read-aloud voice from local storage. You can download it again anytime."
+                } else {
+                    "Removes this imported voice from the app. Your original folder is not touched."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant
+            )
+        }
+    }
+
+    hubBrowse?.let { target ->
+        when (target) {
+            HubBrowseTarget.Speech -> HubBrowseDialog(
+                hazeState = hazeState,
+                title = "Speech models on Hugging Face",
+                load = {
+                    val spanishOnly = VoiceSttModels.languageCode(context) == VoiceSttModels.LANGUAGE_SPANISH
+                    sttBrowseItems(HubModelClient.speechModels(hfToken, spanishOnly), totalRamGb)
+                },
+                onPick = { item ->
+                    hubBrowse = null
+                    (item.payload as? HubSttCandidate)?.let { candidate ->
+                        val spec = VoiceSttModels.registerHub(context, candidate)
+                        scope.launch {
+                            try {
+                                VoiceModelCatalog.downloadMissingAssets(context, listOf(spec), bearerToken = hfToken)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                },
+                onDismiss = { hubBrowse = null }
+            )
+            HubBrowseTarget.ReadAloud -> HubBrowseDialog(
+                hazeState = hazeState,
+                title = "Spanish voices on Hugging Face",
+                load = { piperBrowseItems(HubModelClient.spanishPiperVoices(hfToken), totalRamGb) },
+                onPick = { item ->
+                    hubBrowse = null
+                    (item.payload as? HubPiperVoice)?.let { voice ->
+                        val spec = TtsEngineSettings.registerHub(context, voice)
+                        scope.launch {
+                            try {
+                                VoiceModelCatalog.downloadMissingAssets(context, listOf(spec), bearerToken = hfToken)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                },
+                onDismiss = { hubBrowse = null }
             )
         }
     }
@@ -119,7 +263,7 @@ fun VoiceModelsCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "DictionLabs/silero-vad-onnx + Xenova/whisper-tiny.en • ~45 MB",
+                        text = "DictionLabs/silero-vad-onnx + your speech-to-text model",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 2,
@@ -133,60 +277,17 @@ fun VoiceModelsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (hasVad) Color(0xFF10B981).copy(alpha = 0.15f) else colors.outlineVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(0.8.dp, if (hasVad) Color(0xFF10B981) else colors.outlineVariant.copy(alpha = 0.40f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (hasVad) {
-                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
-                        }
-                        Text(
-                            text = if (hasVad) "VAD: Downloaded" else "VAD: 2.3 MB",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (hasVad) Color(0xFF10B981) else colors.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (hasWhisper) Color(0xFF10B981).copy(alpha = 0.15f) else colors.outlineVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(0.8.dp, if (hasWhisper) Color(0xFF10B981) else colors.outlineVariant.copy(alpha = 0.40f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (hasWhisper) {
-                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
-                        }
-                        Text(
-                            text = if (hasWhisper) "Whisper: Downloaded" else "Whisper: 43 MB",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (hasWhisper) Color(0xFF10B981) else colors.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                StatusChip(
+                    installed = hasVad,
+                    installedText = "VAD: Downloaded",
+                    missingText = "VAD: 2.3 MB"
+                )
+                StatusChip(
+                    installed = hasStt,
+                    installedText = "Speech: Downloaded",
+                    missingText = if (selectedSpec.isRemote) "Speech: ${formatMb(selectedSpec.totalSizeBytes)}" else "Speech: Missing"
+                )
             }
-
-            Text(
-                text = "100% offline speech detection (Silero VAD) and INT8 English transcription (Whisper Tiny EN) for Hands-Free Two-Way Voice Mode.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
 
             if (downloadStatus.isDownloading) {
                 val fraction = downloadStatus.fraction.coerceIn(0.01f, 0.99f)
@@ -214,23 +315,309 @@ fun VoiceModelsCard(
                 )
             }
 
+            Text(
+                text = "Voice (text-to-speech)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                SelectorField(
+                    text = selectedTts?.let { ttsMenuLabel(it) } ?: "TinyVoca (built-in, English)",
+                    subtitle = if (selectedTts == null) {
+                        if (tinyVocaDownloaded) "Built-in · Downloaded" else "Built-in · Not downloaded"
+                    } else {
+                        modelStatusText(selectedTts, ttsSelectedInstalled)
+                    },
+                    onClick = { ttsMenuExpanded = true },
+                    contentDescription = "Choose read-aloud voice"
+                )
+                GlassDropdownMenu(
+                    expanded = ttsMenuExpanded,
+                    onDismissRequest = { ttsMenuExpanded = false },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .widthIn(min = 260.dp, max = 340.dp)
+                        .heightIn(max = 360.dp)
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "TinyVoca (built-in, English)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selectedTts == null) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selectedTts == null) colors.primary else colors.onSurface
+                            )
+                        },
+                        onClick = {
+                            ttsMenuExpanded = false
+                            TtsEngineSettings.select(context, TtsEngineSettings.TINYVOCA_ID)
+                        }
+                    )
+                    ttsPiperSpecs.forEach { spec ->
+                        val isSelected = spec.id == selectedTts?.id
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = ttsMenuLabel(spec),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) colors.primary else colors.onSurface
+                                    )
+                                    Text(
+                                        text = modelStatusText(spec, VoiceModelCatalog.isInstalled(context, spec)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                ttsMenuExpanded = false
+                                TtsEngineSettings.select(context, spec.id)
+                            }
+                        )
+                    }
+                    HubBrowseMenuItem(hasToken = hasHfToken) {
+                        ttsMenuExpanded = false
+                        hubBrowse = HubBrowseTarget.ReadAloud
+                    }
+                }
+            }
+
+            if (selectedTts != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!ttsSelectedInstalled && selectedTts.isRemote && !downloadStatus.isDownloading) {
+                        LiquidGlassButton(
+                            onClick = {
+                                val token = AppSettings.getInstance(context).settings.value.huggingFaceToken
+                                scope.launch {
+                                    try {
+                                        VoiceModelCatalog.downloadMissingAssets(
+                                            context = context,
+                                            specs = listOf(selectedTts),
+                                            bearerToken = token
+                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            },
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.60f), RoundedCornerShape(10.dp)),
+                            shape = RoundedCornerShape(10.dp),
+                            tintColor = Color(0xFF38BDF8).copy(alpha = 0.25f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(AppIcons.Download, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Download ${formatMb(selectedTts.totalSizeBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                softWrap = true
+                            )
+                        }
+                    } else if (ttsSelectedInstalled) {
+                        LiquidGlassButton(
+                            onClick = { pendingTtsDelete = selectedTts },
+                            enabled = !downloadStatus.isDownloading,
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .border(0.8.dp, colors.error.copy(alpha = 0.40f), RoundedCornerShape(10.dp)),
+                            shape = RoundedCornerShape(10.dp),
+                            tintColor = colors.error.copy(alpha = 0.16f),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete Voice", style = MaterialTheme.typography.labelMedium, color = colors.error, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!allVoiceSttReady && !downloadStatus.isDownloading) {
+                LiquidGlassButton(
+                    onClick = { ttsImportLauncher.launch(null) },
+                    enabled = !ttsImporting && !downloadStatus.isDownloading,
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    tintColor = colors.surfaceContainerHighest,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (ttsImporting) "Importing…" else "Import Piper voice from folder",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface
+                    )
+                }
+                if (ttsImporting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFF38BDF8)
+                    )
+                }
+            }
+
+            ttsImportError?.let { message ->
+                Text(
+                    text = "Import failed: $message",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error
+                )
+            }
+
+            Text(
+                text = "Read-aloud voices: TinyVoca is built in and English only. Piper Español (México) is an optional " +
+                    "download; folder import accepts Spanish Piper voices (.onnx + .onnx.json) only for now.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+
+            Text(
+                text = "Speech-to-text model",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                SelectorField(
+                    text = VoiceSttModels.menuLabel(selectedSpec),
+                    subtitle = modelStatusText(selectedSpec, hasStt),
+                    onClick = { sttMenuExpanded = true },
+                    contentDescription = "Choose speech-to-text model"
+                )
+                GlassDropdownMenu(
+                    expanded = sttMenuExpanded,
+                    onDismissRequest = { sttMenuExpanded = false },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .widthIn(min = 260.dp, max = 340.dp)
+                        .heightIn(max = 360.dp)
+                ) {
+                    menuSpecs.forEach { spec ->
+                        val isSelected = spec.id == selectedSpec.id
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = VoiceSttModels.menuLabel(spec),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) colors.primary else colors.onSurface
+                                    )
+                                    Text(
+                                        text = modelStatusText(spec, installedById[spec.id] == true),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                sttMenuExpanded = false
+                                VoiceSttModels.select(context, spec.id)
+                            }
+                        )
+                    }
+                    HubBrowseMenuItem(hasToken = hasHfToken) {
+                        sttMenuExpanded = false
+                        hubBrowse = HubBrowseTarget.Speech
+                    }
+                }
+            }
+
+            if (VoiceSttModels.isMultilingual(selectedSpec)) {
+                Text(
+                    text = "Language",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurfaceVariant
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    SelectorField(
+                        text = languageLabel(languageCode),
+                        subtitle = "Forces the spoken language instead of auto-detecting it",
+                        onClick = { languageMenuExpanded = true },
+                        contentDescription = "Choose speech language"
+                    )
+                    GlassDropdownMenu(
+                        expanded = languageMenuExpanded,
+                        onDismissRequest = { languageMenuExpanded = false },
+                        hazeState = hazeState,
+                        modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
+                    ) {
+                        VoiceSttModels.LANGUAGE_CODES.forEach { code ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = languageLabel(code),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (code == languageCode) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (code == languageCode) colors.primary else colors.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    languageMenuExpanded = false
+                                    VoiceSttModels.setLanguageCode(context, code)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            ramWarning?.let { warning ->
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFF59E0B)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (needsDownload && !downloadStatus.isDownloading) {
                     LiquidGlassButton(
                         onClick = {
                             val token = AppSettings.getInstance(context).settings.value.huggingFaceToken
+                            val specs = buildList {
+                                if (!hasVad) add(VoiceModelCatalog.SILERO_VAD)
+                                if (!hasStt && selectedSpec.isRemote) add(selectedSpec)
+                            }
                             scope.launch {
                                 try {
                                     VoiceModelCatalog.downloadMissingAssets(
                                         context = context,
-                                        specs = listOf(VoiceModelCatalog.SILERO_VAD, VoiceModelCatalog.WHISPER_TINY_EN),
+                                        specs = specs,
                                         bearerToken = token
                                     )
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Throwable) {
                                 }
@@ -248,16 +635,20 @@ fun VoiceModelsCard(
                         Icon(AppIcons.Download, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (downloadStatus.errorMessage != null) "Retry Voice Download" else "Download Voice Assets (~45 MB)",
+                            text = when {
+                                downloadStatus.errorMessage != null -> "Retry Download"
+                                !hasStt && selectedSpec.isRemote -> "Download ${formatMb(selectedSpec.totalSizeBytes)}"
+                                else -> "Download VAD (2.3 MB)"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             softWrap = true
                         )
                     }
-                } else if (hasVad || hasWhisper) {
+                } else if (hasStt) {
                     LiquidGlassButton(
-                        onClick = { showDeleteConfirm = true },
+                        onClick = { pendingDelete = selectedSpec },
                         enabled = !downloadStatus.isDownloading,
                         hazeState = hazeState,
                         modifier = Modifier
@@ -270,24 +661,181 @@ fun VoiceModelsCard(
                     ) {
                         Icon(AppIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.error)
                         Spacer(Modifier.width(6.dp))
-                        Text("Delete Voice Models", style = MaterialTheme.typography.labelMedium, color = colors.error, fontWeight = FontWeight.SemiBold)
+                        Text("Delete Model", style = MaterialTheme.typography.labelMedium, color = colors.error, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                LiquidGlassButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/Xenova/whisper-tiny.en"))
-                        context.startActivity(intent)
-                    },
-                    hazeState = hazeState,
-                    modifier = Modifier.size(38.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tintColor = colors.surfaceContainerHighest,
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Icon(AppIcons.OpenExternal, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
+                if (selectedSpec.isRemote) {
+                    LiquidGlassButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/${selectedSpec.repository}"))
+                            context.startActivity(intent)
+                        },
+                        hazeState = hazeState,
+                        modifier = Modifier.size(38.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        tintColor = colors.surfaceContainerHighest,
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Icon(AppIcons.OpenExternal, contentDescription = "View on Hugging Face", modifier = Modifier.size(16.dp))
+                    }
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidGlassButton(
+                    onClick = { importLauncher.launch(null) },
+                    enabled = !importing && !downloadStatus.isDownloading,
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    tintColor = colors.surfaceContainerHighest,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(AppIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (importing) "Importing…" else "Import from folder",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface
+                    )
+                }
+                if (importing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFF38BDF8)
+                    )
+                }
+            }
+
+            importError?.let { message ->
+                Text(
+                    text = "Import failed: $message",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error
+                )
+            }
+
+            Text(
+                text = "Folder import needs encoder .onnx, merged decoder .onnx, tokenizer.json and config.json " +
+                    "(generation_config.json is optional). Files are copied into the app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+
+            Text(
+                text = "100% offline speech detection (Silero VAD) and speech-to-text for Hands-Free Voice Mode. " +
+                    "Tiny EN is English only; the other Whisper models also understand Spanish.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
         }
     }
 }
+
+@Composable
+private fun StatusChip(installed: Boolean, installedText: String, missingText: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (installed) Color(0xFF10B981).copy(alpha = 0.15f) else colors.outlineVariant.copy(alpha = 0.25f),
+        border = BorderStroke(0.8.dp, if (installed) Color(0xFF10B981) else colors.outlineVariant.copy(alpha = 0.40f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (installed) {
+                Icon(AppIcons.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(13.dp))
+            }
+            Text(
+                text = if (installed) installedText else missingText,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = if (installed) Color(0xFF10B981) else colors.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectorField(
+    text: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    contentDescription: String
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceContainerHighest.copy(alpha = 0.6f),
+        border = BorderStroke(0.8.dp, colors.outline.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = AppIcons.Dropdown,
+                contentDescription = contentDescription,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/** Which picker opened the Hugging Face browser. */
+private enum class HubBrowseTarget { Speech, ReadAloud }
+
+private fun ttsMenuLabel(spec: VoiceModelSpec): String =
+    if (spec.id == VoiceModelCatalog.PIPER_ES_MX_CLAUDE_HIGH_ID) {
+        "Piper · Español (México) · claude (${formatMb(spec.totalSizeBytes)})"
+    } else {
+        spec.displayName
+    }
+
+private fun modelStatusText(spec: VoiceModelSpec, installed: Boolean): String = when {
+    installed -> "Downloaded"
+    spec.isRemote -> "Not downloaded · ${formatMb(spec.totalSizeBytes)}"
+    else -> "Missing files · re-import the folder"
+}
+
+private fun languageLabel(code: String): String = when (code) {
+    VoiceSttModels.LANGUAGE_SPANISH -> "Español"
+    VoiceSttModels.LANGUAGE_ENGLISH -> "English"
+    else -> "Auto-detect"
+}
+
+private fun formatMb(bytes: Long): String = "%.0f MB".format(Locale.US, bytes / 1_000_000.0)
