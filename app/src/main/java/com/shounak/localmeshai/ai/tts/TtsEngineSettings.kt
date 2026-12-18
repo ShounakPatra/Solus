@@ -110,7 +110,7 @@ object TtsEngineSettings {
         displayName = "Piper · ${piperRegion(voice.languageCode)} · ${voice.displayName} (${voice.quality.replace('_', ' ')})",
         repository = HubCompatibleModels.PIPER_REPO,
         revision = "main",
-        description = "Piper Spanish voice from the Hugging Face Hub (rhasspy/piper-voices). Runs fully offline.",
+        description = "Piper voice from the Hugging Face Hub (rhasspy/piper-voices). Runs fully offline.",
         artifacts = listOf(
             VoiceRemoteArtifact(
                 id = "${voice.id}_onnx",
@@ -130,19 +130,47 @@ object TtsEngineSettings {
         resolveHashesAtDownload = true
     )
 
+    /** Italian Piper voices, read with [ItalianPhonemizer]. */
+    val italianPiperCatalog: List<HubPiperVoice> = listOf(
+        HubPiperVoice(
+            key = "it_IT-serena-high", displayName = "serena", languageFamily = "it", languageCode = "it_IT", quality = "high",
+            onnx = HubArtifact("it/it_IT/serena/high/it_IT-serena-high.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 114204024L),
+            config = HubArtifact("it/it_IT/serena/high/it_IT-serena-high.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 5252L)
+        ),
+        HubPiperVoice(
+            key = "it_IT-serena-medium", displayName = "serena", languageFamily = "it", languageCode = "it_IT", quality = "medium",
+            onnx = HubArtifact("it/it_IT/serena/medium/it_IT-serena-medium.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63516051L),
+            config = HubArtifact("it/it_IT/serena/medium/it_IT-serena-medium.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 5254L)
+        ),
+        HubPiperVoice(
+            key = "it_IT-paola-medium", displayName = "paola", languageFamily = "it", languageCode = "it_IT", quality = "medium",
+            onnx = HubArtifact("it/it_IT/paola/medium/it_IT-paola-medium.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63221984L),
+            config = HubArtifact("it/it_IT/paola/medium/it_IT-paola-medium.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 6114L)
+        ),
+        HubPiperVoice(
+            key = "it_IT-riccardo-x_low", displayName = "riccardo", languageFamily = "it", languageCode = "it_IT", quality = "x_low",
+            onnx = HubArtifact("it/it_IT/riccardo/x_low/it_IT-riccardo-x_low.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 28130791L),
+            config = HubArtifact("it/it_IT/riccardo/x_low/it_IT-riccardo-x_low.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 4161L)
+        )
+    )
+
+    /** Every Piper voice offered in the picker without a Hub search. */
+    val piperCatalog: List<HubPiperVoice> get() = spanishPiperCatalog + italianPiperCatalog
+
     private fun piperRegion(code: String): String = when (code) {
         "es_MX" -> "Español (México)"
         "es_ES" -> "Español (España)"
         "es_AR" -> "Español (Argentina)"
+        "it_IT" -> "Italiano"
         else -> code
     }
 
     /** Built-in voices first, then imported ones, then Hub voices. */
     fun piperSpecs(context: Context): List<VoiceModelSpec> =
         builtInPiper +
-            spanishPiperCatalog.map { hubSpec(it) } +
+            piperCatalog.map { hubSpec(it) } +
             localVoices(context).map { localSpec(context, it) } +
-            hubVoices(context).filterNot { hub -> spanishPiperCatalog.any { it.id == hub.id } }.map { hubSpec(it) } +
+            hubVoices(context).filterNot { hub -> piperCatalog.any { it.id == hub.id } }.map { hubSpec(it) } +
             MmsTtsVoices.specs(context)
 
     fun specFor(context: Context, id: String): VoiceModelSpec? =
@@ -177,6 +205,51 @@ object TtsEngineSettings {
         prefs(context).edit().putString(KEY_SELECTED_ID, id).apply()
         VoiceModelCatalog.notifyChanged()
         return true
+    }
+
+    private const val KEY_LANGUAGE = "read_aloud_language"
+
+    /** Language of a read-aloud voice id: TinyVoca is English, Piper from its locale, MMS from its repo. */
+    fun languageOf(context: Context, id: String): ReadAloudLanguage {
+        if (id == TINYVOCA_ID) return ReadAloudLanguage.ENGLISH
+        if (MmsTtsVoices.isMms(id)) {
+            val code = MmsTtsVoices.languageFromRepo(id.removePrefix(MmsTtsVoices.ID_PREFIX))
+            return ReadAloudLanguage.fromMmsCode(code) ?: ReadAloudLanguage.OTHER
+        }
+        val piper = (piperCatalog + hubVoices(context)).firstOrNull { it.id == id }
+        if (piper != null) return ReadAloudLanguage.fromFamily(piper.languageFamily) ?: ReadAloudLanguage.OTHER
+        // Built-in es_MX claude and folder imports (Spanish only) are Spanish.
+        return ReadAloudLanguage.SPANISH
+    }
+
+    /** Language chosen above the voice menu. Defaults to the language of the selected voice. */
+    fun selectedLanguage(context: Context): ReadAloudLanguage = try {
+        prefs(context).getString(KEY_LANGUAGE, null)?.let { saved -> ReadAloudLanguage.entries.firstOrNull { it.name == saved } }
+            ?: languageOf(context, selectedId(context))
+    } catch (_: Throwable) {
+        ReadAloudLanguage.SPANISH
+    }
+
+    /**
+     * Saves the language. When the selected voice is in another language, selects the first
+     * installed voice of the new language, else its first voice (TinyVoca for English).
+     */
+    fun setLanguage(context: Context, language: ReadAloudLanguage) {
+        prefs(context).edit().putString(KEY_LANGUAGE, language.name).apply()
+        if (languageOf(context, selectedId(context)) != language) {
+            val options = voiceIdsFor(context, language)
+            val installed = options.firstOrNull { id ->
+                id == TINYVOCA_ID || specFor(context, id)?.let { VoiceModelCatalog.isInstalled(context, it) } == true
+            }
+            (installed ?: options.firstOrNull())?.let { select(context, it) }
+        }
+        VoiceModelCatalog.notifyChanged()
+    }
+
+    /** Voice ids offered for [language], TinyVoca first for English. */
+    fun voiceIdsFor(context: Context, language: ReadAloudLanguage): List<String> {
+        val engines = piperSpecs(context).map { it.id }.filter { languageOf(context, it) == language }
+        return if (language == ReadAloudLanguage.ENGLISH) listOf(TINYVOCA_ID) + engines else engines
     }
 
     /** Speaker id chosen for the selected Piper voice (0 for single-speaker voices). */

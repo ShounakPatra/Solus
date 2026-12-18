@@ -51,7 +51,23 @@ object MmsTtsVoices {
         config = HubArtifact("config.json", CONFIG_LOCAL_NAME, 1_656L)
     )
 
-    val catalog: List<HubMmsVoice> = listOf(SPANISH)
+    private fun xenova(lang: String, model: Long, vocab: Long, tok: Long) = HubMmsVoice(
+        repoId = "Xenova/mms-tts-$lang",
+        languageCode = lang,
+        model = HubArtifact("onnx/model_quantized.onnx", MODEL_LOCAL_NAME, model),
+        vocab = HubArtifact("vocab.json", VOCAB_LOCAL_NAME, vocab),
+        tokenizerConfig = HubArtifact("tokenizer_config.json", TOKENIZER_CONFIG_LOCAL_NAME, tok),
+        config = HubArtifact("config.json", CONFIG_LOCAL_NAME, 1_656L)
+    )
+
+    /** MMS voices offered in the picker without a Hub search, one per main language. */
+    val catalog: List<HubMmsVoice> = listOf(
+        SPANISH,
+        xenova("eng", 38_361_643L, 413L, 623L),
+        xenova("fra", 38_362_795L, 493L, 652L),
+        xenova("por", 38_362_603L, 480L, 652L),
+        xenova("deu", 38_362_988L, 496L, 650L)
+    )
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

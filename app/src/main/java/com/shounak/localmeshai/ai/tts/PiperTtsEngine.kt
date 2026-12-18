@@ -59,7 +59,7 @@ class PiperTtsEngine(
             val parts = ArrayList<FloatArray>()
             for (sentence in splitSentences(text)) {
                 currentCoroutineContext().ensureActive()
-                val phonemes = SpanishPhonemizer.phonemize(sentence)
+                val phonemes = phonemizerFor(cfg).invoke(sentence)
                 val ids = PiperPhonemeEncoder.encode(phonemes, cfg.phonemeIdMap)
                 if (ids.size <= 2) continue
                 parts.add(runInference(activeSession, cfg, ids, lengthScale, sid))
@@ -181,6 +181,10 @@ class PiperTtsEngine(
 
     companion object {
         const val IDLE_UNLOAD_DELAY_MS = 60_000L
+
+        /** Italian voices (espeak voice "it") use [ItalianPhonemizer]; everything else is Spanish. */
+        internal fun phonemizerFor(cfg: PiperVoiceConfig): (String) -> String =
+            if (cfg.espeakVoice.lowercase().startsWith("it")) ItalianPhonemizer::phonemize else SpanishPhonemizer::phonemize
         private const val MAX_SENTENCE_CHARS = 400
         private val SENTENCE_BREAK = Regex("(?<=[.!?;:])\\s+")
 

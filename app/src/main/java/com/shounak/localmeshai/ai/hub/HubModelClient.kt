@@ -89,6 +89,10 @@ object HubModelClient {
         return voices
     }
 
+    /** Piper voices of one language family, best quality first. */
+    suspend fun piperVoicesFor(token: String?, family: String): List<HubPiperVoice> =
+        HubCompatibleModels.piperVoicesForFamily(piperVoices(token), family)
+
     /** Spanish Piper voices, best quality first. */
     suspend fun spanishPiperVoices(token: String?): List<HubPiperVoice> =
         HubCompatibleModels.spanishPiperVoices(piperVoices(token))

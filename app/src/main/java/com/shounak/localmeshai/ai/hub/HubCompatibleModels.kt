@@ -186,9 +186,12 @@ object HubCompatibleModels {
     }
 
     /** Voices the app can phonemize: only the Spanish family (SpanishPhonemizer), best quality first. */
-    fun spanishPiperVoices(voices: List<HubPiperVoice>): List<HubPiperVoice> =
+    fun spanishPiperVoices(voices: List<HubPiperVoice>): List<HubPiperVoice> = piperVoicesForFamily(voices, SPANISH_FAMILY)
+
+    /** Voices of one language family (Solus phonemizes "es" and "it"), best quality first. */
+    fun piperVoicesForFamily(voices: List<HubPiperVoice>, family: String): List<HubPiperVoice> =
         voices
-            .filter { it.languageFamily.equals(SPANISH_FAMILY, ignoreCase = true) }
+            .filter { it.languageFamily.equals(family, ignoreCase = true) }
             .sortedWith(compareBy<HubPiperVoice>({ qualityRank(it.quality) }, { it.displayName }))
 
     private fun qualityRank(quality: String): Int =

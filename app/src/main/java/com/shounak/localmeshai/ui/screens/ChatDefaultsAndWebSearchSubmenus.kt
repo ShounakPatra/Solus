@@ -667,7 +667,8 @@ fun VoiceSettingsSection(
                         } else {
                             ttsManager.speak(
                                 text = if (piperSpec != null) {
-                                    "Hola, soy Solus, tu asistente privado que funciona en tu teléfono."
+                                    com.shounak.localmeshai.ai.tts.TtsEngineSettings
+                                        .languageOf(context, piperSpec.id).sample
                                 } else {
                                     "Hello! I am Solus, your private on-device AI assistant."
                                 },

@@ -26,6 +26,7 @@ import com.shounak.localmeshai.ai.hub.HubPiperVoice
 import com.shounak.localmeshai.ai.hub.HubSttCandidate
 import com.shounak.localmeshai.ai.tts.HubMmsVoice
 import com.shounak.localmeshai.ai.tts.MmsTtsVoices
+import com.shounak.localmeshai.ai.tts.ReadAloudLanguage
 import com.shounak.localmeshai.ai.tts.PiperLocalImport
 import com.shounak.localmeshai.ai.tts.TinyVocaManager
 import com.shounak.localmeshai.ai.tts.TtsEngineSettings
@@ -139,14 +140,7 @@ fun VoiceModelsCard(
                     hubBrowse = null
                     (item.payload as? HubSttCandidate)?.let { candidate ->
                         val spec = VoiceSttModels.registerHub(context, candidate)
-                        scope.launch {
-                            try {
-                                VoiceModelCatalog.downloadMissingAssets(context, listOf(spec), bearerToken = hfToken)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Throwable) {
-                            }
-                        }
+                        VoiceModelCatalog.startDownload(context, listOf(spec), bearerToken = hfToken)
                     }
                 },
                 onDismiss = { hubBrowse = null }
@@ -371,18 +365,9 @@ fun VoiceModelsCard(
                                 if (!hasVad) add(VoiceModelCatalog.SILERO_VAD)
                                 if (!hasStt && selectedSpec.isRemote) add(selectedSpec)
                             }
-                            scope.launch {
-                                try {
-                                    VoiceModelCatalog.downloadMissingAssets(
-                                        context = context,
+                            VoiceModelCatalog.startDownload(context = context,
                                         specs = specs,
-                                        bearerToken = token
-                                    )
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Throwable) {
-                                }
-                            }
+                                        bearerToken = token)
                         },
                         hazeState = hazeState,
                         modifier = Modifier
@@ -521,7 +506,12 @@ fun ReadAloudEnginePicker(
     val ttsManager = remember { TinyVocaManager.getInstance(context) }
 
     val selectedTts = remember(revision) { TtsEngineSettings.selectedPiperSpec(context) }
-    val ttsPiperSpecs = remember(revision) { TtsEngineSettings.piperSpecs(context) }
+    val ttsLanguage = remember(revision) { TtsEngineSettings.selectedLanguage(context) }
+    val ttsPiperSpecs = remember(revision, ttsLanguage) {
+        TtsEngineSettings.piperSpecs(context).filter { TtsEngineSettings.languageOf(context, it.id) == ttsLanguage }
+    }
+    val showTinyVoca = ttsLanguage == ReadAloudLanguage.ENGLISH
+    var languageMenuExpanded by remember { mutableStateOf(false) }
     val ttsSelectedInstalled = remember(revision) {
         selectedTts?.let { VoiceModelCatalog.isInstalled(context, it) } == true
     }
@@ -598,13 +588,32 @@ fun ReadAloudEnginePicker(
     if (browsingVoices) {
         HubBrowseDialog(
             hazeState = hazeState,
-            title = "Read-aloud voices on Hugging Face",
+            title = "Read-aloud voices on Hugging Face · ${ttsLanguage.label}",
             load = {
                 coroutineScope {
-                    val piper = async { piperBrowseItems(HubModelClient.spanishPiperVoices(hfToken), totalRamGb) }
+                    val piper = async {
+                        val family = ttsLanguage.piperFamily
+                        if (family == null) {
+                            emptyList()
+                        } else {
+                            try {
+                                piperBrowseItems(HubModelClient.piperVoicesFor(hfToken, family), totalRamGb)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                emptyList()
+                            }
+                        }
+                    }
                     val mms = async {
                         try {
-                            mmsBrowseItems(HubModelClient.mmsVoices(hfToken), totalRamGb)
+                            val menuCodes = ReadAloudLanguage.menu.mapNotNull { it.mmsCode }.toSet()
+                            val voices = HubModelClient.mmsVoices(hfToken).filter { voice ->
+                                val code = MmsTtsVoices.languageFromRepo(voice.repoId)
+                                if (ttsLanguage == ReadAloudLanguage.OTHER) code !in menuCodes
+                                else ttsLanguage.mmsCode != null && code == ttsLanguage.mmsCode
+                            }
+                            mmsBrowseItems(voices, totalRamGb)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Throwable) {
@@ -622,14 +631,7 @@ fun ReadAloudEnginePicker(
                     else -> null
                 }
                 spec?.let { picked ->
-                    scope.launch {
-                        try {
-                            VoiceModelCatalog.downloadMissingAssets(context, listOf(picked), bearerToken = hfToken)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Throwable) {
-                        }
-                    }
+                    VoiceModelCatalog.startDownload(context, listOf(picked), bearerToken = hfToken)
                 }
             },
             onDismiss = { browsingVoices = false }
@@ -640,6 +642,50 @@ fun ReadAloudEnginePicker(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+            Text(
+                text = "Language",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                SelectorField(
+                    text = ttsLanguage.label,
+                    subtitle = run {
+                        val count = (if (showTinyVoca) 1 else 0) + ttsPiperSpecs.size
+                        if (count == 1) "1 voice available" else "$count voices available"
+                    },
+                    onClick = { languageMenuExpanded = true },
+                    contentDescription = "Choose read-aloud language"
+                )
+                GlassDropdownMenu(
+                    expanded = languageMenuExpanded,
+                    onDismissRequest = { languageMenuExpanded = false },
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .widthIn(min = 220.dp, max = 320.dp)
+                        .heightIn(max = 360.dp)
+                ) {
+                    ReadAloudLanguage.menu.forEach { language ->
+                        val isSelected = language == ttsLanguage
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = language.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) colors.primary else colors.onSurface
+                                )
+                            },
+                            onClick = {
+                                languageMenuExpanded = false
+                                TtsEngineSettings.setLanguage(context, language)
+                            }
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = "Voice (text-to-speech)",
                 style = MaterialTheme.typography.labelMedium,
@@ -665,6 +711,7 @@ fun ReadAloudEnginePicker(
                         .widthIn(min = 260.dp, max = 340.dp)
                         .heightIn(max = 360.dp)
                 ) {
+                    if (showTinyVoca) {
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -679,6 +726,20 @@ fun ReadAloudEnginePicker(
                             TtsEngineSettings.select(context, TtsEngineSettings.TINYVOCA_ID)
                         }
                     )
+                    }
+                    if (!showTinyVoca && ttsPiperSpecs.isEmpty()) {
+                        DropdownMenuItem(
+                            enabled = false,
+                            text = {
+                                Text(
+                                    text = "No built-in voices for this language yet. Browse Hugging Face or import a folder.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            },
+                            onClick = {}
+                        )
+                    }
                     ttsPiperSpecs.forEach { spec ->
                         val isSelected = spec.id == selectedTts?.id
                         DropdownMenuItem(
@@ -788,18 +849,9 @@ fun ReadAloudEnginePicker(
                         LiquidGlassButton(
                             onClick = {
                                 val token = AppSettings.getInstance(context).settings.value.huggingFaceToken
-                                scope.launch {
-                                    try {
-                                        VoiceModelCatalog.downloadMissingAssets(
-                                            context = context,
+                                VoiceModelCatalog.startDownload(context = context,
                                             specs = listOf(selectedTts),
-                                            bearerToken = token
-                                        )
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Throwable) {
-                                    }
-                                }
+                                            bearerToken = token)
                             },
                             hazeState = hazeState,
                             modifier = Modifier
@@ -884,8 +936,9 @@ fun ReadAloudEnginePicker(
             }
 
             Text(
-                text = "Read-aloud AIs: TinyVoca (English, built in), Piper (Spanish voices from México, España and " +
-                    "Argentina in several qualities) and MMS by Meta (Spanish, plus other languages from Hugging Face). " +
+                text = "Pick a language first; the voice menu then lists only that language's voices. " +
+                    "English: TinyVoca and MMS by Meta. Español: Piper (México, España, Argentina) and MMS. " +
+                    "Português, Français, Deutsch: MMS. Italiano: Piper. Other languages: MMS voices from Hugging Face. " +
                     "Folder import accepts Spanish Piper voices (.onnx + .onnx.json).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant

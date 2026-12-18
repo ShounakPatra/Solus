@@ -5,6 +5,7 @@ import com.shounak.localmeshai.utils.RepoFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -326,6 +327,28 @@ object VoiceModelCatalog {
         val ok = !dir.exists() || dir.deleteRecursively()
         if (ok) _revision.value += 1L
         return ok
+    }
+
+    /** Process-wide scope for downloads started from settings, so leaving the screen does not cancel them. */
+    private val downloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Starts [downloadMissingAssets] in the background. Use this from UI: a coroutine from
+     * `rememberCoroutineScope` is cancelled when the card scrolls away or the screen closes.
+     * Errors show up in [downloadStatus].
+     */
+    fun startDownload(context: Context, specs: List<VoiceModelSpec>, bearerToken: String? = null) {
+        if (_downloadStatus.value.isDownloading) return
+        val appContext = context.applicationContext
+        downloadScope.launch {
+            try {
+                downloadMissingAssets(appContext, specs, bearerToken)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // downloadMissingAssets already reports the failure in downloadStatus.
+            }
+        }
     }
 
     suspend fun downloadMissingAssets(
