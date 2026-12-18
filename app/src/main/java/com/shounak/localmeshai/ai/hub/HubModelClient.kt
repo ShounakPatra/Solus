@@ -149,6 +149,34 @@ object HubModelClient {
             .take(LIST_LIMIT)
     }
 
+    /**
+     * Meta MMS-TTS ONNX voices (any language) whose tokenizer reads plain characters, most downloaded
+     * first. Each candidate costs a file listing plus one `tokenizer_config.json` read.
+     */
+    suspend fun mmsVoices(token: String?): List<com.shounak.localmeshai.ai.tts.HubMmsVoice> = coroutineScope {
+        val hits = search(token, search = "mms-tts", filter = "onnx", pipelineTag = null)
+        val gate = Semaphore(CHECK_CONCURRENCY)
+        hits.take(CHECK_LIMIT).map { hit ->
+            async {
+                gate.withPermit {
+                    tryOrNull {
+                        val voice = com.shounak.localmeshai.ai.tts.MmsTtsVoices.candidate(hit.repoId, repoFiles(token, hit.repoId))
+                            ?: return@tryOrNull null
+                        val tokUrl = "$HUB/${hit.repoId}/resolve/main/${voice.tokenizerConfig.relativeUrl}".toHttpUrl()
+                        val usable = com.shounak.localmeshai.ai.tts.MmsTtsVoices.tokenizerUsable(
+                            HfModelRecommender.fetchBody(tokUrl, token)
+                        )
+                        if (usable) hit.downloads to voice else null
+                    }
+                }
+            }
+        }.awaitAll()
+            .filterNotNull()
+            .sortedByDescending { it.first }
+            .map { it.second }
+            .take(LIST_LIMIT)
+    }
+
     /** Advisor picks for the Voice category: top speech models (language-filtered) and top two Spanish voices. */
     suspend fun recommendVoices(token: String, spanishOnly: Boolean): HubVoiceRecommendations = coroutineScope {
         val speech = async { speechModels(token, spanishOnly).take(3) }

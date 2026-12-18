@@ -141,7 +141,7 @@ class TinyVocaManager internal constructor(
 
     private var piperChannel: Channel<PiperSpeakRequest>? = null
     private var piperWorkerJob: Job? = null
-    @Volatile private var piperEngine: PiperTtsEngine? = null
+    @Volatile private var piperEngine: OfflineVoiceEngine? = null
 
     private val pendingQueuedUtterances = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile private var queuedQueueEmptyCallback: (() -> Unit)? = null
@@ -995,6 +995,15 @@ class TinyVocaManager internal constructor(
             if (audio.samples.isNotEmpty()) {
                 val pcm = floatToPeakLimitedPcm16(audio.samples)
                 track = createVoiceAudioTrack(audio.sampleRate)
+                if (!engine.appliesSpeed && kotlin.math.abs(request.speed - 1f) > 0.01f) {
+                    // MMS voices have no speed input: stretch time on playback and keep the pitch.
+                    try {
+                        track.playbackParams = android.media.PlaybackParams()
+                            .setSpeed(request.speed.coerceIn(0.5f, 2f))
+                            .setPitch(1f)
+                    } catch (_: Throwable) {
+                    }
+                }
                 activeAudioTrack = track
                 track.play()
                 writePcmBlocking(track, pcm)
@@ -1024,11 +1033,11 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    private fun piperEngineFor(voiceDir: File): PiperTtsEngine {
+    private fun piperEngineFor(voiceDir: File): OfflineVoiceEngine {
         val current = piperEngine
         if (current != null && current.voiceDir == voiceDir) return current
         current?.let { old -> scope.launch(Dispatchers.IO) { old.unload() } }
-        return PiperTtsEngine(voiceDir).also { piperEngine = it }
+        return OfflineVoiceEngine.forDirectory(voiceDir).also { piperEngine = it }
     }
 
     private fun ensureQueueWorkerStarted() {

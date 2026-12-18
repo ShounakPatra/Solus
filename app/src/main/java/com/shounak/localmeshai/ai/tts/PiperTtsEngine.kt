@@ -29,24 +29,26 @@ class PiperAudio(val samples: FloatArray, val sampleRate: Int)
  * phoneme ids produced by [SpanishPhonemizer] and the voice's `phoneme_id_map`.
  */
 class PiperTtsEngine(
-    val voiceDir: File,
+    override val voiceDir: File,
     private val idleTimeoutMs: Long = IDLE_UNLOAD_DELAY_MS
-) {
+) : OfflineVoiceEngine {
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var session: OrtSession? = null
     @Volatile private var config: PiperVoiceConfig? = null
     private var idleJob: Job? = null
 
-    val isLoaded: Boolean
+    override val isLoaded: Boolean
         get() = session != null
+
+    override val appliesSpeed: Boolean = true
 
     /**
      * Synthesizes [text] sentence by sentence. [speed] above 1 shortens the speech.
      * [speakerId] picks the speaker of a multi-speaker voice and is ignored by single-speaker voices.
      * Cancellation is honored between sentences; a running ONNX call finishes first.
      */
-    suspend fun synthesize(text: String, speed: Float = 1f, speakerId: Int = 0): PiperAudio = mutex.withLock {
+    override suspend fun synthesize(text: String, speed: Float, speakerId: Int): PiperAudio = mutex.withLock {
         idleJob?.cancel()
         idleJob = null
         try {
@@ -69,7 +71,7 @@ class PiperTtsEngine(
     }
 
     /** Releases the session now. Waits for an in-flight synthesis to finish first. */
-    suspend fun unload() {
+    override suspend fun unload() {
         mutex.withLock {
             idleJob?.cancel()
             idleJob = null

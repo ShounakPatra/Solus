@@ -464,7 +464,8 @@ fun VoiceSettingsSection(
     val piperSpec = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedPiperSpec(context) }
     val piperConfig = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedVoiceConfig(context) }
     val piperSpeaker = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedSpeaker(context) }
-    val isDownloaded = if (piperSpec == null) tinyVocaDownloaded else piperConfig != null
+    val engineInstalled = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.activePiperDirectory(context) != null }
+    val isDownloaded = if (piperSpec == null) tinyVocaDownloaded else engineInstalled
 
     Card(
         modifier = Modifier
@@ -575,10 +576,10 @@ fun VoiceSettingsSection(
                         }
                     } else {
                         Text(
-                            text = if (piperConfig == null) {
+                            text = if (!engineInstalled) {
                                 "Download this voice to use it."
                             } else {
-                                "This Piper voice has a single speaker. Pick another voice above to change it."
+                                "This voice has a single speaker. Pick another voice above to change it."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant

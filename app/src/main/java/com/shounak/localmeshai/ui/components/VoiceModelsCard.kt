@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import com.shounak.localmeshai.ai.hub.HubModelClient
 import com.shounak.localmeshai.ai.hub.HubPiperVoice
 import com.shounak.localmeshai.ai.hub.HubSttCandidate
+import com.shounak.localmeshai.ai.tts.HubMmsVoice
+import com.shounak.localmeshai.ai.tts.MmsTtsVoices
 import com.shounak.localmeshai.ai.tts.PiperLocalImport
 import com.shounak.localmeshai.ai.tts.TinyVocaManager
 import com.shounak.localmeshai.ai.tts.TtsEngineSettings
@@ -40,6 +42,8 @@ import com.shounak.localmeshai.utils.glassEffect
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -594,15 +598,33 @@ fun ReadAloudEnginePicker(
     if (browsingVoices) {
         HubBrowseDialog(
             hazeState = hazeState,
-            title = "Spanish voices on Hugging Face",
-            load = { piperBrowseItems(HubModelClient.spanishPiperVoices(hfToken), totalRamGb) },
+            title = "Read-aloud voices on Hugging Face",
+            load = {
+                coroutineScope {
+                    val piper = async { piperBrowseItems(HubModelClient.spanishPiperVoices(hfToken), totalRamGb) }
+                    val mms = async {
+                        try {
+                            mmsBrowseItems(HubModelClient.mmsVoices(hfToken), totalRamGb)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                    piper.await() + mms.await()
+                }
+            },
             onPick = { item ->
                 browsingVoices = false
-                (item.payload as? HubPiperVoice)?.let { voice ->
-                    val spec = TtsEngineSettings.registerHub(context, voice)
+                val spec = when (val payload = item.payload) {
+                    is HubPiperVoice -> TtsEngineSettings.registerHub(context, payload)
+                    is HubMmsVoice -> MmsTtsVoices.registerHub(context, payload)
+                    else -> null
+                }
+                spec?.let { picked ->
                     scope.launch {
                         try {
-                            VoiceModelCatalog.downloadMissingAssets(context, listOf(spec), bearerToken = hfToken)
+                            VoiceModelCatalog.downloadMissingAssets(context, listOf(picked), bearerToken = hfToken)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Throwable) {
@@ -862,8 +884,9 @@ fun ReadAloudEnginePicker(
             }
 
             Text(
-                text = "Read-aloud voices: TinyVoca is built in and English only. Piper Español (México) is an optional " +
-                    "download; folder import accepts Spanish Piper voices (.onnx + .onnx.json) only for now.",
+                text = "Read-aloud AIs: TinyVoca (English, built in), Piper (Spanish voices from México, España and " +
+                    "Argentina in several qualities) and MMS by Meta (Spanish, plus other languages from Hugging Face). " +
+                    "Folder import accepts Spanish Piper voices (.onnx + .onnx.json).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )

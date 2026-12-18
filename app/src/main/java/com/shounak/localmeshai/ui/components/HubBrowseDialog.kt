@@ -206,6 +206,20 @@ internal fun piperBrowseItems(voices: List<HubPiperVoice>, totalRamGb: Double): 
         )
     }
 
+internal fun mmsBrowseItems(voices: List<com.shounak.localmeshai.ai.tts.HubMmsVoice>, totalRamGb: Double): List<HubBrowseItem> =
+    voices.map { voice ->
+        val hint = HubCompatibleModels.ramHint(voice.totalBytes, totalRamGb)
+        HubBrowseItem(
+            key = voice.id,
+            title = voice.repoId,
+            subtitle = "MMS (Meta) · " + com.shounak.localmeshai.ai.tts.MmsTtsVoices.languageName(voice.languageCode) +
+                " · " + hubMegabytes(voice.totalBytes),
+            ramNote = hint.text,
+            heavy = hint.verdict == RamVerdict.Heavy,
+            payload = voice
+        )
+    }
+
 internal fun embedderBrowseItems(candidates: List<HubEmbedderCandidate>, totalRamGb: Double): List<HubBrowseItem> =
     candidates.map { candidate ->
         val hint = HubCompatibleModels.ramHint(candidate.totalBytes, totalRamGb)

@@ -3,6 +3,7 @@ package com.shounak.localmeshai.ai.tts
 import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import com.shounak.localmeshai.ai.hub.HubArtifact
 import com.shounak.localmeshai.ai.hub.HubCompatibleModels
 import com.shounak.localmeshai.ai.hub.HubPiperVoice
 import com.shounak.localmeshai.ai.voice.VoiceModelCatalog
@@ -35,6 +36,53 @@ object TtsEngineSettings {
     /** Built-in Piper voices in picker order. */
     val builtInPiper: List<VoiceModelSpec> = listOf(VoiceModelCatalog.PIPER_ES_MX_CLAUDE_HIGH)
 
+    /**
+     * Other Spanish Piper voices from rhasspy/piper-voices, offered in the picker without a Hub
+     * search. Files are pinned to a commit and checksummed when they are downloaded.
+     */
+    val spanishPiperCatalog: List<HubPiperVoice> = listOf(
+        HubPiperVoice(
+            key = "es_AR-daniela-high", displayName = "daniela", languageFamily = "es", languageCode = "es_AR", quality = "high",
+            onnx = HubArtifact("es/es_AR/daniela/high/es_AR-daniela-high.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 114199011L),
+            config = HubArtifact("es/es_AR/daniela/high/es_AR-daniela-high.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 7248L)
+        ),
+        HubPiperVoice(
+            key = "es_MX-ald-medium", displayName = "ald", languageFamily = "es", languageCode = "es_MX", quality = "medium",
+            onnx = HubArtifact("es/es_MX/ald/medium/es_MX-ald-medium.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63221984L),
+            config = HubArtifact("es/es_MX/ald/medium/es_MX-ald-medium.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 6173L)
+        ),
+        HubPiperVoice(
+            key = "es_MX-ald-x_low", displayName = "ald", languageFamily = "es", languageCode = "es_MX", quality = "x_low",
+            onnx = HubArtifact("es/es_MX/ald/x_low/es_MX-ald-x_low.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 20986952L),
+            config = HubArtifact("es/es_MX/ald/x_low/es_MX-ald-x_low.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 4877L)
+        ),
+        HubPiperVoice(
+            key = "es_ES-davefx-medium", displayName = "davefx", languageFamily = "es", languageCode = "es_ES", quality = "medium",
+            onnx = HubArtifact("es/es_ES/davefx/medium/es_ES-davefx-medium.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63221984L),
+            config = HubArtifact("es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 6175L)
+        ),
+        HubPiperVoice(
+            key = "es_ES-sharvard-medium", displayName = "sharvard", languageFamily = "es", languageCode = "es_ES", quality = "medium",
+            onnx = HubArtifact("es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 76753841L),
+            config = HubArtifact("es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 6160L)
+        ),
+        HubPiperVoice(
+            key = "es_ES-mls_10246-low", displayName = "mls_10246", languageFamily = "es", languageCode = "es_ES", quality = "low",
+            onnx = HubArtifact("es/es_ES/mls_10246/low/es_ES-mls_10246-low.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63104526L),
+            config = HubArtifact("es/es_ES/mls_10246/low/es_ES-mls_10246-low.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 4160L)
+        ),
+        HubPiperVoice(
+            key = "es_ES-mls_9972-low", displayName = "mls_9972", languageFamily = "es", languageCode = "es_ES", quality = "low",
+            onnx = HubArtifact("es/es_ES/mls_9972/low/es_ES-mls_9972-low.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 63104526L),
+            config = HubArtifact("es/es_ES/mls_9972/low/es_ES-mls_9972-low.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 4159L)
+        ),
+        HubPiperVoice(
+            key = "es_ES-carlfm-x_low", displayName = "carlfm", languageFamily = "es", languageCode = "es_ES", quality = "x_low",
+            onnx = HubArtifact("es/es_ES/carlfm/x_low/es_ES-carlfm-x_low.onnx", VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME, 28130791L),
+            config = HubArtifact("es/es_ES/carlfm/x_low/es_ES-carlfm-x_low.onnx.json", VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME, 4159L)
+        )
+    )
+
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -59,7 +107,7 @@ object TtsEngineSettings {
     /** Spec for a Hub voice: remote, pinned and verified at download (see VoiceModelCatalog.resolveAtCommit). */
     fun hubSpec(voice: HubPiperVoice): VoiceModelSpec = VoiceModelSpec(
         id = voice.id,
-        displayName = "Piper · ${voice.displayName} (${voice.languageCode}, ${voice.quality})",
+        displayName = "Piper · ${piperRegion(voice.languageCode)} · ${voice.displayName} (${voice.quality.replace('_', ' ')})",
         repository = HubCompatibleModels.PIPER_REPO,
         revision = "main",
         description = "Piper Spanish voice from the Hugging Face Hub (rhasspy/piper-voices). Runs fully offline.",
@@ -82,9 +130,20 @@ object TtsEngineSettings {
         resolveHashesAtDownload = true
     )
 
+    private fun piperRegion(code: String): String = when (code) {
+        "es_MX" -> "Español (México)"
+        "es_ES" -> "Español (España)"
+        "es_AR" -> "Español (Argentina)"
+        else -> code
+    }
+
     /** Built-in voices first, then imported ones, then Hub voices. */
     fun piperSpecs(context: Context): List<VoiceModelSpec> =
-        builtInPiper + localVoices(context).map { localSpec(context, it) } + hubVoices(context).map { hubSpec(it) }
+        builtInPiper +
+            spanishPiperCatalog.map { hubSpec(it) } +
+            localVoices(context).map { localSpec(context, it) } +
+            hubVoices(context).filterNot { hub -> spanishPiperCatalog.any { it.id == hub.id } }.map { hubSpec(it) } +
+            MmsTtsVoices.specs(context)
 
     fun specFor(context: Context, id: String): VoiceModelSpec? =
         piperSpecs(context).firstOrNull { it.id == id }
@@ -209,6 +268,9 @@ object TtsEngineSettings {
             val ids = p.getStringSet(KEY_LOCAL_IDS, emptySet()).orEmpty() - spec.id
             editor.putStringSet(KEY_LOCAL_IDS, ids).remove(localNameKey(spec.id))
         }
+        if (MmsTtsVoices.isMms(spec.id) && MmsTtsVoices.catalog.none { it.id == spec.id }) {
+            MmsTtsVoices.unregister(context, spec.id)
+        }
         if (hubVoices(context).any { it.id == spec.id }) {
             val arr = JSONArray()
             hubVoices(context).filterNot { it.id == spec.id }.forEach { arr.put(HubCompatibleModels.piperToJson(it)) }
@@ -230,7 +292,7 @@ object TtsEngineSettings {
     fun preflightMemoryError(context: Context, voiceDir: File): String? {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
         val info = ActivityManager.MemoryInfo().also { activityManager.getMemoryInfo(it) }
-        val modelBytes = File(voiceDir, VoiceModelCatalog.PIPER_ONNX_LOCAL_NAME).length()
+        val modelBytes = OfflineVoiceEngine.modelBytes(voiceDir)
         val (ok, message) = ModelMemoryAssessment.checkAvailableRam(
             availableBytes = info.availMem,
             lowMemory = info.lowMemory,
