@@ -485,8 +485,8 @@ object SettingsSearchIndex {
         SearchableSetting(
             id = "rag_neural_search",
             title = "Neural Semantic Search",
-            subtitle = "potion-base-2M neural embedding search offline for meaning-based retrieval",
-            keywords = "neural semantic search potion base 2m model2vec embeddings vector rag meaning offline model ai retrieval bge",
+            subtitle = "Choose the search model: potion-base-2M, multilingual, Hugging Face or a local folder",
+            keywords = "neural semantic search potion base 2m multilingual 128m spanish model2vec embeddings vector rag meaning offline model selector choose hugging face browse import retrieval bge",
             category = "AGENT > Knowledge Base (RAG)",
             targetSubMenu = SettingsSubMenu.RAG
         ),

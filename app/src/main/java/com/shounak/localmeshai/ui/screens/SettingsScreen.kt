@@ -1557,7 +1557,7 @@ fun SettingsDialog(
                                                 )
                                                 Column {
                                                     Text(
-                                                        text = "${neuralSpec.displayName} (Static 64-D)",
+                                                        text = "${neuralSpec.displayName} (Static ${neuralSpec.dimension}-D)",
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = colors.onSurface
@@ -1604,6 +1604,9 @@ fun SettingsDialog(
                                             }
                                         }
                                     }
+
+                                    // Choose the search model: potion-base-2M, multilingual, Hugging Face or a local folder.
+                                    com.shounak.localmeshai.ui.components.DocumentSearchModelCard(hazeState = hazeState)
                                 }
 
                                 SettingsSubMenu.TELEMETRY -> {
