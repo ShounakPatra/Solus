@@ -991,7 +991,7 @@ class TinyVocaManager internal constructor(
             if (!engine.isLoaded) {
                 TtsEngineSettings.preflightMemoryError(appContext, request.voiceDir)?.let { throw IllegalStateException(it) }
             }
-            val audio = engine.synthesize(request.text, request.speed)
+            val audio = engine.synthesize(request.text, request.speed, TtsEngineSettings.selectedSpeaker(appContext))
             if (audio.samples.isNotEmpty()) {
                 val pcm = floatToPeakLimitedPcm16(audio.samples)
                 track = createVoiceAudioTrack(audio.sampleRate)

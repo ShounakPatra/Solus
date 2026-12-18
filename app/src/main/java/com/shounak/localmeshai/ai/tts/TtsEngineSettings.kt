@@ -30,6 +30,7 @@ object TtsEngineSettings {
     private const val KEY_LOCAL_IDS = "local_piper_voice_ids"
     private const val KEY_HUB_VOICES = "hub_piper_voices"
     private fun localNameKey(id: String) = "local_piper_name_$id"
+    private fun speakerKey(id: String) = "piper_speaker_$id"
 
     /** Built-in Piper voices in picker order. */
     val builtInPiper: List<VoiceModelSpec> = listOf(VoiceModelCatalog.PIPER_ES_MX_CLAUDE_HIGH)
@@ -119,6 +120,31 @@ object TtsEngineSettings {
         return true
     }
 
+    /** Speaker id chosen for the selected Piper voice (0 for single-speaker voices). */
+    fun selectedSpeaker(context: Context): Int = try {
+        prefs(context).getInt(speakerKey(selectedId(context)), 0)
+    } catch (_: Throwable) {
+        0
+    }
+
+    /** Remembers the speaker for the selected Piper voice. */
+    fun setSelectedSpeaker(context: Context, speakerId: Int) {
+        val id = selectedId(context)
+        if (id == TINYVOCA_ID) return
+        prefs(context).edit().putInt(speakerKey(id), speakerId.coerceAtLeast(0)).apply()
+        VoiceModelCatalog.notifyChanged()
+    }
+
+    /** Config of the selected Piper voice when it is installed, so settings can list its speakers. */
+    fun selectedVoiceConfig(context: Context): PiperVoiceConfig? = try {
+        activePiperDirectory(context)?.let { dir ->
+            val file = File(dir, VoiceModelCatalog.PIPER_CONFIG_LOCAL_NAME)
+            if (file.isFile) PiperVoiceConfig.parse(file.readText()) else null
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
     /**
      * Directory of the selected Piper voice when its files are installed, else null. Any storage
      * failure (for example in a bare JVM test context) counts as "not selected".
@@ -188,6 +214,7 @@ object TtsEngineSettings {
             hubVoices(context).filterNot { it.id == spec.id }.forEach { arr.put(HubCompatibleModels.piperToJson(it)) }
             editor.putString(KEY_HUB_VOICES, arr.toString())
         }
+        editor.remove(speakerKey(spec.id))
         if (selectedId(context) == spec.id) {
             editor.putString(KEY_SELECTED_ID, TINYVOCA_ID)
         }

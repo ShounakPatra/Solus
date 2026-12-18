@@ -182,7 +182,30 @@ object EmbeddingModels {
      * search is keyword-only, so the picker and the Settings switch always have a model to show.
      */
     fun selectedOrDefault(context: Context): Spec =
-        find(context, selectedId(context)) ?: POTION_BASE_2M
+        find(context, selectedId(context))
+            ?: preferredId(context)?.let { find(context, it) }
+            ?: POTION_BASE_2M
+
+    /**
+     * The model last picked in the Knowledge Base picker. It is remembered while neural search is
+     * off, so turning the switch on uses the model the user chose instead of potion-base-2M.
+     */
+    fun preferredId(context: Context): String? = try {
+        context.applicationContext.getSharedPreferences(CHOICE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PREFERRED_ID, null)
+            ?.takeIf { it.isNotBlank() && it != LEXICAL_ID }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun setPreferred(context: Context, id: String) {
+        if (id == LEXICAL_ID) return
+        context.applicationContext.getSharedPreferences(CHOICE_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PREFERRED_ID, id).apply()
+    }
+
+    private const val CHOICE_PREFS = "embedding_model_choice"
+    private const val KEY_PREFERRED_ID = "preferred_id"
 
     /** The chosen neural model when its files are on disk. Null when search is built-in keyword search. */
     fun active(context: Context): Spec? =

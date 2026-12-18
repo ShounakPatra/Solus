@@ -105,6 +105,7 @@ fun DocumentSearchModelCard(hazeState: HazeState, modifier: Modifier = Modifier)
                 localError = null
                 try {
                     selectedId = EmbeddingModels.importFolder(context, uri).id
+                    EmbeddingModels.setPreferred(context, selectedId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -126,6 +127,7 @@ fun DocumentSearchModelCard(hazeState: HazeState, modifier: Modifier = Modifier)
                 (item.payload as? HubEmbedderCandidate)?.let { candidate ->
                     val registered = EmbeddingModels.registerHub(context, candidate)
                     selectedId = registered.id
+                    EmbeddingModels.setPreferred(context, registered.id)
                     appSettings.updateSettings { it.copy(embeddingModelPromptSkipped = false) }
                     ragManager.requestEmbeddingModel(registered.id)
                 }
@@ -295,6 +297,7 @@ fun DocumentSearchModelCard(hazeState: HazeState, modifier: Modifier = Modifier)
                             onClick = {
                                 menuOpen = false
                                 selectedId = option.id
+                                EmbeddingModels.setPreferred(context, option.id)
                             }
                         )
                     }
@@ -589,6 +592,204 @@ fun DocumentSearchModelCard(hazeState: HazeState, modifier: Modifier = Modifier)
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Model picker embedded in the Knowledge Base settings card, under the Neural Semantic Search
+ * switch. It only chooses the model; the switch and the Download/Delete row of that card act on it.
+ */
+@Composable
+fun SearchModelChooser(
+    hazeState: HazeState,
+    selected: EmbeddingModels.Spec,
+    enabled: Boolean,
+    onChoose: (EmbeddingModels.Spec) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ragManager = remember { RagManager.getInstance(context) }
+    val settings by AppSettings.getInstance(context).settings.collectAsState()
+    val filesRevision by ragManager.embeddingFilesRevision.collectAsState()
+    val colors = MaterialTheme.colorScheme
+    val options = remember(filesRevision, settings.ragEmbeddingModel, selected.id) { EmbeddingModels.options(context) }
+    val hubToken = settings.huggingFaceToken
+    val totalRamGb = remember { DeviceUtils.getTotalRamGB(context) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuDismissedAtMs by remember { mutableLongStateOf(0L) }
+    var browsingHub by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                importing = true
+                localError = null
+                try {
+                    onChoose(EmbeddingModels.importFolder(context, uri))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    localError = e.message ?: "Import failed"
+                } finally {
+                    importing = false
+                }
+            }
+        }
+    }
+
+    if (browsingHub) {
+        HubBrowseDialog(
+            hazeState = hazeState,
+            title = "Embedding models on Hugging Face",
+            load = { embedderBrowseItems(HubModelClient.embedders(hubToken), totalRamGb) },
+            onPick = { item ->
+                browsingHub = false
+                (item.payload as? HubEmbedderCandidate)?.let { candidate ->
+                    onChoose(EmbeddingModels.registerHub(context, candidate))
+                }
+            },
+            onDismiss = { browsingHub = false }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Search model",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LiquidGlassButton(
+                onClick = {
+                    val recentlyDismissedByTap = (SystemClock.uptimeMillis() - menuDismissedAtMs) < 250L
+                    menuOpen = if (menuOpen || recentlyDismissedByTap) false else true
+                },
+                hazeState = hazeState,
+                enabled = enabled && !importing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                shape = RoundedCornerShape(11.dp),
+                tintColor = colors.surfaceContainer,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = menuLabel(selected),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (menuOpen) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                        contentDescription = "Choose search model",
+                        modifier = Modifier.size(18.dp),
+                        tint = colors.onSurfaceVariant
+                    )
+                }
+            }
+            GlassDropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = {
+                    menuDismissedAtMs = SystemClock.uptimeMillis()
+                    menuOpen = false
+                },
+                hazeState = hazeState
+            ) {
+                options.forEach { option ->
+                    val isSelected = option.id == selected.id
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = menuLabel(option),
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) colors.primary else colors.onSurface
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = AppIcons.Check,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            menuOpen = false
+                            if (!isSelected) onChoose(option)
+                        }
+                    )
+                }
+                HubBrowseMenuItem(hasToken = hubToken.isNotBlank()) {
+                    menuOpen = false
+                    browsingHub = true
+                }
+            }
+        }
+
+        Text(
+            text = "Language: ${selected.languageNote}. Changing the model re-indexes your documents.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+
+        if (selected.downloadBytes > LARGE_MODEL_BYTES) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = WarningAmber.copy(alpha = 0.12f),
+                border = BorderStroke(0.8.dp, WarningAmber.copy(alpha = 0.55f))
+            ) {
+                Text(
+                    text = "Large model: ${megabytesLabel(selected.downloadBytes)} of fp32 weights. While it is in use it needs about this much free RAM on top of your chat model. Solus unloads it after a minute idle.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        LiquidGlassButton(
+            onClick = {
+                localError = null
+                folderPicker.launch(null)
+            },
+            enabled = enabled && !importing,
+            hazeState = hazeState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.50f), RoundedCornerShape(10.dp)),
+            shape = RoundedCornerShape(10.dp),
+            tintColor = colors.surfaceContainerHighest.copy(alpha = 0.50f),
+            contentPadding = PaddingValues(horizontal = 12.dp)
+        ) {
+            Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurface)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (importing) "Importing…" else "Import model from folder",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurface,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        localError?.let { message ->
+            Text(
+                "Could not import: $message",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.error
+            )
         }
     }
 }

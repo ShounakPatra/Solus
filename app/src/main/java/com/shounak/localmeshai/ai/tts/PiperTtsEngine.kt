@@ -43,22 +43,24 @@ class PiperTtsEngine(
 
     /**
      * Synthesizes [text] sentence by sentence. [speed] above 1 shortens the speech.
+     * [speakerId] picks the speaker of a multi-speaker voice and is ignored by single-speaker voices.
      * Cancellation is honored between sentences; a running ONNX call finishes first.
      */
-    suspend fun synthesize(text: String, speed: Float = 1f): PiperAudio = mutex.withLock {
+    suspend fun synthesize(text: String, speed: Float = 1f, speakerId: Int = 0): PiperAudio = mutex.withLock {
         idleJob?.cancel()
         idleJob = null
         try {
             val cfg = ensureLoadedLocked()
             val activeSession = session ?: error("Piper session is not loaded")
             val lengthScale = (cfg.lengthScale / speed.coerceIn(0.5f, 2.5f)).coerceIn(0.2f, 5f)
+            val sid = speakerId.coerceIn(0, (cfg.numSpeakers - 1).coerceAtLeast(0)).toLong()
             val parts = ArrayList<FloatArray>()
             for (sentence in splitSentences(text)) {
                 currentCoroutineContext().ensureActive()
                 val phonemes = SpanishPhonemizer.phonemize(sentence)
                 val ids = PiperPhonemeEncoder.encode(phonemes, cfg.phonemeIdMap)
                 if (ids.size <= 2) continue
-                parts.add(runInference(activeSession, cfg, ids, lengthScale))
+                parts.add(runInference(activeSession, cfg, ids, lengthScale, sid))
             }
             PiperAudio(joinWithPauses(parts, cfg.sampleRate), cfg.sampleRate)
         } finally {
@@ -110,7 +112,8 @@ class PiperTtsEngine(
         activeSession: OrtSession,
         cfg: PiperVoiceConfig,
         ids: LongArray,
-        lengthScale: Float
+        lengthScale: Float,
+        sid: Long = 0L
     ): FloatArray {
         val env = OrtEnvironment.getEnvironment()
         val tensors = LinkedHashMap<String, OnnxTensor>(4)
@@ -133,7 +136,7 @@ class PiperTtsEngine(
             if ("sid" in activeSession.inputNames) {
                 tensors["sid"] = OnnxTensor.createTensor(
                     env,
-                    LongBuffer.wrap(longArrayOf(0L)),
+                    LongBuffer.wrap(longArrayOf(sid)),
                     longArrayOf(1L)
                 )
             }

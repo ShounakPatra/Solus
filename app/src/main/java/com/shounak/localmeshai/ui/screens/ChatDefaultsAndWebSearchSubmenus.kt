@@ -437,28 +437,34 @@ fun VoiceSettingsSubmenu(
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Voice intelligence selector: speech-to-text (Whisper) engine + read-aloud
-        // (TinyVoca or a Piper voice), each with "Browse Hugging Face…" and folder import.
-        com.shounak.localmeshai.ui.components.VoiceModelsCard(hazeState = hazeState)
+        // Speech-to-text: which Whisper model listens in Hands-Free Voice Mode.
+        com.shounak.localmeshai.ui.components.VoiceModelsCard(hazeState = hazeState, showReadAloud = false)
 
-        // TinyVoca Model Card for on-demand download & management
-        com.shounak.localmeshai.ui.components.TinyVocaModelCard(hazeState = hazeState)
-
-        // Voice & Speech preferences
-        VoiceSettingsSection(appSettings, settingsData, hazeState)
+        // Read-aloud: pick the voice engine first, then its voice and speed.
+        VoiceSettingsSection(appSettings, settingsData, hazeState, showEnginePicker = true)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceSettingsSection(
     appSettings: AppSettings,
     settingsData: AppSettingsData,
-    hazeState: HazeState
+    hazeState: HazeState,
+    /** Show the read-aloud engine picker (TinyVoca or Piper) at the top of the card. */
+    showEnginePicker: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val context = androidx.compose.ui.platform.LocalContext.current
     val ttsManager = remember { com.shounak.localmeshai.ai.tts.TinyVocaManager.getInstance(context) }
-    val isDownloaded by ttsManager.isModelDownloaded.collectAsState()
+    val tinyVocaDownloaded by ttsManager.isModelDownloaded.collectAsState()
+    val isSpeaking by ttsManager.isSpeaking.collectAsState()
+    val voiceRevision by com.shounak.localmeshai.ai.voice.VoiceModelCatalog.revision.collectAsState()
+    // The engine chosen in the picker decides which voice options appear below.
+    val piperSpec = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedPiperSpec(context) }
+    val piperConfig = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedVoiceConfig(context) }
+    val piperSpeaker = remember(voiceRevision) { com.shounak.localmeshai.ai.tts.TtsEngineSettings.selectedSpeaker(context) }
+    val isDownloaded = if (piperSpec == null) tinyVocaDownloaded else piperConfig != null
 
     Card(
         modifier = Modifier
@@ -485,7 +491,7 @@ fun VoiceSettingsSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Voice & Speech Preferences",
+                    text = if (showEnginePicker) "Read-Aloud Voice" else "Voice & Speech Preferences",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.onSurface,
@@ -513,14 +519,72 @@ fun VoiceSettingsSection(
                 }
             }
 
-            // Voice Switcher (F2 Female vs M2 Male)
+            if (showEnginePicker) {
+                com.shounak.localmeshai.ui.components.ReadAloudEnginePicker(
+                    hazeState = hazeState,
+                    includeTinyVocaActions = true
+                )
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+            }
+
+            // Voice: F2/M2 for TinyVoca, the Piper voice (and its speakers) for Piper.
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Voice",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.onSurface
                 )
-                Row(
+                if (piperSpec != null) {
+                    val speakers = piperConfig?.let { cfg ->
+                        if (cfg.speakerIdMap.isNotEmpty()) {
+                            cfg.speakerIdMap.entries.sortedBy { it.value }.map { it.key to it.value }
+                        } else {
+                            (0 until cfg.numSpeakers).map { "Speaker ${it + 1}" to it }
+                        }
+                    }.orEmpty()
+                    Text(
+                        text = piperSpec.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
+                    )
+                    if (speakers.size > 1) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            speakers.forEach { (name, id) ->
+                                val selected = id == piperSpeaker
+                                LiquidGlassButton(
+                                    onClick = { com.shounak.localmeshai.ai.tts.TtsEngineSettings.setSelectedSpeaker(context, id) },
+                                    hazeState = hazeState,
+                                    modifier = Modifier.height(38.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = if (selected) colors.primary.copy(alpha = 0.30f) else colors.surfaceContainerHighest.copy(alpha = 0.30f),
+                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                ) {
+                                    Text(
+                                        text = name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) colors.primary else colors.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = if (piperConfig == null) {
+                                "Download this voice to use it."
+                            } else {
+                                "This Piper voice has a single speaker. Pick another voice above to change it."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                } else Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -590,6 +654,46 @@ fun VoiceSettingsSection(
                             )
                         }
                     }
+                }
+            }
+
+            // Preview the chosen engine, voice and speed.
+            if (isDownloaded) {
+                LiquidGlassButton(
+                    onClick = {
+                        if (isSpeaking) {
+                            ttsManager.stop()
+                        } else {
+                            ttsManager.speak(
+                                text = if (piperSpec != null) {
+                                    "Hola, soy Solus, tu asistente privado que funciona en tu teléfono."
+                                } else {
+                                    "Hello! I am Solus, your private on-device AI assistant."
+                                },
+                                voice = settingsData.ttsVoice,
+                                speed = settingsData.ttsSpeed
+                            )
+                        }
+                    },
+                    hazeState = hazeState,
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    tintColor = if (isSpeaking) colors.error.copy(alpha = 0.25f) else colors.primary.copy(alpha = 0.20f),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isSpeaking) AppIcons.Stop else AppIcons.Play,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (isSpeaking) colors.error else colors.primary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isSpeaking) "Stop preview" else "Test voice",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSpeaking) colors.error else colors.primary
+                    )
                 }
             }
 

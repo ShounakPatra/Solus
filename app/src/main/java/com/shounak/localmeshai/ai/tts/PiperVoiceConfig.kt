@@ -12,7 +12,9 @@ class PiperVoiceConfig(
     val noiseW: Float,
     val numSpeakers: Int,
     /** Single phoneme symbol to its id list, exactly as written in the file. */
-    val phonemeIdMap: Map<String, LongArray>
+    val phonemeIdMap: Map<String, LongArray>,
+    /** Speaker name to speaker id for multi-speaker voices (`speaker_id_map`); empty otherwise. */
+    val speakerIdMap: Map<String, Int> = emptyMap()
 ) {
     companion object {
         /** Parses a Piper voice config. Throws [IllegalArgumentException] when required fields are missing. */
@@ -38,6 +40,16 @@ class PiperVoiceConfig(
             }
             require(idMap.isNotEmpty()) { "Piper voice config has an empty phoneme_id_map." }
 
+            val speakerJson = root.optJSONObject("speaker_id_map")
+            val speakers = LinkedHashMap<String, Int>()
+            if (speakerJson != null) {
+                val names = speakerJson.keys()
+                while (names.hasNext()) {
+                    val name = names.next()
+                    speakers[name] = speakerJson.optInt(name, speakers.size)
+                }
+            }
+
             val espeak = root.optJSONObject("espeak")
             val inference = root.optJSONObject("inference")
             return PiperVoiceConfig(
@@ -48,7 +60,8 @@ class PiperVoiceConfig(
                 lengthScale = inference?.optDouble("length_scale", 1.0)?.toFloat() ?: 1f,
                 noiseW = inference?.optDouble("noise_w", 0.8)?.toFloat() ?: 0.8f,
                 numSpeakers = root.optInt("num_speakers", 1),
-                phonemeIdMap = idMap
+                phonemeIdMap = idMap,
+                speakerIdMap = speakers
             )
         }
     }
