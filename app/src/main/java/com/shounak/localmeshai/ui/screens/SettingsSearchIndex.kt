@@ -191,6 +191,22 @@ object SettingsSearchIndex {
         // 3. VOICE & SPEECH (APP > Voice & Speech)
         // ==========================================
         SearchableSetting(
+            id = "voice_stt_model",
+            title = "Speech-to-Text Model (Whisper)",
+            subtitle = "Choose which Whisper model recognizes your speech, set its language, or import a folder",
+            keywords = "whisper speech to text stt recognition model selector language spanish multilingual turbo large base small voice intelligence engine hugging face browse import onnx",
+            category = "APP > Voice & Speech",
+            targetSubMenu = SettingsSubMenu.VOICE
+        ),
+        SearchableSetting(
+            id = "voice_read_aloud_engine",
+            title = "Read-Aloud Voice (TinyVoca / Piper)",
+            subtitle = "Choose the voice that reads answers aloud: TinyVoca or a Piper voice such as Spanish",
+            keywords = "read aloud tts voice engine selector tinyvoca piper spanish es_mx claude high browse hugging face import voice intelligence speaker narrator",
+            category = "APP > Voice & Speech",
+            targetSubMenu = SettingsSubMenu.VOICE
+        ),
+        SearchableSetting(
             id = "voice_switcher",
             title = "Voice Switcher",
             subtitle = "Toggle between F2 (female) and M2 (male) voice",

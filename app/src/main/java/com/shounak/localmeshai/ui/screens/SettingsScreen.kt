@@ -96,7 +96,7 @@ private const val HF_TOKEN_TUTORIAL_URL = "https://youtu.be/il58zFv0tmU?si=5o_gE
 enum class SettingsSubMenu(val title: String, val subtitle: String) {
     APPEARANCE("Appearance", "Themes and visual appearance"),
     CHAT_DEFAULTS("Chat defaults", "These apply to every new answer, on device and in the cloud."),
-    VOICE("Voice & Speech", "TinyVoca neural voice, F2/M2 switcher, and speed adjustment"),
+    VOICE("Voice & Speech", "Choose speech-to-text (Whisper) and read-aloud (TinyVoca / Piper) voices, plus speed"),
     WEB_SEARCH("Web search", "Web search providers and API keys"),
     PERSONAS("Personas", "System prompt persona presets"),
     MEMORY("Persistent Memory", "Long-term memories and facts across chats"),

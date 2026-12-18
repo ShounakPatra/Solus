@@ -437,6 +437,10 @@ fun VoiceSettingsSubmenu(
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Voice intelligence selector: speech-to-text (Whisper) engine + read-aloud
+        // (TinyVoca or a Piper voice), each with "Browse Hugging Face…" and folder import.
+        com.shounak.localmeshai.ui.components.VoiceModelsCard(hazeState = hazeState)
+
         // TinyVoca Model Card for on-demand download & management
         com.shounak.localmeshai.ui.components.TinyVocaModelCard(hazeState = hazeState)
 
