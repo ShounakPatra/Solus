@@ -1,0 +1,545 @@
+package com.shounak.localmeshai.ui.components
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.shounak.localmeshai.advisor.DeviceProfile
+import com.shounak.localmeshai.advisor.FitLevel
+import com.shounak.localmeshai.advisor.HfModelRecommender
+import com.shounak.localmeshai.advisor.HfRecommendation
+import com.shounak.localmeshai.advisor.ModelFit
+import com.shounak.localmeshai.advisor.ModelFitScorer
+import com.shounak.localmeshai.advisor.ModelStyle
+import com.shounak.localmeshai.advisor.UseCase
+import com.shounak.localmeshai.ai.hub.HubCompatibleModels
+import com.shounak.localmeshai.ai.hub.HubModelClient
+import com.shounak.localmeshai.ai.hub.HubVoiceRecommendations
+import com.shounak.localmeshai.ai.voice.VoiceSttModels
+import com.shounak.localmeshai.models.ModelInfo
+import com.shounak.localmeshai.models.ModelStatus
+import com.shounak.localmeshai.utils.GlassDispersionCard
+import com.shounak.localmeshai.utils.GlassDropdownMenu
+import com.shounak.localmeshai.utils.LiquidGlassButton
+import com.shounak.localmeshai.utils.ModelMemoryAssessment
+import dev.chrisbanes.haze.HazeState
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private val UNAVAILABLE_STATUSES = setOf(ModelStatus.ComingSoon, ModelStatus.Blocked, ModelStatus.NeedsConversion)
+
+/** Dropdown value for "no style filter". Stored in rememberSaveable as a plain string. */
+private const val ANY_STYLE_NAME = ""
+
+/** Debounce for Hub queries when Category or Style changes. */
+private const val HUB_DEBOUNCE_MS = 400L
+
+/** Production RAM estimate for the advisor: the same math as Solus' load guard (advice only). */
+private val advisorEstimate: (ModelInfo, Int) -> Double? = { model, contextTokens ->
+    ModelMemoryAssessment.estimate(model, contextTokens)?.requiredGiB
+}
+
+/** Fit of one model on this device, using the production RAM estimate. */
+internal fun assessModelFit(model: ModelInfo, device: DeviceProfile): ModelFit =
+    ModelFitScorer.assess(model, device, advisorEstimate)
+
+/** State of the "From Hugging Face" section. */
+private sealed interface HubPanelState {
+    data object Idle : HubPanelState
+    data object NoToken : HubPanelState
+    data object Loading : HubPanelState
+    data object Empty : HubPanelState
+    data class Error(val reason: String) : HubPanelState
+    data class Ready(val picks: List<HfRecommendation>) : HubPanelState
+    data class VoiceReady(val voices: HubVoiceRecommendations) : HubPanelState
+}
+
+@Composable
+internal fun ModelAdvisorCard(
+    hazeState: HazeState,
+    device: DeviceProfile?,
+    models: List<ModelInfo>,
+    onRemeasure: () -> Unit,
+    huggingFaceToken: String,
+    onOpenHfRepo: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Stored as enum names so the selections survive rememberSaveable.
+    var useCaseName by rememberSaveable { mutableStateOf(UseCase.Chat.name) }
+    var styleName by rememberSaveable { mutableStateOf(ANY_STYLE_NAME) }
+    var hubRefresh by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    // Speech picks follow the Español setting: English-only (.en) Whisper repos are hidden for Spanish.
+    val spanishOnly = VoiceSttModels.languageCode(context) == VoiceSttModels.LANGUAGE_SPANISH
+    val useCase: UseCase = UseCase.entries.firstOrNull { it.name == useCaseName } ?: UseCase.Chat
+    val selectedStyle: ModelStyle? = ModelStyle.entries.firstOrNull { it.name == styleName }
+
+    // Only models the user can actually get; keyed on ids+status so recomposition doesn't re-rank.
+    val candidates = models.filter { it.status !in UNAVAILABLE_STATUSES }
+    val candidatesKey = candidates.map { it.id to it.status }
+    val topPicks = produceState(emptyList<ModelFit>(), device, candidatesKey, useCase, selectedStyle) {
+        value = device?.let { profile ->
+            withContext(Dispatchers.IO) {
+                ModelFitScorer.rank(
+                    candidates,
+                    useCase,
+                    profile,
+                    advisorEstimate,
+                    preferredStyle = selectedStyle,
+                    styleFilter = selectedStyle?.let { setOf(it) } ?: emptySet()
+                )
+                    .filter { it.level != FitLevel.DoesNotFit && it.level != FitLevel.Unknown }
+                    .take(3)
+            }
+        }.orEmpty()
+    }.value
+
+    // Hub search: runs only with a saved token, debounced, cancelled when any key changes.
+    val hubState = produceState<HubPanelState>(
+        HubPanelState.Idle,
+        huggingFaceToken,
+        useCase,
+        selectedStyle,
+        hubRefresh,
+        device,
+        spanishOnly
+    ) {
+        val profile = device
+        if (huggingFaceToken.isBlank()) {
+            value = HubPanelState.NoToken
+        } else if (profile == null) {
+            value = HubPanelState.Idle
+        } else {
+            value = HubPanelState.Loading
+            delay(HUB_DEBOUNCE_MS)
+            if (useCase == UseCase.Voice) {
+                value = try {
+                    val voices = HubModelClient.recommendVoices(huggingFaceToken, spanishOnly)
+                    if (voices.speech.isEmpty() && voices.piper.isEmpty()) {
+                        HubPanelState.Empty
+                    } else {
+                        HubPanelState.VoiceReady(voices)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    HubPanelState.Error(e.message ?: "unknown error")
+                }
+            } else {
+                val result = HfModelRecommender.recommend(huggingFaceToken, useCase, selectedStyle, profile)
+                value = result.fold(
+                    onSuccess = { picks -> if (picks.isEmpty()) HubPanelState.Empty else HubPanelState.Ready(picks) },
+                    onFailure = { error -> HubPanelState.Error(error.message ?: "unknown error") }
+                )
+            }
+        }
+    }.value
+
+    val deviceLine = device?.let {
+        String.format(
+            Locale.US,
+            "%.1f GB RAM · %s · %d cores (%d big) · %.0f GB/s%s",
+            it.totalRamGiB,
+            it.socName,
+            it.cpuCores,
+            it.bigCores,
+            it.bandwidthGBs,
+            if (it.bandwidthMeasured) "" else " (est.)"
+        )
+    }
+
+    val categoryDropdown: @Composable (Modifier) -> Unit = { dropdownModifier ->
+        AdvisorDropdown(
+            label = "Category",
+            options = UseCase.entries,
+            selected = useCase,
+            optionLabel = { it.label },
+            onSelect = { useCaseName = it.name },
+            hazeState = hazeState,
+            modifier = dropdownModifier
+        )
+    }
+    val styleDropdown: @Composable (Modifier) -> Unit = { dropdownModifier ->
+        AdvisorDropdown(
+            label = "Style",
+            options = listOf<ModelStyle?>(null) + ModelStyle.entries,
+            selected = selectedStyle,
+            optionLabel = { it?.label ?: "Any" },
+            onSelect = { styleName = it?.name ?: ANY_STYLE_NAME },
+            hazeState = hazeState,
+            modifier = dropdownModifier
+        )
+    }
+
+    GlassDispersionCard(
+        hazeState = hazeState,
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 20.dp,
+        blurRadius = 26.dp,
+        tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        borderAlpha = 0.40f,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "Model Advisor",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                deviceLine ?: "Measuring this phone…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            // Side by side when there is room, stacked on narrow screens.
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                if (maxWidth < 340.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        categoryDropdown(Modifier.fillMaxWidth())
+                        styleDropdown(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        categoryDropdown(Modifier.weight(1f))
+                        styleDropdown(Modifier.weight(1f))
+                    }
+                }
+            }
+            if (device != null) {
+                if (topPicks.isEmpty()) {
+                    Text(
+                        "No downloaded or catalog model fits this use case yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    topPicks.forEach { fit ->
+                        val speed = fit.tokensPerSec?.let { String.format(Locale.US, "≈%.0f tok/s", it) }
+                        val styleText = fit.styles.sortedBy { it.ordinal }.joinToString(", ") { it.label }
+                        val line = listOfNotNull(
+                            fit.model.name,
+                            fit.level.label,
+                            speed,
+                            styleText.ifEmpty { null }
+                        ).joinToString(" — ")
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+            HubSection(
+                panel = hubState,
+                hasToken = huggingFaceToken.isNotBlank(),
+                useCase = useCase,
+                totalRamGiB = device?.totalRamGiB ?: 0.0,
+                onRefresh = { hubRefresh++ },
+                onOpenRepo = onOpenHfRepo
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onRemeasure, enabled = device != null) {
+                    Text("Re-measure")
+                }
+            }
+        }
+    }
+}
+
+/** "From Hugging Face" block: token prompt, or the ranked Hub picks for the category. */
+@Composable
+private fun HubSection(
+    panel: HubPanelState,
+    hasToken: Boolean,
+    useCase: UseCase,
+    totalRamGiB: Double,
+    onRefresh: () -> Unit,
+    onOpenRepo: (String) -> Unit
+) {
+    if (!hasToken) {
+        Text(
+            "Add a Hugging Face token in Settings to get recommendations from the Hub.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        return
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "From Hugging Face",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        TextButton(onClick = onRefresh) {
+            Text("Refresh")
+        }
+    }
+    when (panel) {
+        HubPanelState.Idle -> Unit
+        HubPanelState.NoToken -> Unit
+        HubPanelState.Loading -> Text(
+            "Searching the Hub and checking files…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        HubPanelState.Empty -> Text(
+            if (useCase == UseCase.Voice) {
+                "No Whisper ONNX or Spanish Piper repos on the Hub fit this phone."
+            } else {
+                "No Hub repos with a variant Solus can load for ${useCase.label} fit this phone."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        is HubPanelState.Error -> Text(
+            "Couldn't reach Hugging Face: ${panel.reason}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error
+        )
+        is HubPanelState.Ready -> panel.picks.forEach { pick ->
+            val candidate = pick.candidate
+            val variant = pick.variantName?.let { HubCompatibleModels.quantTag(it) ?: it }
+            val sizeText = pick.variantSizeBytes?.let { String.format(Locale.US, "%.1f GB file", it / 1e9) }
+                ?: String.format(Locale.US, "~%.1f GB est.", pick.requiredGiB)
+            Text(
+                listOfNotNull(
+                    candidate.repoId,
+                    variant,
+                    sizeText,
+                    pick.level.label,
+                    String.format(Locale.US, "%,d downloads", candidate.downloads)
+                ).joinToString(" — "),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenRepo(candidate.repoId) }
+                    .padding(vertical = 6.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        is HubPanelState.VoiceReady -> VoiceRows(panel.voices, totalRamGiB = totalRamGiB)
+    }
+}
+
+/**
+ * Voice picks from the Hub: the top Whisper ONNX repos and Spanish Piper voices, each with its fit against
+ * this phone's RAM. Tapping a row explains where to install it; installing happens in the Specialized menu.
+ */
+@Composable
+private fun VoiceRows(voices: HubVoiceRecommendations, totalRamGiB: Double) {
+    var tapped by remember { mutableStateOf<String?>(null) }
+    val colors = MaterialTheme.colorScheme
+    if (voices.speech.isNotEmpty()) {
+        Text("Speech-to-text (Whisper ONNX)", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        voices.speech.forEach { candidate ->
+            val hint = HubCompatibleModels.ramHint(candidate.totalBytes, totalRamGiB)
+            VoiceRow(
+                title = candidate.repoId,
+                detail = (if (candidate.englishOnly) "English only" else "Multilingual") + " · " + hint.text,
+                heavy = hint.verdict == com.shounak.localmeshai.ai.hub.RamVerdict.Heavy,
+                onTap = { tapped = candidate.repoId }
+            )
+        }
+    }
+    if (voices.piper.isNotEmpty()) {
+        Text("Spanish voices (Piper)", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        voices.piper.forEach { voice ->
+            val hint = HubCompatibleModels.ramHint(voice.totalBytes, totalRamGiB)
+            VoiceRow(
+                title = voice.displayName,
+                detail = "${voice.languageCode} · ${voice.quality} · " + hint.text,
+                heavy = hint.verdict == com.shounak.localmeshai.ai.hub.RamVerdict.Heavy,
+                onTap = { tapped = voice.displayName }
+            )
+        }
+    }
+    tapped?.let { name ->
+        Text(
+            "To install $name, open Voice models in the Specialized menu and choose it under Browse Hugging Face.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun VoiceRow(title: String, detail: String, heavy: Boolean, onTap: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onTap)
+            .padding(vertical = 6.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+        Text(
+            detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (heavy) Color(0xFFF59E0B) else colors.onSurfaceVariant
+        )
+    }
+}
+
+/** Label plus a Liquid Glass trigger that opens a single-select [GlassDropdownMenu]. */
+@Composable
+private fun <T> AdvisorDropdown(
+    label: String,
+    options: List<T>,
+    selected: T,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LiquidGlassButton(
+                onClick = { expanded = !expanded },
+                hazeState = hazeState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    optionLabel(selected),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Icon(
+                    imageVector = AppIcons.Dropdown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            GlassDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                hazeState = hazeState
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                optionLabel(option),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Shows why a model got its fit level. Advice only: the load guard still applies. */
+@Composable
+internal fun FitDetailsDialog(
+    hazeState: HazeState,
+    fit: ModelFit,
+    onDismiss: () -> Unit
+) {
+    GlassContentDialog(
+        onDismissRequest = onDismiss,
+        hazeState = hazeState,
+        title = {
+            Text(
+                fit.model.name,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    fit.level.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                fit.reasons.forEach { reason ->
+                    Text(
+                        "• $reason",
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    "Advice only — Solus still checks memory before loading.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            GlassActionButton(onClick = onDismiss, hazeState = hazeState) {
+                Text("Close")
+            }
+        }
+    )
+}

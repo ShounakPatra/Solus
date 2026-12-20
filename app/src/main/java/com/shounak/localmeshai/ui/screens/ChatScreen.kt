@@ -7293,15 +7293,20 @@ private fun ChatBubble(
                 }
 
                 if (!isUser && !imagePath.isNullOrBlank()) {
+                    // An image from the chat generate_image tool: caption with the tool's prompt, and no regenerate,
+                    // because the assistant text is not an image prompt.
+                    val toolImageUse = toolUses.lastOrNull { it.name == com.shounak.localmeshai.ai.tools.ImageGenerationTool.NAME }
                     com.shounak.localmeshai.ui.components.GeneratedImageBubbleContent(
                         imagePath = imagePath,
-                        promptText = text,
+                        promptText = toolImageUse?.let { use ->
+                            runCatching { org.json.JSONObject(use.arguments).optString("prompt") }.getOrNull()
+                        }?.takeIf { it.isNotBlank() } ?: text,
                         seed = imageSeed,
                         generationTimeMs = imageGenerationTimeMs,
                         modelName = imageModelName,
                         stageTimingsSummary = imageStageTimings,
                         hazeState = hazeState,
-                        canRegenerate = canRegenerateImage && onRegenerateImage != null,
+                        canRegenerate = canRegenerateImage && onRegenerateImage != null && toolImageUse == null,
                         onSaveToGallery = {
                             val res = com.shounak.localmeshai.ai.image.ImageGallerySaver.saveToGallery(context, imagePath)
                             Toast.makeText(
@@ -7584,7 +7589,9 @@ private fun ChatBubble(
                         val isSpeaking by ttsManager.isSpeaking.collectAsState()
                         val isInitializingTts by ttsManager.isInitializing.collectAsState()
                         val initializingTargetId by ttsManager.initializingTargetId.collectAsState()
-                        val isModelDownloaded by ttsManager.isModelDownloaded.collectAsState()
+                        val ttsDownloaded by ttsManager.isModelDownloaded.collectAsState()
+                        val ttsVoiceRevision by com.shounak.localmeshai.ai.voice.VoiceModelCatalog.revision.collectAsState()
+                        val isModelDownloaded = remember(ttsDownloaded, ttsVoiceRevision) { ttsManager.isSpeechAvailableNow() }
                         val speakingId by ttsManager.currentSpeakingId.collectAsState()
                         val isThisSpeaking = isSpeaking && speakingId == messageId
                         val isThisLoadingTts = isInitializingTts && initializingTargetId == messageId
@@ -7611,7 +7618,7 @@ private fun ChatBubble(
                                 icon = if (isThisSpeaking) AppIcons.Stop else AppIcons.Speak,
                                 contentDescription = when {
                                     isThisSpeaking -> "Stop reading"
-                                    !isModelDownloaded -> "Download TinyVoca in Voice settings to enable read aloud"
+                                    !isModelDownloaded -> "Download a read-aloud voice in Voice settings"
                                     else -> "Read aloud"
                                 },
                                 hazeState = hazeState,
@@ -8665,8 +8672,14 @@ private fun FullscreenAnswerPanel(
 }
 
 @Composable
-internal fun ToolUseChip(uses: List<com.shounak.localmeshai.ai.tools.ToolUse>, messageId: String) {
+internal fun ToolUseChip(allUses: List<com.shounak.localmeshai.ai.tools.ToolUse>, messageId: String) {
+    // JavaScript runs get their own visible cards beside the chip, which lists the other tools.
+    allUses.filter { it.name == com.shounak.localmeshai.ai.tools.JavaScriptTool.NAME }.forEachIndexed { index, use ->
+        JavaScriptRunCard(use, "$messageId-js-$index")
+    }
+    val uses = allUses.filterNot { it.name == com.shounak.localmeshai.ai.tools.JavaScriptTool.NAME }
     var expanded by rememberSaveable(messageId) { mutableStateOf(false) }
+    if (uses.isEmpty()) return
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),

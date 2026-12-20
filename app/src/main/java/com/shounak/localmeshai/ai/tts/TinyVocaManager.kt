@@ -61,6 +61,15 @@ private data class QueuedSentenceRequest(
     val speed: Float
 )
 
+/** One read-aloud request for the Piper engine (used instead of TinyVoca when a Piper voice is selected). */
+private class PiperSpeakRequest(
+    val text: String,
+    val utteranceId: String,
+    val voiceDir: File,
+    val speed: Float,
+    val queued: Boolean
+)
+
 internal data class SynthesizedUtteranceResult(
     val pcm16: ShortArray,
     val sampleCount: Long,
@@ -130,6 +139,10 @@ class TinyVocaManager internal constructor(
     private val _lexiconDiagnostics = MutableStateFlow(LexiconDiagnostics())
     val lexiconDiagnostics: StateFlow<LexiconDiagnostics> = _lexiconDiagnostics.asStateFlow()
 
+    private var piperChannel: Channel<PiperSpeakRequest>? = null
+    private var piperWorkerJob: Job? = null
+    @Volatile private var piperEngine: OfflineVoiceEngine? = null
+
     private val pendingQueuedUtterances = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile private var queuedQueueEmptyCallback: (() -> Unit)? = null
     private var sentenceQueueChannel: Channel<QueuedSentenceRequest>? = null
@@ -164,6 +177,10 @@ class TinyVocaManager internal constructor(
         val exists = modelFile.exists() && modelFile.length() > 1_000_000L
         _isModelDownloaded.value = exists
     }
+
+    /** True when read-aloud can run: the selected Piper voice is installed, or TinyVoca is downloaded. */
+    fun isSpeechAvailableNow(): Boolean =
+        _isModelDownloaded.value || TtsEngineSettings.activePiperDirectory(appContext) != null
 
     /**
      * Initializes the TinyVoca ONNX session and phonemizer strictly on demand.
@@ -316,6 +333,7 @@ class TinyVocaManager internal constructor(
         speakRequestJob = null
         _initializingTargetId.value = null
         stopPlaybackOnly()
+        piperEngine?.let { engine -> scope.launch(Dispatchers.IO) { engine.unload() } }
         val unloader = customUnloader
         if (unloader != null) {
             try {
@@ -342,6 +360,10 @@ class TinyVocaManager internal constructor(
         queuePlaybackJob = null
         val pJob = playbackJob
         playbackJob = null
+        val piperJob = piperWorkerJob
+        piperWorkerJob = null
+        piperChannel?.close()
+        piperChannel = null
 
         _initializingTargetId.value = null
         sentenceQueueChannel?.close()
@@ -352,13 +374,17 @@ class TinyVocaManager internal constructor(
         reqJob?.cancel()
         qJob?.cancel()
         pJob?.cancel()
+        piperJob?.cancel()
         pauseAndFlushActiveTrack()
         withContext(NonCancellable) {
             joinQuietly(reqJob)
             joinQuietly(qJob)
             joinQuietly(pJob)
+            joinQuietly(piperJob)
         }
         resetSpeakingState()
+
+        piperEngine?.unload()
 
         withContext(Dispatchers.IO) {
             initMutex.withLock {
@@ -679,6 +705,11 @@ class TinyVocaManager internal constructor(
         voice: String = "F2",
         speed: Float = 1.0f
     ) {
+        val piperDir = TtsEngineSettings.activePiperDirectory(appContext)
+        if (piperDir != null) {
+            speakWithPiper(text, id, piperDir, speed)
+            return
+        }
         checkModelStatus()
         if (!_isModelDownloaded.value) {
             safeLog { Log.w(TAG, "TinyVoca model is not downloaded. Speak disabled.") }
@@ -714,6 +745,14 @@ class TinyVocaManager internal constructor(
         voice: String = "F2",
         speed: Float = 1.0f
     ): Boolean {
+        val piperDir = TtsEngineSettings.activePiperDirectory(appContext)
+        if (piperDir != null) {
+            val piperText = SpeechTextMapper.map(text)
+            if (piperText.sentences.isEmpty()) return false
+            return enqueuePiper(
+                PiperSpeakRequest(piperText.cleanText, id ?: UUID.randomUUID().toString(), piperDir, speed, queued = false)
+            )
+        }
         checkModelStatus()
         if (!_isModelDownloaded.value) return false
         val prepared = SpeechTextMapper.map(text)
@@ -739,6 +778,18 @@ class TinyVocaManager internal constructor(
         speed: Float = 1.0f,
         onQueueEmpty: (() -> Unit)? = null
     ): Boolean {
+        val piperDir = TtsEngineSettings.activePiperDirectory(appContext)
+        if (piperDir != null) {
+            val piperText = SpeechTextMapper.map(sentence)
+            if (piperText.sentences.isEmpty()) return false
+            queuedQueueEmptyCallback = onQueueEmpty
+            pendingQueuedUtterances.add(utteranceId)
+            val accepted = enqueuePiper(
+                PiperSpeakRequest(piperText.cleanText, utteranceId, piperDir, speed.coerceIn(0.5f, 2.5f), queued = true)
+            )
+            if (!accepted) pendingQueuedUtterances.remove(utteranceId)
+            return accepted
+        }
         checkModelStatus()
         if (!_isModelDownloaded.value) return false
         val prepared = SpeechTextMapper.map(sentence)
@@ -814,6 +865,10 @@ class TinyVocaManager internal constructor(
         queuePlaybackJob = null
         sentenceQueueChannel?.close()
         sentenceQueueChannel = null
+        piperWorkerJob?.cancel()
+        piperWorkerJob = null
+        piperChannel?.close()
+        piperChannel = null
 
         playbackJob?.cancel()
         playbackJob = null
@@ -876,6 +931,113 @@ class TinyVocaManager internal constructor(
             )
         }
         return true
+    }
+
+    private fun speakWithPiper(text: String, id: String?, voiceDir: File, speed: Float) {
+        val prepared = SpeechTextMapper.map(text)
+        if (prepared.sentences.isEmpty()) return
+        if (_isSpeaking.value && id != null && _currentSpeakingId.value == id) {
+            stop()
+            return
+        }
+        stopPlaybackOnly()
+        enqueuePiper(
+            PiperSpeakRequest(prepared.cleanText, id ?: UUID.randomUUID().toString(), voiceDir, speed, queued = false)
+        )
+    }
+
+    private fun enqueuePiper(request: PiperSpeakRequest): Boolean {
+        cancelIdleUnload()
+        val channel = piperChannel?.takeIf { piperWorkerJob?.isActive == true } ?: startPiperWorker()
+        _isSpeaking.value = true
+        if (!request.queued) {
+            _currentSpeakingId.value = request.utteranceId
+            _speechHighlightState.value = null
+        }
+        return channel.trySend(request).isSuccess
+    }
+
+    private fun startPiperWorker(): Channel<PiperSpeakRequest> {
+        val channel = Channel<PiperSpeakRequest>(Channel.UNLIMITED)
+        piperChannel = channel
+        piperWorkerJob = scope.launch(Dispatchers.IO) {
+            try {
+                for (request in channel) {
+                    playPiperRequest(request)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                safeLog { Log.e(TAG, "Piper playback worker stopped: ${t.message}", t) }
+            }
+        }
+        return channel
+    }
+
+    /**
+     * Synthesizes one request with [PiperTtsEngine] and plays it on its own AudioTrack at the
+     * voice's native rate. Piper emits no word highlights, so the highlight state stays empty.
+     */
+    private suspend fun playPiperRequest(request: PiperSpeakRequest) {
+        var track: AudioTrack? = null
+        var cancelled = false
+        var completed = false
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                _isSpeaking.value = true
+                if (_currentSpeakingId.value == null) _currentSpeakingId.value = request.utteranceId
+            }
+            val engine = piperEngineFor(request.voiceDir)
+            if (!engine.isLoaded) {
+                TtsEngineSettings.preflightMemoryError(appContext, request.voiceDir)?.let { throw IllegalStateException(it) }
+            }
+            val audio = engine.synthesize(request.text, request.speed, TtsEngineSettings.selectedSpeaker(appContext))
+            if (audio.samples.isNotEmpty()) {
+                val pcm = floatToPeakLimitedPcm16(audio.samples)
+                track = createVoiceAudioTrack(audio.sampleRate)
+                if (!engine.appliesSpeed && kotlin.math.abs(request.speed - 1f) > 0.01f) {
+                    // MMS voices have no speed input: stretch time on playback and keep the pitch.
+                    try {
+                        track.playbackParams = android.media.PlaybackParams()
+                            .setSpeed(request.speed.coerceIn(0.5f, 2f))
+                            .setPitch(1f)
+                    } catch (_: Throwable) {
+                    }
+                }
+                activeAudioTrack = track
+                track.play()
+                writePcmBlocking(track, pcm)
+                awaitAudioTrackDrain(track, pcm.size.toLong(), PlaybackClockTracker(audio.sampleRate), audio.sampleRate)
+            }
+            completed = true
+        } catch (ce: CancellationException) {
+            cancelled = true
+            throw ce
+        } catch (t: Throwable) {
+            safeLog { Log.w(TAG, "Piper speech failed: ${t.message}") }
+        } finally {
+            track?.let { releaseAudioTrackSafely(it) }
+            if (track != null && activeAudioTrack === track) activeAudioTrack = null
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (completed) _completedUtteranceIds.tryEmit(request.utteranceId)
+                if (request.queued) {
+                    pendingQueuedUtterances.remove(request.utteranceId)
+                    if (pendingQueuedUtterances.isEmpty()) {
+                        resetSpeakingState()
+                        if (!cancelled) queuedQueueEmptyCallback?.invoke()
+                    }
+                } else if (_currentSpeakingId.value == request.utteranceId) {
+                    resetSpeakingState()
+                }
+            }
+        }
+    }
+
+    private fun piperEngineFor(voiceDir: File): OfflineVoiceEngine {
+        val current = piperEngine
+        if (current != null && current.voiceDir == voiceDir) return current
+        current?.let { old -> scope.launch(Dispatchers.IO) { old.unload() } }
+        return OfflineVoiceEngine.forDirectory(voiceDir).also { piperEngine = it }
     }
 
     private fun ensureQueueWorkerStarted() {
@@ -1263,10 +1425,11 @@ class TinyVocaManager internal constructor(
     private suspend fun awaitAudioTrackDrain(
         track: AudioTrack,
         totalSamples: Long,
-        clockTracker: PlaybackClockTracker
+        clockTracker: PlaybackClockTracker,
+        sampleRate: Int = SAMPLE_RATE
     ) {
         if (totalSamples <= 0L) return
-        val maxWaitMs = ((totalSamples * 1000L) / SAMPLE_RATE) + 2_000L
+        val maxWaitMs = ((totalSamples * 1000L) / sampleRate) + 2_000L
         val startedMs = android.os.SystemClock.elapsedRealtime()
         val timestamp = AudioTimestamp()
         var headReachedTotalAtMs = -1L
@@ -1294,12 +1457,12 @@ class TinyVocaManager internal constructor(
         }
     }
 
-    private fun createVoiceAudioTrack(): AudioTrack {
+    private fun createVoiceAudioTrack(sampleRate: Int = SAMPLE_RATE): AudioTrack {
         val minBufBytes = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
+            sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast((SAMPLE_RATE / 5) * 2)
+        ).coerceAtLeast((sampleRate / 5) * 2)
 
         return AudioTrack.Builder()
             .setAudioAttributes(
@@ -1311,7 +1474,7 @@ class TinyVocaManager internal constructor(
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
+                    .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )

@@ -33,7 +33,7 @@
   <a href="https://github.com/ShounakPatra/Solus/stargazers"><img src="https://img.shields.io/github/stars/ShounakPatra/Solus?style=flat-square&color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
-[What's New](#whats-new-in-v709) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
+[What's New](#whats-new-in-v709) · [Advisor & Multilingual](#model-advisor-multilingual-voicerag--agent-tools-contribution-on-top-of-v709) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -49,6 +49,24 @@
 - **Dizione v4 TinyVoca English Pronunciation & Normalization:** Ported upstream Dizione v4 normalization and morphology in pure offline Kotlin—speaking currencies (`$12.50`), decimals (`3.14`), dates, times, units (`24kHz`, `50km`), ordinals, contractions, voicing-aware plurals/`-ed`/`-ing`, silent-letter G2P fallback, vowel liaison, and context-aware homographs (`read`, `live`, `wind`, `present`), with validated `lexicon.tsv` + `homographs.json` downloads and user pronunciation overrides.
 - **Sample-Locked Word Highlighting (Zero Mid-Sentence Drift):** Rebuilt `PlaybackClockTracker` to hold through startup HAL pre-roll and mid-sentence `getTimestamp == false` glitches, switched ONNX durations to `Double`-precision cumulative sums anchored to real PCM sample counts (plus leading-silence trim compensation), fixed early `awaitAudioTrackDrain` cutoffs, and kept expanded tokens mapped to exact UI highlight spans.
 - **TinyVoca Auto-Pause & ANR Diagnostics Fix (#92):** Switching chats, opening a new chat, deleting the active chat, backgrounding, or exiting Solus stops active TinyVoca playback cleanly; Android ANR exits (`AnrTraceParser`) now extract main-thread state cleanly without mislabeling `libLiteRtClGlAccelerator.so` as a native crash (`docs/releases/v7.0.9.md`).
+
+---
+
+## Model Advisor, Multilingual Voice/RAG & Agent Tools (contribution on top of v7.0.9)
+
+All of these are opt-in, keep the APK under the 80 MB budget (models are downloaded on demand), touch the network only on an explicit user action, and respect the existing RAM guards.
+
+- **Model Advisor (Models tab):** Profiles the device (RAM, SoC, free storage) and scores catalog models with a fit level (Ideal / Works / Tight / Too big). Two Aurora Glass dropdowns pick the **Category** (Chat, Code, Vision, Multimodal, Image, Voice) and the **Style** (Instruct, Reasoning, Coder, Distill, Base, Abliterated, Heretic, Uncensored). With a Hugging Face token saved, a **From Hugging Face** section lists live Hub recommendations that are actually loadable by Solus (real GGUF variant sizes, quant tag, `mmproj` required for Vision/Multimodal) and opens them directly in **+ Add model → Hugging Face**.
+- **Pre-download Security Check:** Before a model is downloaded, Solus inspects the repo metadata, file list and GGUF header (`GgufHeaderProbe`) and flags risky files (pickle formats such as `.pt`/`.pkl`/`.ckpt`, scripts or executables, and downloads whose size differs from the published one by more than 5%). An optional small on-device model (Gemma via LiteRT-LM/MediaPipe) explains the report in plain language.
+- **Multilingual Whisper selector:** Voice mode is no longer limited to Whisper Tiny EN. Choose `whisper-base`, `whisper-small` (int8) or `whisper-large-v3-turbo` (q4, 128 mel bins) from `onnx-community`, force a language (e.g. Spanish), or **import a Whisper ONNX folder** from the phone. Downloads are pinned to a Hub commit and verified by SHA-256.
+- **More read-aloud AIs and voices:** The Voice & Speech screen picks the read-aloud **language** first (English, Español, Português, Français, Deutsch, Italiano, other), then the engine and voice for that language, then its voice and speed. Italian uses Piper voices (`it_IT` serena, paola, riccardo) with a rule-based Italian phonemizer; MMS ships English, French, Portuguese and German voices besides Spanish. The read-aloud engine is picked then shows that engine's voice and speed. Besides TinyVoca: **Piper** VITS voices for Spanish (México, España, Argentina, from `x_low` to `high`, including multi-speaker voices with a speaker picker), read with a pure-Kotlin rule-based es-419 phonemizer (no espeak); and **MMS-TTS by Meta** (`Xenova/mms-tts-spa`, int8 ONNX, about 38 MB), a character-based VITS model that needs no phonemizer, so "Browse Hugging Face…" can also offer MMS voices for other languages (uroman and phonemizer tokenizers are filtered out). MMS speed is applied on playback with the pitch kept. Piper voices can also be imported from a folder.
+- **Voice downloads survive navigation:** Whisper and read-aloud downloads run in an app-wide scope, so scrolling away or leaving the screen no longer cancels them (fixes "rememberCoroutineScope left the composition").
+- **Multilingual document search (RAG):** Adds `potion-multilingual-128M` alongside `potion-base-2M`, a `tokenizer.json` (SentencePiece/WordPiece) tokenizer path through the Rust Candle bridge, Hub-compatible embedding models and local embedding-folder import.
+- **Browse Hugging Face…:** Voice (speech-to-text and read-aloud) and Document Search cards gain a Hub browser that only shows models compatible with the selected engine (Whisper ONNX, Piper voices, Model2Vec/BERT ONNX embedders).
+- **Vectorized memory:** Persistent memories are now retrieved by meaning using the active embedding model (falls back to keyword relevance), with Spanish save triggers, semantic de-duplication and a search box in the Memory dialog.
+- **`run_javascript` agent tool:** Runs model-written JavaScript in an isolated `androidx.javascriptengine` sandbox (separate process, no network, no DOM, 5 s limit, 32 MB heap) and shows each step, `console.log` output and the result in an expandable card in chat. Off by default in **Tools & Skills**.
+- **`generate_image` agent tool:** Any chat model can request an image; the request is queued, and when the reply ends Solus releases the chat model and runs the selected on-device image engine, so it works on 8 GB phones. Off by default.
+- **New dependency:** `androidx.javascriptengine:javascriptengine:1.0.0` (for `run_javascript`). No other dependency or ABI changes.
 
 ---
 

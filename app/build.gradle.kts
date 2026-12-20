@@ -488,6 +488,7 @@ dependencies {
     implementation(libs.haze)
     implementation(libs.haze.materials)
     implementation(libs.okhttp)
+    implementation(libs.androidx.javascriptengine)
     implementation("com.google.zxing:core:3.5.4")
 
     testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")

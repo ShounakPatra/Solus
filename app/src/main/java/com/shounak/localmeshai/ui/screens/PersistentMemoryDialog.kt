@@ -35,6 +35,7 @@ import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,6 +55,9 @@ fun PersistentMemoryDialog(
     var newMemoryText by remember { mutableStateOf("") }
     var newMemoryCategory by remember { mutableStateOf(MemoryCategory.FACT) }
     var showClearConfirmation by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<MemoryEntry>?>(null) }
+    var searchEngineLabel by remember { mutableStateOf("Keyword search") }
 
     suspend fun refresh() {
         memories = withContext(Dispatchers.IO) { memoryManager.getAllMemories() }
@@ -86,6 +90,23 @@ fun PersistentMemoryDialog(
             storageError = error.message ?: "Couldn't load memories."
         } finally {
             isWorking = false
+        }
+    }
+
+    LaunchedEffect(memoryManager) {
+        searchEngineLabel = withContext(Dispatchers.IO) { memoryManager.searchEngineLabel() }
+    }
+
+    // Debounced memory search: restarts (and cancels the pending lookup) on every keystroke.
+    LaunchedEffect(searchQuery, memories) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) {
+            searchResults = null
+            return@LaunchedEffect
+        }
+        delay(300)
+        searchResults = withContext(Dispatchers.IO) {
+            memoryManager.relevantMemories(query, memories, k = memories.size.coerceAtLeast(1))
         }
     }
 
@@ -162,6 +183,36 @@ fun PersistentMemoryDialog(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
+                }
+
+                // Memory search (semantic when the document-search embedder is active, keyword otherwise)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                "Search memories",
+                                color = colors.onSurfaceVariant.copy(alpha = 0.6f)
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceContainerLowest,
+                            unfocusedContainerColor = colors.surfaceContainerLowest,
+                            focusedBorderColor = colors.primary.copy(alpha = 0.65f),
+                            unfocusedBorderColor = colors.outlineVariant.copy(alpha = 0.40f),
+                            cursorColor = colors.primary
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Text(
+                        text = searchEngineLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant
+                    )
                 }
 
                 // Filter Category Chips
@@ -315,11 +366,22 @@ fun PersistentMemoryDialog(
                 }
 
                 // Filtered Memories List
-                val displayedMemories = remember(memories, selectedCategoryFilter) {
-                    if (selectedCategoryFilter == null) {
+                val isSearching = searchQuery.isNotBlank()
+                val searchedMemories = remember(memories, searchResults, isSearching) {
+                    val results = searchResults
+                    if (!isSearching || results == null) {
                         memories
                     } else {
-                        memories.filter { it.category == selectedCategoryFilter }
+                        // Results are ranked by relevance; re-read them from the current list so deleted or toggled entries stay fresh.
+                        val byId = memories.associateBy { it.id }
+                        results.mapNotNull { byId[it.id] }
+                    }
+                }
+                val displayedMemories = remember(searchedMemories, selectedCategoryFilter) {
+                    if (selectedCategoryFilter == null) {
+                        searchedMemories
+                    } else {
+                        searchedMemories.filter { it.category == selectedCategoryFilter }
                     }
                 }
 
@@ -339,7 +401,11 @@ fun PersistentMemoryDialog(
                                 style = MaterialTheme.typography.displaySmall
                             )
                             Text(
-                                text = if (memories.isEmpty()) "No memories saved yet" else "No memories in this category",
+                                text = when {
+                                    memories.isEmpty() -> "No memories saved yet"
+                                    isSearching -> "No memories match this search"
+                                    else -> "No memories in this category"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface

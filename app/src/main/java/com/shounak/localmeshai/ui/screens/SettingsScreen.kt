@@ -96,7 +96,7 @@ private const val HF_TOKEN_TUTORIAL_URL = "https://youtu.be/il58zFv0tmU?si=5o_gE
 enum class SettingsSubMenu(val title: String, val subtitle: String) {
     APPEARANCE("Appearance", "Themes and visual appearance"),
     CHAT_DEFAULTS("Chat defaults", "These apply to every new answer, on device and in the cloud."),
-    VOICE("Voice & Speech", "TinyVoca neural voice, F2/M2 switcher, and speed adjustment"),
+    VOICE("Voice & Speech", "Choose speech-to-text (Whisper) and read-aloud (TinyVoca / Piper) voices, plus speed"),
     WEB_SEARCH("Web search", "Web search providers and API keys"),
     PERSONAS("Personas", "System prompt persona presets"),
     MEMORY("Persistent Memory", "Long-term memories and facts across chats"),
@@ -1307,9 +1307,13 @@ fun SettingsDialog(
                                 SettingsSubMenu.RAG -> {
                                     val embeddingStatus by ragManager.embeddingStatus.collectAsState()
                                     val filesRevision by ragManager.embeddingFilesRevision.collectAsState()
-                                    val neuralSpec = com.shounak.localmeshai.rag.embedding.EmbeddingModels.POTION_BASE_2M
+                                    // Bumped when the picker changes the chosen model while neural search is off.
+                                    var neuralChoiceRevision by remember { mutableIntStateOf(0) }
+                                    val neuralSpec = remember(neuralChoiceRevision, settingsData.ragEmbeddingModel, filesRevision) {
+                                        com.shounak.localmeshai.rag.embedding.EmbeddingModels.selectedOrDefault(context)
+                                    }
                                     val neuralOn = settingsData.ragEmbeddingModel == neuralSpec.id
-                                    val isModelInstalled = remember(filesRevision, embeddingStatus) {
+                                    val isModelInstalled = remember(filesRevision, embeddingStatus, neuralSpec.id) {
                                         com.shounak.localmeshai.rag.embedding.EmbeddingModels.isInstalled(context, neuralSpec)
                                     }
                                     val sizeLabel = com.shounak.localmeshai.utils.ByteSizeLabel.wholeMib(neuralSpec.downloadBytes)
@@ -1328,18 +1332,22 @@ fun SettingsDialog(
                                         com.shounak.localmeshai.features.GlassActionDialog(
                                             hazeState = hazeState,
                                             onDismiss = { confirmDeleteModel = false },
-                                            title = "Delete neural search model?",
+                                            title = "Delete ${neuralSpec.displayName}?",
                                             confirmLabel = "Delete model",
                                             destructive = true,
                                             confirmEnabled = !switching,
                                             onConfirm = {
                                                 confirmDeleteModel = false
-                                                appSettings.updateSettings { it.copy(embeddingModelPromptSkipped = true) }
-                                                ragManager.requestEmbeddingModel(com.shounak.localmeshai.rag.embedding.EmbeddingModels.LEXICAL_ID)
+                                                if (neuralOn) appSettings.updateSettings { it.copy(embeddingModelPromptSkipped = true) }
+                                                ragManager.requestRemoveEmbeddingModel(neuralSpec.id)
                                             }
                                         ) {
                                             Text(
-                                                "This removes the downloaded search model ($sizeLabel). Your documents stay in the knowledge base and use built-in keyword search. You can download the model again anytime.",
+                                                if (neuralOn) {
+                                                    "This removes ${neuralSpec.displayName} ($sizeLabel). Your documents stay in the knowledge base and use built-in keyword search. You can download the model again anytime."
+                                                } else {
+                                                    "This removes ${neuralSpec.displayName} ($sizeLabel) from this phone. You can download it again anytime."
+                                                },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = colors.onSurfaceVariant
                                             )
@@ -1483,7 +1491,7 @@ fun SettingsDialog(
                                             } else if (isModelInstalled) {
                                                 "Downloaded (${neuralSpec.displayName}) · $sizeLabel. Toggle on to search passages by meaning."
                                             } else {
-                                                "Downloads a $sizeLabel English search model (${neuralSpec.displayName}). Finds answers by meaning, not just matching keywords."
+                                                "Downloads a $sizeLabel search model (${neuralSpec.displayName}). Finds answers by meaning, not just matching keywords."
                                             }
                                         }
 
@@ -1502,6 +1510,24 @@ fun SettingsDialog(
                                                 ragManager.requestEmbeddingModel(
                                                     if (enable) neuralSpec.id else com.shounak.localmeshai.rag.embedding.EmbeddingModels.LEXICAL_ID
                                                 )
+                                            }
+                                        )
+
+                                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
+
+                                        // Choose which model the switch and the row below use.
+                                        com.shounak.localmeshai.ui.components.SearchModelChooser(
+                                            hazeState = hazeState,
+                                            selected = neuralSpec,
+                                            enabled = !switching,
+                                            onChoose = { chosen ->
+                                                com.shounak.localmeshai.rag.embedding.EmbeddingModels.setPreferred(context, chosen.id)
+                                                neuralChoiceRevision++
+                                                if (neuralOn) {
+                                                    // Search is on: switch to the new model now (downloads it if needed).
+                                                    appSettings.updateSettings { it.copy(embeddingModelPromptSkipped = false) }
+                                                    ragManager.requestEmbeddingModel(chosen.id)
+                                                }
                                             }
                                         )
 
@@ -1557,7 +1583,7 @@ fun SettingsDialog(
                                                 )
                                                 Column {
                                                     Text(
-                                                        text = "${neuralSpec.displayName} (Static 64-D)",
+                                                        text = "${neuralSpec.displayName} (Static ${neuralSpec.dimension}-D)",
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = colors.onSurface

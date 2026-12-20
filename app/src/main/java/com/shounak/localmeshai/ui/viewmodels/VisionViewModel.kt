@@ -1670,7 +1670,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 val extraRagFigureFiles = routedRag.attachedFigureFiles
 
                 val memoryContext = (if (!_temporaryChat.value && _isPersistentMemoryActive.value) {
-                    memoryManager.formatMemoryContext(query = basePrompt)
+                    memoryManager.formatMemoryContextSemantic(query = basePrompt)
                 } else {
                     ""
                 }).let { memory ->
@@ -1967,7 +1967,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                             if (!_temporaryChat.value && _isPersistentMemoryActive.value && appSettings.settings.value.autoExtractMemories) {
                                 val candidate = withContext(Dispatchers.Default) { memoryManager.extractMemoryCandidate(basePrompt) }
                                 if (candidate != null) {
-                                    val entry = withContext(Dispatchers.IO) { memoryManager.addMemory(candidate.first, candidate.second) }
+                                    val entry = withContext(Dispatchers.IO) { memoryManager.addMemorySemantic(candidate.first, candidate.second) }
                                     if (entry != null) {
                                         refreshMemories()
                                         _memoryFeedbackEvent.tryEmit("Remembered: ${candidate.first}")

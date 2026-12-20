@@ -19,6 +19,8 @@ internal object LocalTools {
         documentIds: () -> Set<String> = { emptySet() }, isCancelled: () -> Boolean): List<ChatTool> = buildList {
         if ("calculator" in settings.skills) add(CalculatorTool())
         if ("get_current_datetime" in settings.skills) add(CurrentDateTimeTool())
+        if (JavaScriptTool.NAME in settings.skills) add(BoundedSkillTool(JavaScriptTool(context), isCancelled))
+        if (ImageGenerationTool.NAME in settings.skills) add(BoundedSkillTool(ImageGenerationTool(context), isCancelled))
         if ("web_search" in settings.skills) add(WebSearchTool(context, isCancelled))
         if (settings.documentSearch && "search_documents" in settings.skills) {
             add(DocumentSearchTool(isCancelled = isCancelled) search@ { query ->

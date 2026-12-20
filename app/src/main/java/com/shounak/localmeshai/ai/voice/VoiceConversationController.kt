@@ -8,6 +8,7 @@ import android.util.Log
 import com.shounak.localmeshai.ai.RequestTerminalStatus
 import com.shounak.localmeshai.ai.tts.SpeechHighlightState
 import com.shounak.localmeshai.ai.tts.TinyVocaManager
+import com.shounak.localmeshai.ai.tts.TtsEngineSettings
 import com.shounak.localmeshai.models.state.VoiceAssetReadiness
 import com.shounak.localmeshai.models.state.VoiceModePhase
 import com.shounak.localmeshai.models.state.VoiceModeUiState
@@ -141,7 +142,7 @@ internal class SerializedVoiceSpeechQueue(
 /**
  * Orchestrates Milestone 2's Hands-Free Two-Way Offline Voice loop:
  * AudioRecord (VOICE_COMMUNICATION) -> Silero VAD + 250 ms PreRoll / ~500 ms hangover ->
- * Whisper Tiny EN INT8 STT -> ChatViewModel / VisionViewModel streaming LLM ->
+ * Selected Whisper STT model (Tiny EN by default) -> ChatViewModel / VisionViewModel streaming LLM ->
  * SentenceSpeechChunker -> Lazy TinyVoca sequential TTS, with sustained-speech barge-in interruption.
  */
 class VoiceConversationController(
@@ -221,8 +222,8 @@ class VoiceConversationController(
         val tts = TinyVocaManager.getInstance(appContext).also { it.checkModelStatus() }
         val readiness = VoiceAssetReadiness(
             hasSileroVad = VoiceModelCatalog.isInstalled(appContext, VoiceModelCatalog.SILERO_VAD),
-            hasWhisperStt = VoiceModelCatalog.isInstalled(appContext, VoiceModelCatalog.WHISPER_TINY_EN),
-            hasTinyVoca = tts.isModelDownloaded.value
+            hasWhisperStt = VoiceModelCatalog.isInstalled(appContext, VoiceSttModels.selectedSpec(appContext)),
+            hasTinyVoca = tts.isSpeechAvailableNow()
         )
         _uiState.update { it.copy(readiness = readiness) }
         return readiness
@@ -395,9 +396,15 @@ class VoiceConversationController(
         }
         downloadJob = controllerScope.launch {
             try {
+                val sttSpec = VoiceSttModels.selectedSpec(appContext)
                 val missingSpecs = buildList {
                     if (!readiness.hasSileroVad) add(VoiceModelCatalog.SILERO_VAD)
-                    if (!readiness.hasWhisperStt) add(VoiceModelCatalog.WHISPER_TINY_EN)
+                    // Imported local models cannot be downloaded; they must be re-imported instead.
+                    if (!readiness.hasWhisperStt && sttSpec.isRemote) add(sttSpec)
+                    // A selected Piper read-aloud voice is downloaded here; TinyVoca is handled below.
+                    TtsEngineSettings.selectedPiperSpec(appContext)?.let { piper ->
+                        if (!readiness.hasTinyVoca && piper.isRemote && !VoiceModelCatalog.isInstalled(appContext, piper)) add(piper)
+                    }
                 }
                 if (missingSpecs.isNotEmpty()) {
                     val collector = launch {
@@ -424,7 +431,7 @@ class VoiceConversationController(
                     }
                 }
 
-                if (!tts.isModelDownloaded.value) {
+                if (!tts.isModelDownloaded.value && TtsEngineSettings.selectedPiperSpec(appContext) == null) {
                     _uiState.update {
                         it.copy(
                             isDownloadingAssets = true,
@@ -660,7 +667,13 @@ class VoiceConversationController(
                     return@launch
                 }
 
-                localWhisper = WhisperOnnxRecognizer(appContext, VoiceModelCatalog.whisperDirectory(appContext))
+                val sttSpec = VoiceSttModels.selectedSpec(appContext)
+                VoiceSttModels.preflightMemoryError(appContext, sttSpec)?.let { throw IllegalStateException(it) }
+                localWhisper = WhisperOnnxRecognizer(
+                    appContext,
+                    VoiceModelCatalog.directory(appContext, sttSpec),
+                    VoiceSttModels.forcedLanguageFor(appContext)
+                )
                 if (!isActive || !sessionOpen.get() || !isLlmInitialized()) {
                     if (sessionOpen.get() && !isLlmInitialized()) {
                         _uiState.update { it.copy(phase = VoiceModePhase.Idle, micLevel = 0f, errorMessage = null) }

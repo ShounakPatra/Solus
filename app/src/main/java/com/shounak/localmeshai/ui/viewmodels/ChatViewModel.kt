@@ -1618,6 +1618,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelImageGeneration() {
+        com.shounak.localmeshai.ai.tools.PendingImageQueue.cancelAll()
         val reqId = activeImageRequestId
         val sessId = activeImageSessionId
         val idx = activeImageAssistantIdx
@@ -1884,6 +1885,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         saveCurrentSession()
                     }
                     _activeBackend.value = "LiteRT CPU"
+                    com.shounak.localmeshai.ai.image.ImageModelSelection.rememberLastUsed(app, bonsaiModel.id)
                     _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
                         imagePath = savedPath,
                         seed = genResult.seed,
@@ -1923,6 +1925,188 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+
+    /**
+     * Generates the images that generate_image queued during the reply that just ended. The chat model is released
+     * the same way the composer image path releases it, so the image engine has room on 8 GB devices. The chat model
+     * reloads lazily on the next user turn.
+     */
+    private fun drainQueuedImages(
+        pending: List<com.shounak.localmeshai.ai.tools.PendingImageRequest>,
+        assistantMessageId: String,
+        sessionId: String?
+    ) {
+        if (pending.isEmpty()) return
+        imageGenJob = viewModelScope.launch {
+            for (request in pending) runQueuedImage(request, assistantMessageId, sessionId)
+        }
+    }
+
+    private suspend fun runQueuedImage(
+        request: com.shounak.localmeshai.ai.tools.PendingImageRequest,
+        assistantMessageId: String,
+        sessionId: String?
+    ) {
+        val app = getApplication<Application>()
+        val requestId = UUID.randomUUID().toString()
+        val assistantIndex = messages.indexOfFirst { it.id == assistantMessageId }
+        val model = com.shounak.localmeshai.ai.image.ImageModelSelection
+            .installed(com.shounak.localmeshai.ai.SharedRequestCoordinator.imageModelCandidates())
+            .firstOrNull { it.id == request.modelId }
+        if (model == null) {
+            markQueuedImageFailed(assistantMessageId, "The image model is no longer installed.")
+            return
+        }
+        val runRequest = com.shounak.localmeshai.ai.tools.ImageRequest(
+            prompt = request.prompt,
+            negativePrompt = request.negativePrompt,
+            width = request.width,
+            height = request.height,
+            steps = request.steps
+        )
+        val genStartedAt = System.currentTimeMillis()
+        activeImageRequestId = requestId
+        activeImageSessionId = sessionId
+        activeImageAssistantIdx = assistantIndex
+        // The reply's message shows the image progress card while it runs (ChatScreen matches on requestId).
+        if (assistantIndex >= 0) {
+            messages[assistantIndex] = messages[assistantIndex].copy(requestId = requestId, terminalStatus = null, progress = RequestProgress.LoadingModel)
+        }
+        _isGenerating.value = true
+        _isInitializing.value = true
+        _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.UnloadingChatModel(request.width, request.height)
+        try {
+            releaseJob?.join()
+            ioMutex.withLock {
+                inferenceManager.close()
+                com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(app).unload()
+                com.shounak.localmeshai.ai.image.StableDiffusionEngine.getInstance(app).unload()
+                AppCacheCleaner.clearAppCache(app)
+            }
+            ModelRuntimeCoordinator.clear(ModelRuntimeOwner.Chat)
+            ModelRuntimeCoordinator.releaseAll(excludingOwner = ModelRuntimeOwner.Chat)
+            _isModelReady.value = false
+            if (requestId in cancelledImageRequestIds) throw CancellationException("Cancelled")
+
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.LoadingEngine(model.name, request.width, request.height)
+            val result = com.shounak.localmeshai.ai.tools.ImageEngineRunner.run(app, model, runRequest) { stage, step, total ->
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (requestId in cancelledImageRequestIds) return@launch
+                    _isInitializing.value = false
+                    _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Generating(
+                        prompt = request.prompt,
+                        seed = -1L,
+                        width = request.width,
+                        height = request.height,
+                        elapsedMs = System.currentTimeMillis() - genStartedAt,
+                        modelName = model.name,
+                        stageLabel = if (total > 0) "Denoising step $step/$total…" else "$stage…",
+                        totalSteps = total,
+                        stepIndex = step,
+                        progressFraction = if (total > 0) step.toFloat() / total else null
+                    )
+                }
+            }
+            if (requestId in cancelledImageRequestIds) throw CancellationException("Cancelled")
+            attachImageToMessage(assistantMessageId, result.imagePath, result.seed, result.elapsedMs, result.modelName, sessionId)
+            withContext(Dispatchers.Main.immediate) {
+                _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
+                    imagePath = result.imagePath,
+                    seed = result.seed,
+                    elapsedMs = result.elapsedMs,
+                    modelName = result.modelName
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            markQueuedImageStopped(assistantMessageId)
+            throw cancelled
+        } catch (t: Throwable) {
+            if (requestId in cancelledImageRequestIds) {
+                markQueuedImageStopped(assistantMessageId)
+            } else {
+                markQueuedImageFailed(assistantMessageId, t.message ?: "Image generation failed.")
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (activeImageRequestId == requestId) activeImageRequestId = null
+                _isGenerating.value = false
+                _isInitializing.value = false
+                _isStopping.value = false
+            }
+        }
+    }
+
+    private suspend fun markQueuedImageFailed(assistantMessageId: String, message: String) {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            val index = messages.indexOfFirst { it.id == assistantMessageId }
+            if (index >= 0) {
+                messages[index] = messages[index].copy(
+                    errorMessage = message,
+                    progress = null,
+                    terminalStatus = RequestTerminalStatus.Failed
+                )
+                saveCurrentSession()
+            }
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Failed(message)
+        }
+    }
+
+    private suspend fun markQueuedImageStopped(assistantMessageId: String) {
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            val index = messages.indexOfFirst { it.id == assistantMessageId }
+            if (index >= 0) {
+                messages[index] = messages[index].copy(progress = null, terminalStatus = RequestTerminalStatus.Stopped)
+                saveCurrentSession()
+            }
+            _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Cancelled
+        }
+    }
+
+    /**
+     * Shows a generated image inside the assistant message it belongs to. The PNG is copied into the chat's attachment
+     * store, because the app cache is cleared on model switches.
+     */
+    private suspend fun attachImageToMessage(
+        assistantMessageId: String,
+        source: String,
+        seed: Long,
+        elapsedMs: Long,
+        modelName: String,
+        sessionId: String?
+    ) {
+        val app = getApplication<Application>()
+        val savedPath = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!_temporaryChat.value && !sessionId.isNullOrBlank()) {
+                    File(source).inputStream().use { stream ->
+                        attachmentStoreForChat.storeAttachmentFromStream(
+                            context = app,
+                            chatKind = com.shounak.localmeshai.data.ChatKind.Text,
+                            sessionId = sessionId,
+                            attachmentId = UUID.randomUUID().toString(),
+                            sourceUri = null,
+                            fallbackStream = stream,
+                            targetFileName = File(source).name
+                        ).absolutePath
+                    }
+                } else source
+            }.getOrDefault(source)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            val index = messages.indexOfFirst { it.id == assistantMessageId }
+            if (index >= 0) {
+                messages[index] = messages[index].copy(
+                    imagePath = savedPath,
+                    imageSeed = seed,
+                    imageGenerationTimeMs = elapsedMs,
+                    imageModelName = modelName,
+                    progress = null,
+                    terminalStatus = RequestTerminalStatus.Completed
+                )
+                saveCurrentSession()
+            }
+        }
+    }
 
     private suspend fun markImageTurnStopped(targetSessionId: String?, assistantIndex: Int) {
         withContext(Dispatchers.Main.immediate) {
@@ -2171,6 +2355,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         saveCurrentSession()
                     }
                     _activeBackend.value = result.executionProvider
+                    com.shounak.localmeshai.ai.image.ImageModelSelection.rememberLastUsed(app, t2iModel.id)
                     _isModelReady.value = currentModelPath == t2iModel.onnxFile.absolutePath || currentModelId == t2iModel.id
                     _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
                         imagePath = result.imagePath,
@@ -2609,6 +2794,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         saveCurrentSession()
                     }
                     _activeBackend.value = result.backend
+                    com.shounak.localmeshai.ai.image.ImageModelSelection.rememberLastUsed(app, sdModel.id)
                     _isModelReady.value = currentModelId == sdModel.id || currentModelPath == sdModel.modelFile.absolutePath
                     _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
                         imagePath = result.imagePath,
@@ -2778,6 +2964,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             assistantIndex < messages.size && messages[assistantIndex].id == assistantMessageId
 
         generationJob = viewModelScope.launch {
+            com.shounak.localmeshai.ai.tools.PendingImageQueue.open(targetSessionId.orEmpty())
             _isGenerating.value = true
             _error.value = null
             var preparedInput: PreparedAttachment? = null
@@ -2970,7 +3157,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val memoryContext = (if (!_temporaryChat.value && _isPersistentMemoryActive.value) {
-                    withContext(Dispatchers.Default) { memoryManager.formatMemoryContext(query = effectivePromptText) }
+                    withContext(Dispatchers.Default) { memoryManager.formatMemoryContextSemantic(query = effectivePromptText) }
                 } else {
                     ""
                 }).let { memory ->
@@ -3189,7 +3376,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 if (!_temporaryChat.value && _isPersistentMemoryActive.value && appSettings.settings.value.autoExtractMemories) {
                                     val candidate = withContext(Dispatchers.Default) { memoryManager.extractMemoryCandidate(userText) }
                                     if (candidate != null) {
-                                        val added = withContext(Dispatchers.IO) { memoryManager.addMemory(candidate.first, candidate.second) }
+                                        val added = withContext(Dispatchers.IO) { memoryManager.addMemorySemantic(candidate.first, candidate.second) }
                                         if (added != null) {
                                             refreshMemories()
                                             _memoryFeedbackEvent.tryEmit("Remembered: ${candidate.first}")
@@ -3310,6 +3497,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: timing.detailedSummary(requestId, targetSessionId ?: "")
                 Log.i("ChatLatency", "backend=${inferenceManager.activeBackendDisplayName} $finalMetricsStr")
                 com.shounak.localmeshai.ai.TtftLog.d("chat request backend=${inferenceManager.activeBackendDisplayName.replace(' ', '_')} $finalMetricsStr")
+                // Images queued by generate_image run after the reply. A user stop has already cleared the queue.
+                val queuedImages = com.shounak.localmeshai.ai.tools.PendingImageQueue.close(targetSessionId.orEmpty())
+                messages.getOrNull(assistantIndex)?.id?.let { drainQueuedImages(queuedImages, it, targetSessionId) }
                 liveUpdates.close()
                 liveUpdateJob.cancel()
                 preparedInput?.close()
@@ -3330,6 +3520,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopGenerating() {
+        com.shounak.localmeshai.ai.tools.PendingImageQueue.cancelAll()
         if (imageGenJob?.isActive == true || _imageGenerationState.value.isActive) {
             cancelImageGeneration()
             return

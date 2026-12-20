@@ -16,6 +16,15 @@ import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import com.shounak.localmeshai.ui.components.GlassActionButton
 import com.shounak.localmeshai.ui.components.GlassContentDialog
+import com.shounak.localmeshai.ui.components.LocalSecurityGate
+import com.shounak.localmeshai.ui.components.SecurityGateHost
+import com.shounak.localmeshai.ui.components.FitDetailsDialog
+import com.shounak.localmeshai.ui.components.ModelAdvisorCard
+import com.shounak.localmeshai.ui.components.assessModelFit
+import com.shounak.localmeshai.advisor.DeviceProfile
+import com.shounak.localmeshai.advisor.DeviceProfiler
+import com.shounak.localmeshai.advisor.FitLevel
+import com.shounak.localmeshai.advisor.ModelFit
 import com.shounak.localmeshai.ui.components.SlidingGlassTab
 import com.shounak.localmeshai.ui.components.SlidingGlassTabs
 import androidx.compose.animation.core.Spring
@@ -390,6 +399,10 @@ fun ModelManagerScreen(
     bottomContentInset: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val context = LocalContext.current
+    var advisorRefresh by remember { mutableIntStateOf(0) }
+    val device by produceState<DeviceProfile?>(null, advisorRefresh) {
+        value = DeviceProfiler.profile(context, forceProbe = advisorRefresh > 0)
+    }
     val modelUsedAt by com.shounak.localmeshai.utils.ModelUsageStore.get(context).usedAt.collectAsState()
     val selectedTextModel by mainViewModel.selectedTextModelPath.collectAsState()
     val selectedVisionModel by mainViewModel.selectedVisionModelPath.collectAsState()
@@ -563,6 +576,7 @@ fun ModelManagerScreen(
     val listState = rememberLazyListState()
     val isKeyboardOpen = WindowInsets.isImeVisible
     var showAddModelSheet by rememberSaveable { mutableStateOf(false) }
+    var addModelSheetInitialTab by rememberSaveable { mutableStateOf(0) }
     var addModelSheetSessionId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val density = LocalDensity.current
@@ -650,7 +664,9 @@ fun ModelManagerScreen(
         isSearchExpanded = false
     }
 
+    SecurityGateHost(hazeState = hazeState, huggingFaceToken = huggingFaceToken, models = mainViewModel.availableModels) {
     CompositionLocalProvider(LocalModelRenameController provides renameController) {
+        val securityGate = LocalSecurityGate.current
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -685,6 +701,27 @@ fun ModelManagerScreen(
                         )
                     }
 
+                    item(key = "model_advisor") {
+                        ModelAdvisorCard(
+                            hazeState = hazeState,
+                            device = device,
+                            models = visibleAvailableModels,
+                            onRemeasure = { advisorRefresh++ },
+                            huggingFaceToken = huggingFaceToken,
+                            onOpenHfRepo = { repoId ->
+                                // Same path as typing the repo into Add model: prefill the Hugging Face
+                                // input, resolve it, and open the sheet on that result.
+                                mainViewModel.updateHfInputUrl(repoId)
+                                val sessionId = java.util.UUID.randomUUID().toString()
+                                addModelSheetSessionId = sessionId
+                                mainViewModel.openImportSheet(sessionId)
+                                addModelSheetInitialTab = 1
+                                showAddModelSheet = true
+                                mainViewModel.resolveHuggingFace(repoId)
+                            }
+                        )
+                    }
+
         if (!isSearching && selectedCategoryFilter == ModelCategoryFilter.All) {
             item(key = "specialized_models_menu") {
                 com.shounak.localmeshai.ui.components.SpecializedModelsMenuCard(
@@ -694,6 +731,7 @@ fun ModelManagerScreen(
                         val isImageSelected = (imageModel.localPath != null || imageModel.isStorageImport) &&
                             selectedTextModel != null && (selectedTextModel == imageModel.localPath || selectedTextModel == imageModel.id)
                         ModelItem(
+                            device = device,
                             model = imageModel,
                             isSelected = isImageSelected,
                             isRemoving = mainViewModel.removingModelIds.contains(imageModel.id),
@@ -756,6 +794,7 @@ fun ModelManagerScreen(
                         ModelType.Vision -> selectedVisionModel != null && (selectedVisionModel == model.localPath || selectedVisionModel == model.id)
                     }
                     ModelItem(
+                        device = device,
                         model = model,
                         isSelected = isSelected,
                         modifier = Modifier.animateItem(
@@ -785,10 +824,10 @@ fun ModelManagerScreen(
                                         mainViewModel.tryModelAnyway(model.id)
                                         onGoToChat?.invoke()
                                     } else {
-                                        mainViewModel.startDownload(model.id)
+                                        securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                                     }
                                 }
-                                else -> mainViewModel.startDownload(model.id)
+                                else -> securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                             }
                         },
                         onPause = { mainViewModel.pauseDownload(model.id) },
@@ -841,6 +880,7 @@ fun ModelManagerScreen(
                     selectedTextModel != null && (selectedTextModel == model.localPath || selectedTextModel == model.id)
                 }
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -856,7 +896,7 @@ fun ModelManagerScreen(
                         if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else if (model.status == ModelStatus.Blocked && model.localPath == null && !model.isStorageImport) {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         } else if (model.localPath != null || model.isStorageImport) {
                             val targetPath = model.localPath ?: model.id
                             if (model.isMultimodal) {
@@ -900,6 +940,7 @@ fun ModelManagerScreen(
                 }
 
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -930,7 +971,7 @@ fun ModelManagerScreen(
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -959,6 +1000,7 @@ fun ModelManagerScreen(
                     selectedTextModel != null && (selectedTextModel == model.localPath || selectedTextModel == model.id)
 
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -983,7 +1025,7 @@ fun ModelManagerScreen(
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -1011,6 +1053,7 @@ fun ModelManagerScreen(
                     selectedTextModel != null && (selectedTextModel == model.localPath || selectedTextModel == model.id)
 
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -1031,7 +1074,7 @@ fun ModelManagerScreen(
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -1059,6 +1102,7 @@ fun ModelManagerScreen(
                     selectedVisionModel != null && (selectedVisionModel == model.localPath || selectedVisionModel == model.id)
 
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -1079,7 +1123,7 @@ fun ModelManagerScreen(
                         } else if (model.status == ModelStatus.Paused || model.status == ModelStatus.Failed) {
                             mainViewModel.resumeDownload(model.id)
                         } else {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -1109,6 +1153,7 @@ fun ModelManagerScreen(
                 }
 
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -1130,7 +1175,7 @@ fun ModelManagerScreen(
                                 }
                             }
                             model.status == ModelStatus.Paused || model.status == ModelStatus.Failed -> mainViewModel.resumeDownload(model.id)
-                            else -> mainViewModel.startDownload(model.id)
+                            else -> securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -1159,6 +1204,7 @@ fun ModelManagerScreen(
                     ModelType.Vision -> selectedVisionModel != null && (selectedVisionModel == model.localPath || selectedVisionModel == model.id)
                 }
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = isSelected,
                     modifier = Modifier.animateItem(
@@ -1178,7 +1224,7 @@ fun ModelManagerScreen(
                             mainViewModel.tryModelAnyway(model.id)
                             onGoToChat?.invoke()
                         } else {
-                            mainViewModel.startDownload(model.id)
+                            securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id)
                         }
                     },
                     onPause = { mainViewModel.pauseDownload(model.id) },
@@ -1208,6 +1254,7 @@ fun ModelManagerScreen(
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = false,
                     modifier = Modifier.animateItem(
@@ -1218,7 +1265,7 @@ fun ModelManagerScreen(
                     isRemoving = mainViewModel.removingModelIds.contains(model.id),
                     isCancelling = mainViewModel.cancellingModelIds.contains(model.id),
                     onOpenPage = model.modelPageUrl?.let { url -> { openUrl(context, url) } },
-                    onAction = { mainViewModel.startDownload(model.id) },
+                    onAction = { securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id) },
                     onPause = { mainViewModel.pauseDownload(model.id) },
                     onCancel = { mainViewModel.cancelDownload(model.id) },
                     onDelete = null,
@@ -1238,6 +1285,7 @@ fun ModelManagerScreen(
                 contentType = { _, _ -> "model_card" }
             ) { _, model ->
                 ModelItem(
+                    device = device,
                     model = model,
                     isSelected = false,
                     modifier = Modifier.animateItem(
@@ -1248,7 +1296,7 @@ fun ModelManagerScreen(
                     isRemoving = mainViewModel.removingModelIds.contains(model.id),
                     isCancelling = mainViewModel.cancellingModelIds.contains(model.id),
                     onOpenPage = model.modelPageUrl?.let { url -> { openUrl(context, url) } },
-                    onAction = { mainViewModel.startDownload(model.id) },
+                    onAction = { securityGate?.request(model) { mainViewModel.startDownload(model.id) } ?: mainViewModel.startDownload(model.id) },
                     onPause = { mainViewModel.pauseDownload(model.id) },
                     onCancel = { mainViewModel.cancelDownload(model.id) },
                     onDelete = null,
@@ -1345,6 +1393,7 @@ fun ModelManagerScreen(
                 val sessionId = java.util.UUID.randomUUID().toString()
                 addModelSheetSessionId = sessionId
                 mainViewModel.openImportSheet(sessionId)
+                addModelSheetInitialTab = 0
                 showAddModelSheet = true
             }
             .semantics {
@@ -1410,11 +1459,13 @@ fun ModelManagerScreen(
             },
             mainViewModel = mainViewModel,
             sheetSessionId = currentSessionId,
-            hazeState = hazeState
+            hazeState = hazeState,
+            initialTabIndex = addModelSheetInitialTab
         )
     }
     }
 }
+    }
 }
 
 @Composable
@@ -2075,6 +2126,7 @@ fun ModelItem(
     onOpenSettings: (() -> Unit)? = null,
     onOpenSettingsWithTarget: ((String) -> Unit)? = null,
     enableDynamicThemes: Boolean = true,
+    device: DeviceProfile? = null,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
     isRemoving: Boolean = false,
@@ -2109,6 +2161,11 @@ fun ModelItem(
     val itemShape = MaterialTheme.shapes.large
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    // The RAM estimate can read model headers from disk; keep it off the main thread.
+    val fit = produceState<ModelFit?>(null, device, model) {
+        value = device?.let { profile -> withContext(Dispatchers.IO) { assessModelFit(model, profile) } }
+    }.value
+    var showFitDialog by remember { mutableStateOf(false) }
     var relinkError by remember { mutableStateOf<String?>(null) }
     val relinkLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -2434,7 +2491,25 @@ fun ModelItem(
                     label = if (isSelected) "Selected" else if (model.hasMissingFiles) "Missing files" else model.status.label,
                     accentColor = statusColor
                 )
-                if (model.isRecommended) {
+                if (fit != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showFitDialog = true }
+                    ) {
+                        GlassLabelChip(
+                            label = fit.level.label,
+                            accentColor = when (fit.level) {
+                                FitLevel.Ideal -> Color(0xFF4CAF50)
+                                FitLevel.Works -> MaterialTheme.colorScheme.primary
+                                FitLevel.Tight -> Color(0xFFFFB300)
+                                FitLevel.DoesNotFit -> MaterialTheme.colorScheme.error
+                                FitLevel.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+                if (model.isRecommended && (fit == null || fit.level !in setOf(FitLevel.DoesNotFit, FitLevel.Tight))) {
                     GlassLabelChip(
                         label = "⭐ Recommended",
                         accentColor = Color(0xFFFFB300)
@@ -2465,6 +2540,14 @@ fun ModelItem(
                         accentColor = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+
+            if (showFitDialog && fit != null) {
+                FitDetailsDialog(
+                    hazeState = hazeState,
+                    fit = fit,
+                    onDismiss = { showFitDialog = false }
+                )
             }
 
             Text(

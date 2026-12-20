@@ -44,7 +44,11 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
     val entries = remember(definitions) { listOf(
         SkillDefinition("calculator", "calculator", "Evaluate arithmetic expressions accurately.") { _, _ -> "" },
         SkillDefinition("get_current_datetime", "current-date-time", "Read the device's local date, time and timezone.") { _, _ -> "" },
-        SkillDefinition("search_documents", "document-search", "Search the local RAG document index. Also requires RAG to be enabled.") { _, _ -> "" }
+        SkillDefinition("search_documents", "document-search", "Search the local RAG document index. Also requires RAG to be enabled.") { _, _ -> "" },
+        SkillDefinition(JavaScriptTool.NAME, "javascript", "Run short JavaScript for calculations, data transforms and quick checks. Each console.log step is shown in the chat.",
+            access = "Offline: isolated JavaScript sandbox, no network, 5 second limit") { _, _ -> "" },
+        SkillDefinition(ImageGenerationTool.NAME, "image-generation", "Let the chat model create an image with the installed image model and show it in the chat. Prompts are written in English.",
+            access = "Offline: runs the last-used installed image model. Needs 8 GB RAM and enough free memory beside the chat model; can take minutes") { _, _ -> "" }
     ) + definitions }
     var query by remember { mutableStateOf("") }
     var viewed by remember { mutableStateOf<SkillDefinition?>(null) }
@@ -144,6 +148,8 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                         "calculator" -> CalculatorTool().getToolDescriptionJsonString()
                         "get_current_datetime" -> CurrentDateTimeTool().getToolDescriptionJsonString()
                         "search_documents" -> DocumentSearchTool { "" }.getToolDescriptionJsonString()
+                        JavaScriptTool.NAME -> JavaScriptTool.schemaJson()
+                        ImageGenerationTool.NAME -> ImageGenerationTool.schemaJson()
                         else -> entry.schema()
                     }
                     Text(JSONObject(schema).toString(2), style = MaterialTheme.typography.labelSmall)
