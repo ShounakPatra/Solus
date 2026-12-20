@@ -33,6 +33,9 @@ class LocalMeshAIApplication : Application() {
         val coordinator = CacheCleanupCoordinator.getInstance(this)
         coordinator.attachProcessLifecycle()
 
+        // Automatic chat backup: snapshot on background, one-time restore check per install.
+        com.shounak.localmeshai.data.ChatBackupManager.attach(this)
+
         // Prewarm TinyVoca ONNX TTS a few seconds after startup on a background IO coroutine
         // so cold-start latency is unaffected and failures never crash startup.
         com.shounak.localmeshai.ai.tts.TinyVocaManager.getInstance(applicationContext).scheduleWarmupAfterAppStart()
