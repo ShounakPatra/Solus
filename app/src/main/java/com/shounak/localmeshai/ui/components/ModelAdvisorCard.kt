@@ -10,6 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -61,6 +67,13 @@ private val UNAVAILABLE_STATUSES = setOf(ModelStatus.ComingSoon, ModelStatus.Blo
 /** Dropdown value for "no style filter". Stored in rememberSaveable as a plain string. */
 private const val ANY_STYLE_NAME = ""
 
+/** Remembers across launches whether the Advisor card is open. Collapsed by default. */
+private const val ADVISOR_PREFS = "model_advisor_prefs"
+private const val KEY_EXPANDED = "expanded"
+
+/** Hub rows shown before "Show more". */
+private const val HUB_ROWS_COLLAPSED = 3
+
 /** Debounce for Hub queries when Category or Style changes. */
 private const val HUB_DEBOUNCE_MS = 400L
 
@@ -99,6 +112,12 @@ internal fun ModelAdvisorCard(
     var styleName by rememberSaveable { mutableStateOf(ANY_STYLE_NAME) }
     var hubRefresh by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val advisorPrefs = remember(context) { context.getSharedPreferences(ADVISOR_PREFS, android.content.Context.MODE_PRIVATE) }
+    var expanded by remember { mutableStateOf(advisorPrefs.getBoolean(KEY_EXPANDED, false)) }
+    val toggleExpanded = {
+        expanded = !expanded
+        advisorPrefs.edit().putBoolean(KEY_EXPANDED, expanded).apply()
+    }
     // Speech picks follow the Español setting: English-only (.en) Whisper repos are hidden for Spanish.
     val spanishOnly = VoiceSttModels.languageCode(context) == VoiceSttModels.LANGUAGE_SPANISH
     val useCase: UseCase = UseCase.entries.firstOrNull { it.name == useCaseName } ?: UseCase.Chat
@@ -132,10 +151,14 @@ internal fun ModelAdvisorCard(
         selectedStyle,
         hubRefresh,
         device,
-        spanishOnly
+        spanishOnly,
+        expanded
     ) {
         val profile = device
-        if (huggingFaceToken.isBlank()) {
+        if (!expanded) {
+            // Collapsed: no network traffic until the user opens the card.
+            value = HubPanelState.Idle
+        } else if (huggingFaceToken.isBlank()) {
             value = HubPanelState.NoToken
         } else if (profile == null) {
             value = HubPanelState.Idle
@@ -214,81 +237,152 @@ internal fun ModelAdvisorCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                "Model Advisor",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                deviceLine ?: "Measuring this phone…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            // Side by side when there is room, stacked on narrow screens.
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                if (maxWidth < 340.dp) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        categoryDropdown(Modifier.fillMaxWidth())
-                        styleDropdown(Modifier.fillMaxWidth())
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        categoryDropdown(Modifier.weight(1f))
-                        styleDropdown(Modifier.weight(1f))
-                    }
-                }
-            }
-            if (device != null) {
-                if (topPicks.isEmpty()) {
+            val bestPick = topPicks.firstOrNull()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = toggleExpanded),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "No downloaded or catalog model fits this use case yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "Model Advisor",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                } else {
-                    topPicks.forEach { fit ->
-                        val speed = fit.tokensPerSec?.let { String.format(Locale.US, "≈%.0f tok/s", it) }
-                        val styleText = fit.styles.sortedBy { it.ordinal }.joinToString(", ") { it.label }
-                        val line = listOfNotNull(
-                            fit.model.name,
-                            fit.level.label,
-                            speed,
-                            styleText.ifEmpty { null }
-                        ).joinToString(" — ")
+                    if (!expanded) {
                         Text(
-                            line,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            when {
+                                device == null -> "Measuring this phone…"
+                                bestPick != null -> "Best for ${useCase.label}: ${bestPick.model.name} · ${bestPick.level.label}"
+                                else -> "Tap to see which models fit this phone"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                Icon(
+                    imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                    contentDescription = if (expanded) "Collapse Model Advisor" else "Expand Model Advisor",
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            HubSection(
-                panel = hubState,
-                hasToken = huggingFaceToken.isNotBlank(),
-                useCase = useCase,
-                totalRamGiB = device?.totalRamGiB ?: 0.0,
-                onRefresh = { hubRefresh++ },
-                onOpenRepo = onOpenHfRepo
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
             ) {
-                TextButton(onClick = onRemeasure, enabled = device != null) {
-                    Text("Re-measure")
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            deviceLine ?: "Measuring this phone…",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = onRemeasure, enabled = device != null) {
+                            Text("Re-measure", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    // Side by side when there is room, stacked on narrow screens.
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        if (maxWidth < 340.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                categoryDropdown(Modifier.fillMaxWidth())
+                                styleDropdown(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                categoryDropdown(Modifier.weight(1f))
+                                styleDropdown(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (device != null) {
+                        if (topPicks.isEmpty()) {
+                            Text(
+                                "No downloaded or catalog model fits this use case yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            topPicks.forEach { fit ->
+                                val speed = fit.tokensPerSec?.let { String.format(Locale.US, "≈%.0f tok/s", it) }
+                                val styleText = fit.styles.sortedBy { it.ordinal }.joinToString(", ") { it.label }
+                                CompactRow(
+                                    title = fit.model.name,
+                                    detail = listOfNotNull(fit.level.label, speed, styleText.ifEmpty { null }).joinToString(" · ")
+                                )
+                            }
+                        }
+                    }
+                    HubSection(
+                        panel = hubState,
+                        hasToken = huggingFaceToken.isNotBlank(),
+                        useCase = useCase,
+                        totalRamGiB = device?.totalRamGiB ?: 0.0,
+                        onRefresh = { hubRefresh++ },
+                        onOpenRepo = onOpenHfRepo
+                    )
                 }
             }
         }
     }
+}
+
+/** One short two-line row: bold single-line title, small single-line detail. */
+@Composable
+private fun CompactRow(title: String, detail: String, onClick: (() -> Unit)? = null, detailColor: Color? = null) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .padding(vertical = 4.dp)
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = detailColor ?: colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 1234 → "1.2k", 2_500_000 → "2.5M". */
+private fun compactCount(n: Long): String = when {
+    n >= 1_000_000 -> String.format(Locale.US, "%.1fM", n / 1e6)
+    n >= 1_000 -> String.format(Locale.US, "%.1fk", n / 1e3)
+    else -> n.toString()
 }
 
 /** "From Hugging Face" block: token prompt, or the ranked Hub picks for the category. */
@@ -346,26 +440,31 @@ private fun HubSection(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error
         )
-        is HubPanelState.Ready -> panel.picks.forEach { pick ->
-            val candidate = pick.candidate
-            val variant = pick.variantName?.let { HubCompatibleModels.quantTag(it) ?: it }
-            val sizeText = pick.variantSizeBytes?.let { String.format(Locale.US, "%.1f GB file", it / 1e9) }
-                ?: String.format(Locale.US, "~%.1f GB est.", pick.requiredGiB)
-            Text(
-                listOfNotNull(
-                    candidate.repoId,
-                    variant,
-                    sizeText,
-                    pick.level.label,
-                    String.format(Locale.US, "%,d downloads", candidate.downloads)
-                ).joinToString(" — "),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenRepo(candidate.repoId) }
-                    .padding(vertical = 6.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+        is HubPanelState.Ready -> {
+            var showAll by remember(panel) { mutableStateOf(false) }
+            val shown = if (showAll) panel.picks else panel.picks.take(HUB_ROWS_COLLAPSED)
+            shown.forEach { pick ->
+                val candidate = pick.candidate
+                val variant = pick.variantName?.let { HubCompatibleModels.quantTag(it) ?: it }
+                val sizeText = pick.variantSizeBytes?.let { String.format(Locale.US, "%.1f GB", it / 1e9) }
+                    ?: String.format(Locale.US, "~%.1f GB", pick.requiredGiB)
+                CompactRow(
+                    title = candidate.repoId.substringAfter('/'),
+                    detail = listOfNotNull(
+                        variant,
+                        sizeText,
+                        pick.level.label,
+                        "${compactCount(candidate.downloads.toLong())} ↓",
+                        candidate.repoId.substringBefore('/', "").ifEmpty { null }
+                    ).joinToString(" · "),
+                    onClick = { onOpenRepo(candidate.repoId) }
+                )
+            }
+            if (panel.picks.size > HUB_ROWS_COLLAPSED) {
+                TextButton(onClick = { showAll = !showAll }) {
+                    Text(if (showAll) "Show less" else "Show ${panel.picks.size - HUB_ROWS_COLLAPSED} more")
+                }
+            }
         }
         is HubPanelState.VoiceReady -> VoiceRows(panel.voices, totalRamGiB = totalRamGiB)
     }
@@ -414,20 +513,12 @@ private fun VoiceRows(voices: HubVoiceRecommendations, totalRamGiB: Double) {
 
 @Composable
 private fun VoiceRow(title: String, detail: String, heavy: Boolean, onTap: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onTap)
-            .padding(vertical = 6.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-        Text(
-            detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (heavy) Color(0xFFF59E0B) else colors.onSurfaceVariant
-        )
-    }
+    CompactRow(
+        title = title.substringAfter('/'),
+        detail = detail,
+        onClick = onTap,
+        detailColor = if (heavy) Color(0xFFF59E0B) else null
+    )
 }
 
 /** Label plus a Liquid Glass trigger that opens a single-select [GlassDropdownMenu]. */

@@ -80,13 +80,25 @@ fun WorkspaceBackupSection(hazeState: HazeState) {
         Text("Backups contain private conversations. Choose a location you trust.", style = MaterialTheme.typography.bodySmall)
         SettingsSwitchRow(
             title = "Automatic Chat Backup",
-            subtitle = "Automatically back up chats and restore them automatically when the app is reinstalled",
+            subtitle = "Saves chats to Documents/Solus/${com.shounak.localmeshai.data.ChatBackupManager.BACKUP_FILE_NAME} when you leave the app, and restores them if chat history is empty",
             checked = settingsData.enableAutoChatBackup,
             onCheckedChange = { enabled ->
                 appSettings.updateSettings { it.copy(enableAutoChatBackup = enabled) }
             },
             enabled = !working
         )
+        if (settingsData.enableAutoChatBackup) {
+            val autoState by com.shounak.localmeshai.data.ChatBackupManager.backupState.collectAsState()
+            val lastMs = remember(autoState) { com.shounak.localmeshai.data.ChatBackupManager.lastBackupMs(context) }
+            val autoLine = when (val s = autoState) {
+                is com.shounak.localmeshai.models.state.ChatBackupState.BackingUp -> "Backing up chats…"
+                is com.shounak.localmeshai.models.state.ChatBackupState.Restoring -> "Restoring chats from automatic backup…"
+                is com.shounak.localmeshai.models.state.ChatBackupState.RestoreSuccess -> "Chats restored from automatic backup"
+                is com.shounak.localmeshai.models.state.ChatBackupState.Failed -> s.error
+                else -> if (lastMs > 0L) "Last automatic backup: " + android.text.format.DateUtils.getRelativeTimeSpanString(lastMs) else "No automatic backup yet. It runs when you leave the app."
+            }
+            Text(autoLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingsSwitchRow(
             title = "Include available attachments",

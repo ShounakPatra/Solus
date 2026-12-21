@@ -8,22 +8,22 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.0.9 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.1.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk" title="Download Solus v7.0.9 APK from GitHub">
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.1.0/app-release.apk" title="Download Solus v7.1.0 APK from GitHub">
     <img src="docs/assets/download-solus-apk.svg" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Get Solus v7.0.9 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9">GitHub Releases</a>.</sub>
+<sub>Get Solus v7.1.0 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.1.0">GitHub Releases</a>.</sub>
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9"><img src="https://img.shields.io/badge/version-v7.0.9-0EA5E9?style=flat-square" alt="Version v7.0.9" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.1.0"><img src="https://img.shields.io/badge/version-v7.1.0-0EA5E9?style=flat-square" alt="Version v7.1.0" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -42,6 +42,14 @@
 
 ---
 
+## What's New in v7.1.0
+
+- **Model Advisor, multilingual voice and RAG, vectorized memory and agent tools** (PR #95, details below).
+- **Tidier Model Manager:** the Model Advisor card is collapsed by default and shows a one-line best pick; Hugging Face rows are two short lines with "Show more", and Hub searches only run while the card is open.
+- **Automatic chat backup fixed:** it now actually runs when you leave the app (at most once a minute), never overwrites a backup with an empty history, and shows the last backup time under **Settings → Backup & Import**. After a reinstall, if Android blocks reading the old file, Solus says so and points to **Restore backup**.
+
+---
+
 ## What's New in v7.0.9
 
 - **Custom Animated GIF & Image Chat Backgrounds (#94):** Under **Settings → Appearance → Chat Background**, pick **Aurora**, **Custom Image**, or **Custom GIF** from local files with live **Dim** & **Blur** Aurora Glass sliders + reset pills, automatic low-RAM downsampling (`960 px` on 4 GB phones), and a **Pause animation when typing or generating** battery/RAM saver toggle.
@@ -52,7 +60,7 @@
 
 ---
 
-## Model Advisor, Multilingual Voice/RAG & Agent Tools (contribution on top of v7.0.9)
+## Model Advisor, Multilingual Voice/RAG & Agent Tools (v7.1.0)
 
 All of these are opt-in, keep the APK under the 80 MB budget (models are downloaded on demand), touch the network only on an explicit user action, and respect the existing RAM guards.
 
