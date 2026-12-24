@@ -68,12 +68,10 @@ object ToolCallingLoop {
                     onStateChange(ToolTurnState.ExecutingTools(round = round, toolNames = callNames, currentTool = name))
                     val rawResult = registry[name]?.execute(arguments) ?: "Error: Unknown tool $name"
                     val allowed = minOf(MAX_TOOL_RESULT_CHARS, roundCharsRemaining.coerceAtLeast(0))
-                    val result = if (rawResult.length <= allowed) {
-                        rawResult
-                    } else if (allowed <= TRUNCATION_SUFFIX.length) {
-                        "[truncated: tool output budget reached for this round]"
-                    } else {
-                        boundedSkillText(rawResult, allowed - TRUNCATION_SUFFIX.length) + TRUNCATION_SUFFIX
+                    val result = when {
+                        rawResult.length <= allowed -> rawResult
+                        allowed <= TRUNCATION_SUFFIX.length -> TRUNCATION_SUFFIX.take(allowed)
+                        else -> boundedSkillText(rawResult, allowed - TRUNCATION_SUFFIX.length) + TRUNCATION_SUFFIX
                     }
                     roundCharsRemaining = (roundCharsRemaining - result.length).coerceAtLeast(0)
                     val toolUse = ToolUse(name, arguments, result)

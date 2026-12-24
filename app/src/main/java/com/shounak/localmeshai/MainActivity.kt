@@ -101,11 +101,33 @@ private val BottomNavVerticalPadding = 10.dp
 class MainActivity : ComponentActivity() {
     private val mainViewModel: MainViewModel by viewModels()
     private var isFirstStart = true
+    private var wasStopped = false
+    private var stoppedAtElapsedMs = 0L
+    private var openingAnimPlayKey by mutableIntStateOf(1)
+    private var showOpeningSplash by mutableStateOf(false)
+    private var uiRevealProgress by mutableFloatStateOf(1f)
 
     override fun onStart() {
         super.onStart()
         com.shounak.localmeshai.utils.RepositoryFileDownloads.resumePending(this)
+        if (wasStopped && !isChangingConfigurations) {
+            val awayMs = android.os.SystemClock.elapsedRealtime() - stoppedAtElapsedMs
+            if (awayMs >= WARM_RELAUNCH_THRESHOLD_MS) {
+                uiRevealProgress = 0f
+                openingAnimPlayKey++
+                showOpeningSplash = true
+            }
+        }
+        wasStopped = false
         isFirstStart = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            wasStopped = true
+            stoppedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
+        }
     }
 
     override fun onDestroy() {
@@ -120,11 +142,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile
+    private var splashReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen().setOnExitAnimationListener { splashScreenView ->
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !splashReady }
+        // Compose SolusOpeningSplash renders the exact solid #0A0F14 background and 112dp Solus
+        // emblem on frame 1, so removing the system splash view immediately avoids double-drawing
+        // or leaving a faded ghost logo behind the emblem.
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
             splashScreenView.remove()
         }
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            uiRevealProgress = 0f
+            showOpeningSplash = true
+        } else {
+            uiRevealProgress = 1f
+            showOpeningSplash = false
+        }
         handleIntent(intent)
         com.shounak.localmeshai.utils.CrashReportManager.install(this)
         enableEdgeToEdge(
@@ -154,28 +191,52 @@ class MainActivity : ComponentActivity() {
                 customTextColorArgb = appSettingsData.customTextColorArgb
             ) {
                 com.shounak.localmeshai.features.WorkspaceAppearance {
+                val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+                val revealOffsetPx = with(LocalDensity.current) { 20.dp.toPx() }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
-                    var showLaunchSplash by androidx.compose.runtime.saveable.rememberSaveable {
-                        androidx.compose.runtime.mutableStateOf(!reduceMotion)
-                    }
                     Box(modifier = Modifier.fillMaxSize()) {
-                        MainNavigation(mainViewModel)
-                        if (showLaunchSplash) {
-                            com.shounak.localmeshai.ui.components.SolusLaunchSplash(
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (showOpeningSplash && !reduceMotion) {
+                                        val p = uiRevealProgress.coerceIn(0f, 1f)
+                                        alpha = p
+                                        translationY = (1f - p) * revealOffsetPx
+                                    } else {
+                                        alpha = 1f
+                                        translationY = 0f
+                                    }
+                                }
+                        ) {
+                            MainNavigation(mainViewModel)
+                        }
+                        if (showOpeningSplash) {
+                            com.shounak.localmeshai.ui.components.SolusOpeningSplash(
+                                playKey = openingAnimPlayKey,
                                 reduceMotion = reduceMotion,
-                                darkTheme = appSettingsData.enableDarkMode,
-                                onFinished = { showLaunchSplash = false }
+                                onRevealProgress = { uiRevealProgress = it },
+                                onFinished = {
+                                    uiRevealProgress = 1f
+                                    showOpeningSplash = false
+                                }
                             )
                         }
+                    }
+                    androidx.compose.runtime.SideEffect {
+                        splashReady = true
                     }
                 }
                 }
             }
         }
+    }
+
+    companion object {
+        private const val WARM_RELAUNCH_THRESHOLD_MS = 1_200L
     }
 
     @Suppress("DEPRECATION")

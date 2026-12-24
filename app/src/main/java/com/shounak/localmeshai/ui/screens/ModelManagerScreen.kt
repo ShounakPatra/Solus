@@ -2293,6 +2293,7 @@ fun ModelItem(
                         relinkError = error.message ?: "Failed to inspect model files"
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Log.e("ModelItem", "Exception relinking bundle", e)
                     relinkError = e.message ?: "Failed to relink model files"
                 }
@@ -3135,9 +3136,15 @@ fun ModelItem(
                                                 color = colors.onSurface
                                             )
                                             Text(
-                                                text = "${model.cleanDisplayName} • ${model.displayBackend}",
+                                                text = model.cleanDisplayName,
                                                 style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
                                                 color = colors.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = model.displayBackend,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.80f)
                                             )
                                         }
                                     }
@@ -3344,11 +3351,25 @@ fun ModelItem(
                                                 Text(if (isStoppingBench) "Stopping..." else "Cancel", style = MaterialTheme.typography.labelLarge)
                                             }
                                         } else {
+                                            LiquidGlassButton(
+                                                onClick = { showBenchDialog = false },
+                                                hazeState = hazeState,
+                                                shape = RoundedCornerShape(12.dp),
+                                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.40f),
+                                                modifier = Modifier
+                                                    .height(44.dp)
+                                                    .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Close", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                                            }
+
                                             if (benchResult != null) {
                                                 LiquidGlassButton(
                                                     onClick = {
                                                         benchResult = null
                                                         benchError = null
+                                                        benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
                                                     },
                                                     hazeState = hazeState,
                                                     shape = RoundedCornerShape(12.dp),
@@ -3409,19 +3430,20 @@ fun ModelItem(
                                                                     summary = res.summary
                                                                 )
                                                             } catch (t: Throwable) {
-                                                                if (t !is CancellationException) {
-                                                                    Log.e("ModelManagerScreen", "Benchmark failed", t)
-                                                                    benchError = t.message ?: "Benchmark failed: ${t.javaClass.simpleName}"
-                                                                    benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Failed(
-                                                                        modelId = model.id,
-                                                                        errorMessage = benchError ?: "Unknown error"
-                                                                    )
+                                                                if (t is CancellationException) {
+                                                                    benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
+                                                                    throw t
                                                                 }
+                                                                Log.e("ModelManagerScreen", "Benchmark failed", t)
+                                                                benchError = t.message ?: "Benchmark failed: ${t.javaClass.simpleName}"
+                                                                benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Failed(
+                                                                    modelId = model.id,
+                                                                    errorMessage = benchError ?: "Unknown error"
+                                                                )
                                                             } finally {
                                                                 isRunningBench = false
                                                                 isStoppingBench = false
                                                                 benchProgress = null
-                                                                benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
                                                             }
                                                         }
                                                     },
@@ -3447,19 +3469,6 @@ fun ModelItem(
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                 }
-                                            }
-
-                                            LiquidGlassButton(
-                                                onClick = { showBenchDialog = false },
-                                                hazeState = hazeState,
-                                                shape = RoundedCornerShape(12.dp),
-                                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.40f),
-                                                modifier = Modifier
-                                                    .height(44.dp)
-                                                    .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
-                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
-                                            ) {
-                                                Text("Close", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                                             }
                                         }
                                     }
@@ -4192,16 +4201,9 @@ private fun HfTokenRequiredDialog(
 
 private fun openUrl(context: android.content.Context, url: String) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            setPackage("com.brave.browser")
-        }
-        try {
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            // Fallback to default browser if Brave is not installed
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Throwable) {
+        android.widget.Toast.makeText(context, "No browser app found to open link", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 

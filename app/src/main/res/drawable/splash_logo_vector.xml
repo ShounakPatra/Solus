@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Clean static Android 12+ SplashScreen icon on a 288dp viewport.
+     The entire Solus emblem (r=56dp) sits strictly inside Android 12+'s 160dp circular safe zone (r=80dp)
+     with no competing system ring/animation, handing off seamlessly to Compose SolusOpeningSplash. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+
+    <!-- Circular obsidian disc (r=56dp, centered at 144,144) -->
+    <path
+        android:pathData="M 144,88 A 56,56 0 1,1 143.99,88 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="144"
+                android:centerY="144"
+                android:gradientRadius="56"
+                android:type="radial">
+                <item android:color="#FF0E1629" android:offset="0.0" />
+                <item android:color="#FF060910" android:offset="0.65" />
+                <item android:color="#FF04060B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Back petal (BL -> TR) matching exact measured logo coordinates & colors -->
+    <path
+        android:pathData="M 113.61,176.41 Q 163.22,164.91 181.56,117.40 Q 131.95,128.90 113.61,176.41 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="113.61"
+                android:startY="176.41"
+                android:endX="181.56"
+                android:endY="117.40"
+                android:type="linear">
+                <item android:color="#FF02175B" android:offset="0.0" />
+                <item android:color="#FF052F8C" android:offset="0.28" />
+                <item android:color="#FF5975E9" android:offset="0.54" />
+                <item android:color="#FF99C5D9" android:offset="0.78" />
+                <item android:color="#FFC1D0D7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front petal (TL -> BR) matching exact measured logo coordinates & colors -->
+    <path
+        android:fillAlpha="0.94"
+        android:pathData="M 122.29,103.48 Q 118.43,155.47 158.47,188.86 Q 162.34,136.87 122.29,103.48 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="122.29"
+                android:startY="103.48"
+                android:endX="158.47"
+                android:endY="188.86"
+                android:type="linear">
+                <item android:color="#FF56D9E8" android:offset="0.0" />
+                <item android:color="#FF3FB7E5" android:offset="0.28" />
+                <item android:color="#FF7192EE" android:offset="0.50" />
+                <item android:color="#FF521BAF" android:offset="0.78" />
+                <item android:color="#FF3C1D79" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Central luminous crossing glow -->
+    <path
+        android:pathData="M 144,125 A 19,19 0 1,1 143.99,125 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="143"
+                android:centerY="146"
+                android:gradientRadius="19"
+                android:type="radial">
+                <item android:color="#888CC8FF" android:offset="0.0" />
+                <item android:color="#336366F1" android:offset="0.55" />
+                <item android:color="#00000000" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 4 subtle corner star points -->
+    <path android:pathData="M 122.29,97.98 A 5.5,5.5 0 1,1 122.28,97.98 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="122.29" android:centerY="103.48" android:gradientRadius="5.5" android:type="radial">
+                <item android:color="#FF56D9E8" android:offset="0.0" />
+                <item android:color="#5522D3EE" android:offset="0.5" />
+                <item android:color="#0022D3EE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M 122.29,101.98 A 1.5,1.5 0 1,1 122.28,101.98 Z" />
+
+    <path android:pathData="M 181.56,111.90 A 5.5,5.5 0 1,1 181.55,111.90 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="181.56" android:centerY="117.40" android:gradientRadius="5.5" android:type="radial">
+                <item android:color="#FFE0F2FE" android:offset="0.0" />
+                <item android:color="#55C1D0D7" android:offset="0.5" />
+                <item android:color="#00C1D0D7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M 181.56,115.90 A 1.5,1.5 0 1,1 181.55,115.90 Z" />
+
+    <path android:pathData="M 113.61,170.91 A 5.5,5.5 0 1,1 113.60,170.91 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="113.61" android:centerY="176.41" android:gradientRadius="5.5" android:type="radial">
+                <item android:color="#FF60A5FA" android:offset="0.0" />
+                <item android:color="#551D4ED8" android:offset="0.5" />
+                <item android:color="#001D4ED8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M 113.61,174.91 A 1.5,1.5 0 1,1 113.60,174.91 Z" />
+
+    <path android:pathData="M 158.47,183.36 A 5.5,5.5 0 1,1 158.46,183.36 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="158.47" android:centerY="188.86" android:gradientRadius="5.5" android:type="radial">
+                <item android:color="#FFA855F7" android:offset="0.0" />
+                <item android:color="#557C3AED" android:offset="0.5" />
+                <item android:color="#007C3AED" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M 158.47,187.36 A 1.5,1.5 0 1,1 158.46,187.36 Z" />
+
+    <!-- Subtle circular rim -->
+    <path
+        android:pathData="M 144,88 A 56,56 0 1,1 143.99,88 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#447DD3FC" />
+</vector>
