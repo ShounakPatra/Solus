@@ -191,7 +191,7 @@ On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](tools/prep
 ### Contact & Maintainer
 
 Built & maintained by **[Shounak Patra](https://github.com/ShounakPatra)**  
-📧 Contact / Collaborations: [shounakpatra68@gmail.com](mailto:shounakpatra68@gmail.com) · 🔒 [Privacy Policy](https://shounakpatra.github.io/Solus/privacy-policy.html) · 🐛 Bugs & Feature Requests: [GitHub Issues](https://github.com/ShounakPatra/Solus/issues)
+𝕏 [X (@shounakpatra)](https://x.com/shounakpatra) · ✈️ [Telegram](https://t.me/shounakpatra) · 🔒 [Privacy Policy](https://shounakpatra.github.io/Solus/privacy-policy.html) · 🐛 Bugs & Feature Requests: [GitHub Issues](https://github.com/ShounakPatra/Solus/issues)
 
 Licensed under [Apache 2.0](LICENSE)
 

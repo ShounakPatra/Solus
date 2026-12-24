@@ -824,9 +824,9 @@ object SettingsSearchIndex {
         ),
         SearchableSetting(
             id = "about_privacy_terms",
-            title = "Privacy Policy, Terms of Use & Support Email",
-            subtitle = "Zero-telemetry policy, Apache 2.0 terms, and developer contact (shounakpatra68@gmail.com)",
-            keywords = "privacy policy terms of use apache 2.0 license email support copy address mailto",
+            title = "Privacy Policy, Terms of Use & Contact",
+            subtitle = "Zero-telemetry policy, Apache 2.0 terms, and developer contact (@shounakpatra on X / Telegram)",
+            keywords = "privacy policy terms of use apache 2.0 license contact x twitter telegram shounakpatra",
             category = "HELP > About Solus",
             targetSubMenu = SettingsSubMenu.ABOUT
         ),

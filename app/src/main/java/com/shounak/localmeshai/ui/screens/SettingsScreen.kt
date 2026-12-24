@@ -2282,34 +2282,111 @@ fun SettingsDialog(
                                             colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                                         ) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
-                                                AboutRowAction(
-                                                    icon = AppIcons.Email,
-                                                    title = "Contact support",
-                                                    subtitle = "shounakpatra68@gmail.com",
-                                                    showChevron = true,
-                                                    onClick = {
-                                                        try {
-                                                            val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                                                data = Uri.parse("mailto:shounakpatra68@gmail.com")
-                                                                putExtra(Intent.EXTRA_SUBJECT, "[Solus App Support] v${BuildConfig.VERSION_NAME}")
+                                                run {
+                                                    val xInteraction = remember { MutableInteractionSource() }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .liquidGlassTap(
+                                                                interactionSource = xInteraction,
+                                                                shape = RoundedCornerShape(14.dp),
+                                                                pressedScale = 0.97f,
+                                                                sheenAlpha = 0.09f
+                                                            )
+                                                            .clickable(
+                                                                interactionSource = xInteraction,
+                                                                indication = null,
+                                                                onClick = {
+                                                                    try {
+                                                                        context.startActivity(
+                                                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/shounakpatra"))
+                                                                        )
+                                                                    } catch (_: Exception) {
+                                                                        Toast.makeText(context, "No app found to open X", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            )
+                                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(40.dp)
+                                                                .clip(CircleShape)
+                                                                .background(colors.onSurface.copy(alpha = 0.08f))
+                                                                .border(
+                                                                    0.9.dp,
+                                                                    colors.outlineVariant.copy(alpha = 0.45f),
+                                                                    CircleShape
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Canvas(modifier = Modifier.size(19.dp)) {
+                                                                val sx = size.width / 24f
+                                                                val sy = size.height / 24f
+                                                                val xPath = androidx.compose.ui.graphics.Path().apply {
+                                                                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                                                                    // Outer silhouette
+                                                                    moveTo(18.244f * sx, 2.25f * sy)
+                                                                    lineTo(21.552f * sx, 2.25f * sy)
+                                                                    lineTo(14.325f * sx, 10.51f * sy)
+                                                                    lineTo(22.827f * sx, 21.75f * sy)
+                                                                    lineTo(16.170f * sx, 21.75f * sy)
+                                                                    lineTo(10.956f * sx, 14.933f * sy)
+                                                                    lineTo(4.990f * sx, 21.75f * sy)
+                                                                    lineTo(1.680f * sx, 21.75f * sy)
+                                                                    lineTo(9.410f * sx, 12.915f * sy)
+                                                                    lineTo(1.254f * sx, 2.25f * sy)
+                                                                    lineTo(8.080f * sx, 2.25f * sy)
+                                                                    lineTo(12.793f * sx, 8.481f * sy)
+                                                                    close()
+                                                                    // Inner hollow bar cutout
+                                                                    moveTo(17.083f * sx, 19.77f * sy)
+                                                                    lineTo(18.916f * sx, 19.77f * sy)
+                                                                    lineTo(7.084f * sx, 4.126f * sy)
+                                                                    lineTo(5.117f * sx, 4.126f * sy)
+                                                                    close()
+                                                                }
+                                                                drawPath(path = xPath, color = colors.onSurface)
                                                             }
-                                                            context.startActivity(intent)
-                                                        } catch (e: Exception) {
-                                                            Toast.makeText(context, "No email app found: shounakpatra68@gmail.com", Toast.LENGTH_LONG).show()
                                                         }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Made by Shounak Patra",
+                                                                style = MaterialTheme.typography.bodyLarge,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = colors.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "@shounakpatra on X",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = AppIcons.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
-                                                )
+                                                }
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
-                                                    icon = AppIcons.Copy,
-                                                    title = "Copy address",
-                                                    subtitle = "For any mail app or messenger",
-                                                    showChevron = false,
+                                                    icon = AppIcons.Send,
+                                                    title = "Telegram",
+                                                    subtitle = "t.me/shounakpatra",
+                                                    showChevron = true,
+                                                    accentColor = Color(0xFF29B6F6),
                                                     onClick = {
-                                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        val clip = ClipData.newPlainText("Support Email", "shounakpatra68@gmail.com")
-                                                        clipboard?.setPrimaryClip(clip)
-                                                        Toast.makeText(context, "Support email copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                                        try {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/shounakpatra"))
+                                                            )
+                                                        } catch (_: Exception) {
+                                                            Toast.makeText(context, "No app found to open Telegram", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
