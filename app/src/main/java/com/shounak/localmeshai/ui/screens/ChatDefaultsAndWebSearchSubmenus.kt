@@ -169,11 +169,11 @@ fun ChatDefaultsSubmenu(
                 ) {
                     Text(
                         text = "Auto-Unload Timer",
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -496,8 +496,8 @@ fun VoiceSettingsSection(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.onSurface,
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!isDownloaded) {
@@ -803,11 +803,11 @@ private fun ChatDefaultSliderRow(
             ) {
                 Text(
                     text = title,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.width(8.dp))

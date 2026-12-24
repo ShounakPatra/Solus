@@ -241,7 +241,7 @@ fun WorkspaceKnowledgeTab(
                                             color = colors.onSurface,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        OutlinedButton(
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                             onClick = {
                                                 scope.launch {
                                                     workspaceManager.reindexWorkspace(ws.id).onSuccess { count ->
@@ -251,7 +251,7 @@ fun WorkspaceKnowledgeTab(
                                                     }
                                                 }
                                             },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
                                             Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
@@ -266,38 +266,44 @@ fun WorkspaceKnowledgeTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (onToggleWorkspaceAttachment != null) {
-                                    OutlinedButton(
-                                        onClick = { onToggleWorkspaceAttachment(ws.id) },
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                        colors = if (isAttached) ButtonDefaults.outlinedButtonColors(
-                                            containerColor = colors.primary.copy(alpha = 0.18f),
-                                            contentColor = colors.primary
-                                        ) else ButtonDefaults.outlinedButtonColors()
-                                    ) {
-                                        if (isAttached) {
+                                    if (isAttached) {
+                                        com.shounak.localmeshai.utils.SolusGlassFilledButton(
+                                            onClick = { onToggleWorkspaceAttachment(ws.id) },
+                                            modifier = Modifier.weight(1f),
+                                            containerColor = colors.primary.copy(alpha = 0.24f),
+                                            contentColor = colors.primary,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
+                                        ) {
                                             Icon(AppIcons.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Attached", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                         }
-                                        Text(if (isAttached) "Attached" else "Attach", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    } else {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { onToggleWorkspaceAttachment(ws.id) },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
+                                        ) {
+                                            Text("Attach", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
                                     }
                                 }
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
                                         targetWorkspaceForFile = ws.id
                                         filePicker.launch(arrayOf("*/*"))
                                     },
                                     modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
                                 ) {
                                     Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text("Add File", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 }
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = { targetWorkspaceForText = ws },
                                     modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
                                 ) {
                                     Icon(AppIcons.Description, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(3.dp))

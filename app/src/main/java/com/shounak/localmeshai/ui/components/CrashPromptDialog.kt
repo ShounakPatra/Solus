@@ -284,7 +284,7 @@ fun CrashPromptDialog(
                 }
 
                 // Save / Share Full Crash Log (.txt) via FileProvider
-                OutlinedButton(
+                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                     onClick = { CrashReportManager.shareCrashReport(context, report) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -335,7 +335,7 @@ fun CrashPromptDialog(
                             }
                         }
                     } else {
-                        OutlinedButton(
+                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                             onClick = onCancel,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -349,10 +349,11 @@ fun CrashPromptDialog(
                         }
 
                         if (canSendToRepo) {
-                            Button(
+                            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                                 onClick = onSend,
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
                                 modifier = Modifier
                                     .weight(1.4f)
                                     .height(44.dp)

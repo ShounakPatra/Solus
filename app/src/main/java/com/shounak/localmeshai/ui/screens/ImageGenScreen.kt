@@ -74,7 +74,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.ripple
+import com.shounak.localmeshai.utils.liquidGlassTap
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1083,13 +1083,14 @@ private fun VisionModelPicker(
     modifier: Modifier = Modifier,
     hazeState: HazeState
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menuToggle = com.shounak.localmeshai.utils.rememberDropdownToggle()
+    val expanded = menuToggle.expanded
     val selectedName = models.firstOrNull { it.localPath == selectedPath }?.name ?: "Choose image model"
     val pickerTint = MaterialTheme.colorScheme.surfaceContainerHigh
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "vision_model_picker_arrow_rotation"
@@ -1097,7 +1098,7 @@ private fun VisionModelPicker(
 
     Box(modifier = modifier) {
         LiquidGlassButton(
-            onClick = { expanded = !expanded },
+            onClick = { menuToggle.toggle() },
             hazeState = hazeState,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1121,7 +1122,7 @@ private fun VisionModelPicker(
                 modifier = Modifier.rotate(arrowRotation)
             )
         }
-        GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, hazeState = hazeState) {
+        GlassDropdownMenu(expanded = expanded, onDismissRequest = { menuToggle.dismiss() }, hazeState = hazeState) {
             models.forEach { model ->
                 DropdownMenuItem(
                     text = {
@@ -1133,7 +1134,7 @@ private fun VisionModelPicker(
                         )
                     },
                     onClick = {
-                        expanded = false
+                        menuToggle.close()
                         model.localPath?.let(onSelect)
                     }
                 )
@@ -1482,7 +1483,8 @@ private fun VisionComposerActions(
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menuToggle = com.shounak.localmeshai.utils.rememberDropdownToggle()
+    val expanded = menuToggle.expanded
     val sendFlight = com.shounak.localmeshai.utils.rememberSendFlightState(
         resetImmediately = isAnalyzing || !canSend
     )
@@ -1490,7 +1492,7 @@ private fun VisionComposerActions(
     val addIconRotation by animateFloatAsState(
         targetValue = if (expanded) 45f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "vision_attachment_icon_rotation"
@@ -1503,7 +1505,7 @@ private fun VisionComposerActions(
     ) {
         Box {
             LiquidGlassButton(
-                onClick = { expanded = !expanded },
+                onClick = { menuToggle.toggle() },
                 hazeState = hazeState,
                 enabled = true,
                 modifier = Modifier
@@ -1532,7 +1534,7 @@ private fun VisionComposerActions(
             }
             GlassDropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false },
+                onDismissRequest = { menuToggle.dismiss() },
                 hazeState = hazeState
             ) {
                 listOf(
@@ -1582,7 +1584,7 @@ private fun VisionComposerActions(
                         },
                         enabled = item.enabled,
                         onClick = {
-                            expanded = false
+                            menuToggle.close()
                             item.onClick()
                         }
                     )
@@ -2182,15 +2184,21 @@ fun ImagePreviewModal(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val openBtnInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
+                            .liquidGlassTap(
+                                interactionSource = openBtnInteraction,
+                                shape = CircleShape,
+                                pressedScale = 0.88f,
+                                sheenAlpha = 0.22f
+                            )
                             .background(Color.White.copy(alpha = 0.20f))
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = Color.White),
+                                interactionSource = openBtnInteraction,
+                                indication = null,
                                 onClick = {
                                     AttachmentViewerUtils.openImageInExternalViewer(context, bitmap, imagePath)
                                 }
@@ -2204,15 +2212,21 @@ fun ImagePreviewModal(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                    val closeBtnInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
+                            .liquidGlassTap(
+                                interactionSource = closeBtnInteraction,
+                                shape = CircleShape,
+                                pressedScale = 0.88f,
+                                sheenAlpha = 0.22f
+                            )
                             .background(Color.White.copy(alpha = 0.20f))
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = Color.White),
+                                interactionSource = closeBtnInteraction,
+                                indication = null,
                                 onClick = onDismiss
                             ),
                         contentAlignment = Alignment.Center
@@ -2655,7 +2669,7 @@ fun VisionChatBubble(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (onRetry != null) {
-                                            FilledTonalButton(
+                                            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                                                 onClick = onRetry,
                                                 shape = RoundedCornerShape(8.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -2671,7 +2685,7 @@ fun VisionChatBubble(
                                             }
                                         }
                                         if (showRepoReportAction) {
-                                            OutlinedButton(
+                                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                                 onClick = {
                                                     val reports = CrashReportManager.getAllReports(context)
                                                     val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
@@ -2685,9 +2699,8 @@ fun VisionChatBubble(
                                                         )
                                                     }
                                                 },
+                                                accentColor = MaterialTheme.colorScheme.error,
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {

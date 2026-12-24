@@ -27,7 +27,10 @@ internal class BoundedSkillTool(private val delegate: ChatTool, private val canc
         } catch (_: InterruptedException) { Thread.currentThread().interrupt(); "Error: cancelled" }
         catch (_: CancellationException) { "Error: cancelled" }
         catch (_: RejectedExecutionException) { "Error: Skills are busy; try again" }
-        catch (_: Exception) { "Error: Skill unavailable" }
+        catch (failure: Exception) {
+            val detail = failure.message?.trim()?.takeIf { it.isNotEmpty() }?.let { ": ${boundedSkillText(it, 200)}" }.orEmpty()
+            "Error: ${failure.javaClass.simpleName}$detail"
+        }
         finally { cancellation.cancel(); task.cancel(true); executor.remove(task) }
     }
     companion object {

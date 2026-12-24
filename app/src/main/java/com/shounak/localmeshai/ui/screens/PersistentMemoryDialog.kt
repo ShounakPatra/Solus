@@ -1,5 +1,8 @@
 package com.shounak.localmeshai.ui.screens
 
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.compose.ui.focus.onFocusChanged
+
 import com.shounak.localmeshai.ui.components.AppIcons
 
 import androidx.compose.foundation.BorderStroke
@@ -187,16 +190,39 @@ fun PersistentMemoryDialog(
 
                 // Memory search (semantic when the document-search embedder is active, keyword otherwise)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    var memorySearchFocused by remember { mutableStateOf(false) }
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyFocusPop(memorySearchFocused, focusedScale = 1.022f)
+                            .onFocusChanged { memorySearchFocused = it.isFocused },
                         singleLine = true,
                         placeholder = {
                             Text(
                                 "Search memories",
                                 color = colors.onSurfaceVariant.copy(alpha = 0.6f)
                             )
+                        },
+                        trailingIcon = {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = searchQuery.isNotEmpty(),
+                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)) +
+                                    androidx.compose.animation.scaleIn(
+                                        initialScale = 0.5f,
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = 0.55f,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                        )
+                                    ),
+                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(100)) +
+                                    androidx.compose.animation.scaleOut(targetScale = 0.5f)
+                            ) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(AppIcons.Close, contentDescription = "Clear search", tint = colors.onSurfaceVariant)
+                                }
+                            }
                         },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                         colors = OutlinedTextFieldDefaults.colors(

@@ -79,6 +79,9 @@ import com.shounak.localmeshai.utils.glassmorphic
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.GlassDropdownMenu
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.lifecycle.repeatOnLifecycle
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
 import com.shounak.localmeshai.utils.ModelOutputSanitizer
@@ -405,6 +408,8 @@ fun ChatScreen(
     hazeState: HazeState,
     bottomContentInset: androidx.compose.ui.unit.Dp = 0.dp,
     retainedScrollController: com.shounak.localmeshai.ui.models.ChatScrollController? = null,
+    openHistoryNonce: Int = 0,
+    onHistoryOpened: () -> Unit = {},
     onGoToModels: (() -> Unit)? = null
 ) {
     var selectedBitmap by chatViewModel.composerAttachments.bitmap
@@ -426,6 +431,26 @@ fun ChatScreen(
     var showHistory by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(openHistoryNonce) {
+        if (openHistoryNonce > 0) {
+            showHistory = true
+            onHistoryOpened()
+        }
+    }
+
+    val pendingWorkflowLaunch by mainViewModel.pendingWorkflowLaunch.collectAsState()
+    val workflowContext = LocalContext.current
+    LaunchedEffect(pendingWorkflowLaunch?.id) {
+        val launch = pendingWorkflowLaunch ?: return@LaunchedEffect
+        chatViewModel.setDraftText(launch.prompt)
+        mainViewModel.consumePendingWorkflowLaunch(launch.id)
+        android.widget.Toast.makeText(
+            workflowContext,
+            "Loaded \"${launch.title}\" — review & send",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
 
     LaunchedEffect(showHistory) {
         if (showHistory) {
@@ -1897,8 +1922,8 @@ fun ChatScreen(
                             androidx.compose.animation.core.snap()
                         } else {
                             spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = 300f,
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = 320f,
                                 visibilityThreshold = 0.0005f
                             )
                         },
@@ -4740,12 +4765,10 @@ private fun RecordingComposerPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            FilledTonalButton(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onCancel,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                    contentColor = MaterialTheme.colorScheme.error
-                ),
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                contentColor = MaterialTheme.colorScheme.error,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
@@ -4762,12 +4785,10 @@ private fun RecordingComposerPanel(
                 )
             }
 
-            FilledTonalButton(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onTogglePause,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (isPaused) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = if (isPaused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                ),
+                containerColor = if (isPaused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.70f),
+                contentColor = if (isPaused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
@@ -4784,12 +4805,10 @@ private fun RecordingComposerPanel(
                 )
             }
 
-            Button(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onDone,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
             ) {
@@ -4895,6 +4914,12 @@ private fun HazeCircleActionButton(
                 width = 0.85.dp,
                 color = borderColor,
                 shape = CircleShape
+            )
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                pressedScale = 0.90f,
+                sheenAlpha = 0.15f
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -5192,6 +5217,7 @@ private fun CombinedChatActionsPill(
     val pillShape = CircleShape
     val tintColor = colors.surfaceContainerHigh.copy(alpha = 0.52f)
     val borderColor = colors.outline.copy(alpha = 0.44f)
+    var lastDismissTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
 
     Box(modifier = modifier) {
         Row(
@@ -5229,7 +5255,13 @@ private fun CombinedChatActionsPill(
                     .clip(RoundedCornerShape(topEnd = 23.dp, bottomEnd = 23.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onMenuExpandedChange(true)
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (menuExpanded) {
+                            onMenuExpandedChange(false)
+                            lastDismissTime = now
+                        } else if (now - lastDismissTime > 300L) {
+                            onMenuExpandedChange(true)
+                        }
                     }
                     .padding(start = 8.dp, end = 12.dp),
                 contentAlignment = Alignment.Center
@@ -5245,7 +5277,12 @@ private fun CombinedChatActionsPill(
 
         GlassDropdownMenu(
             expanded = menuExpanded,
-            onDismissRequest = { onMenuExpandedChange(false) },
+            onDismissRequest = {
+                if (menuExpanded) {
+                    lastDismissTime = android.os.SystemClock.uptimeMillis()
+                }
+                onMenuExpandedChange(false)
+            },
             hazeState = hazeState
         ) {
             onFindInChat?.let { findAction ->
@@ -5359,6 +5396,7 @@ private fun FindInChatBar(
     val barShape = RoundedCornerShape(18.dp)
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    var isFindFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
         keyboardController?.show()
@@ -5366,6 +5404,7 @@ private fun FindInChatBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .bouncyFocusPop(isFindFocused, focusedScale = 1.02f)
             .clip(barShape)
             .hazeEffect(
                 state = hazeState,
@@ -5376,7 +5415,7 @@ private fun FindInChatBar(
                     noiseFactor = 0f
                 )
             )
-            .border(0.85.dp, colors.outline.copy(alpha = 0.44f), barShape)
+            .border(0.85.dp, if (isFindFocused) colors.primary.copy(alpha = 0.65f) else colors.outline.copy(alpha = 0.44f), barShape)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -5396,7 +5435,8 @@ private fun FindInChatBar(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier
                 .weight(1f)
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .onFocusChanged { isFindFocused = it.isFocused },
             decorationBox = { innerTextField ->
                 if (query.isEmpty()) {
                     Text(
@@ -5669,6 +5709,7 @@ private fun ChatTopControlsOverlay(
             .onSizeChanged { onTopControlsHeightChanged(with(density) { it.height.toDp() }) },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val guardsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         val guards by produceState<Pair<Float?, Long?>>(
             initialValue = null to null,
             key1 = listOf(
@@ -5676,15 +5717,22 @@ private fun ChatTopControlsOverlay(
                 isModelReady,
                 isVisionModelReady,
                 appSettingsData.showThermalGuard,
-                appSettingsData.showRamGuard
+                appSettingsData.showRamGuard,
+                guardsLifecycleOwner
             )
         ) {
-            while (true) {
-                value = withContext(Dispatchers.IO) {
-                    (if (appSettingsData.showThermalGuard) DeviceUtils.getBatteryTemperatureCelsius(context) else null) to
-                        (if (appSettingsData.showRamGuard) DeviceUtils.getAvailableRamMb(context) else null)
+            if (!appSettingsData.showThermalGuard && !appSettingsData.showRamGuard) {
+                value = null to null
+                return@produceState
+            }
+            guardsLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (true) {
+                    value = withContext(Dispatchers.IO) {
+                        (if (appSettingsData.showThermalGuard) DeviceUtils.getBatteryTemperatureCelsius(context) else null) to
+                            (if (appSettingsData.showRamGuard) DeviceUtils.getAvailableRamMb(context) else null)
+                    }
+                    delay(15_000L)
                 }
-                delay(5_000L)
             }
         }
         val (batteryTempC, availableRamMb) = guards
@@ -5851,8 +5899,18 @@ private fun ChatTopControlsOverlay(
 
         androidx.compose.animation.AnimatedVisibility(
             visible = isFindInChatOpen,
-            enter = fadeIn(tween(180)) + expandVertically(),
-            exit = fadeOut(tween(140)) + shrinkVertically(),
+            enter = fadeIn(tween(180)) + expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+            exit = fadeOut(tween(130)) + shrinkVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -6103,13 +6161,22 @@ private fun ComposerModelPicker(
                     color = colors.outline.copy(alpha = 0.44f),
                     shape = pillShape
                 )
+                .liquidGlassTap(
+                    interactionSource = pillInteractionSource,
+                    shape = pillShape,
+                    pressedScale = 0.94f,
+                    sheenAlpha = 0.12f
+                )
                 .clickable(
                     interactionSource = pillInteractionSource,
                     indication = null
                 ) {
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (now - lastDismissTime > 250L) {
-                        expanded = !expanded
+                    if (expanded) {
+                        expanded = false
+                        lastDismissTime = now
+                    } else if (now - lastDismissTime > 300L) {
+                        expanded = true
                     }
                 }
                 .padding(start = 10.dp, end = 8.dp),
@@ -6714,6 +6781,12 @@ private fun ScrollHazeFab(
                 width = 0.8.dp,
                 color = colors.outline.copy(alpha = 0.42f),
                 shape = shape
+            )
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = shape,
+                pressedScale = 0.93f,
+                sheenAlpha = 0.14f
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -7493,7 +7566,7 @@ private fun ChatBubble(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (onRetry != null) {
-                                            FilledTonalButton(
+                                            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                                                 onClick = onRetry,
                                                 shape = RoundedCornerShape(8.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -7509,7 +7582,7 @@ private fun ChatBubble(
                                             }
                                         }
                                         if (showRepoReportAction) {
-                                            OutlinedButton(
+                                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                                 onClick = {
                                                     val reports = CrashReportManager.getAllReports(context)
                                                     val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
@@ -7523,9 +7596,8 @@ private fun ChatBubble(
                                                         )
                                                     }
                                                 },
+                                                accentColor = MaterialTheme.colorScheme.error,
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {
@@ -8073,14 +8145,14 @@ internal fun ChatHistoryDrawer(
             enter = slideInHorizontally(
                 initialOffsetX = { -it },
                 animationSpec = spring(
-                    dampingRatio = 0.84f,
+                    dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
             ),
             exit = slideOutHorizontally(
                 targetOffsetX = { -it },
                 animationSpec = spring(
-                    dampingRatio = 0.90f,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
             )

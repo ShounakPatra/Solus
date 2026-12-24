@@ -249,8 +249,20 @@ fun Modifier.animatedGlassHalo(
     durationMillis: Int = 3_800,
     accentColor: Color? = null
 ): Modifier {
-    val isBusy by ModelRuntimeCoordinator.isRuntimeBusy.collectAsState()
-    if (!enabled || isBusy || com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion) return this
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    val animatedAlpha by animateFloatAsState(
+        targetValue = if (enabled) alpha else 0f,
+        animationSpec = if (reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = if (enabled) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+            )
+        },
+        label = "glass_halo_alpha"
+    )
+    if (animatedAlpha <= 0.002f) return this
     val accent = accentColor ?: MaterialTheme.colorScheme.primary
     return this.drawWithCache {
         val center = Offset(
@@ -260,9 +272,9 @@ fun Modifier.animatedGlassHalo(
         val radius = max(size.width, size.height) * 0.82f
         val haloBrush = Brush.radialGradient(
             colors = listOf(
-                Color.White.copy(alpha = alpha),
-                accent.copy(alpha = alpha * 0.68f),
-                accent.copy(alpha = alpha * 0.18f),
+                Color.White.copy(alpha = animatedAlpha),
+                accent.copy(alpha = animatedAlpha * 0.72f),
+                accent.copy(alpha = animatedAlpha * 0.22f),
                 Color.Transparent
             ),
             center = center,
@@ -456,52 +468,65 @@ fun LiquidGlassButton(
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
     val animatedScaleX by animateFloatAsState(
-        targetValue = if (isPressed && !visuals.reduceMotion) 0.965f else 1f,
-        animationSpec = spring(
-            dampingRatio = if (isPressed) 0.88f else 0.76f,
-            stiffness = if (isPressed) 600f else 380f,
-            visibilityThreshold = 0.001f
-        ),
+        targetValue = if (isPressed && !visuals.reduceMotion) 0.935f else 1f,
+        animationSpec = if (visuals.reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(
+                dampingRatio = if (isPressed) 0.72f else Spring.DampingRatioMediumBouncy,
+                stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow,
+                visibilityThreshold = 0.001f
+            )
+        },
         label = "liquid_button_scale_x"
     )
     val animatedScaleY by animateFloatAsState(
-        targetValue = if (isPressed && !visuals.reduceMotion) 0.93f else 1f,
-        animationSpec = spring(
-            dampingRatio = if (isPressed) 0.90f else 0.74f,
-            stiffness = if (isPressed) 640f else 360f,
-            visibilityThreshold = 0.001f
-        ),
+        targetValue = if (isPressed && !visuals.reduceMotion) 0.91f else 1f,
+        animationSpec = if (visuals.reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(
+                dampingRatio = if (isPressed) 0.74f else Spring.DampingRatioMediumBouncy,
+                stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow,
+                visibilityThreshold = 0.001f
+            )
+        },
         label = "liquid_button_scale_y"
     )
     val pressGlow by animateFloatAsState(
         targetValue = if (isPressed && !visuals.reduceMotion) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = if (visuals.reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
         label = "liquid_button_glow"
     )
 
     Row(
         modifier = (if (visuals.largeControls) Modifier.minimumInteractiveComponentSize().then(modifier) else modifier)
-            .animatedGlassHalo(
-                enabled = enabled && isPressed,
-                shape = shape,
-                alpha = 0.14f,
-                durationMillis = 920
-            )
             .graphicsLayer {
                 scaleX = animatedScaleX
                 scaleY = animatedScaleY
                 alpha = if (enabled) 1f else 0.48f
-                translationY = pressGlow * density * 1.8f
+                translationY = pressGlow * density * 1.4f
             }
             .glassEffect(
                 hazeState = hazeState,
                 shape = shape,
                 blurRadius = blurRadius,
                 tintColor = tintColor,
-                borderAlpha = 0.34f + pressGlow * 0.28f
+                borderAlpha = 0.34f + pressGlow * 0.38f
+            )
+            .animatedGlassHalo(
+                enabled = enabled && isPressed,
+                shape = shape,
+                alpha = 0.16f,
+                durationMillis = 220,
+                accentColor = Color.White
             )
             .clickable(
                 enabled = enabled,
@@ -518,6 +543,401 @@ fun LiquidGlassButton(
         content = content
     )
 }
+
+/**
+ * Compact Solus Glass replacement for Material [androidx.compose.material3.TextButton]
+ * (e.g. Re-measure, Refresh, Show more, Clear). Uses bouncy glass squash-and-sheen feedback.
+ */
+@Composable
+fun SolusGlassTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accentColor: Color? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val visuals = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val accent = accentColor ?: colors.primary
+    val shape = RoundedCornerShape(12.dp)
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 0.92f else 1f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else spring(
+            dampingRatio = if (isPressed) 0.70f else Spring.DampingRatioMediumBouncy,
+            stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+        ),
+        label = "solus_text_btn_scale"
+    )
+    val glow by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 1f else 0f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else tween(140),
+        label = "solus_text_btn_glow"
+    )
+
+    Row(
+        modifier = (if (visuals.largeControls) Modifier.minimumInteractiveComponentSize().then(modifier) else modifier)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.45f
+            }
+            .clip(shape)
+            .background(accent.copy(alpha = 0.09f + glow * 0.11f), shape)
+            .border(0.8.dp, accent.copy(alpha = 0.24f + glow * 0.30f), shape)
+            .animatedGlassHalo(enabled = enabled && isPressed, shape = shape, alpha = 0.18f, accentColor = Color.White)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides accent
+        ) {
+            androidx.compose.material3.ProvideTextStyle(
+                MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Translucent bordered Solus Glass replacement for Material [androidx.compose.material3.OutlinedButton].
+ */
+@Composable
+fun SolusGlassOutlinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accentColor: Color? = null,
+    shape: Shape = RoundedCornerShape(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val visuals = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val accent = accentColor ?: colors.onSurface
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 0.93f else 1f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else spring(
+            dampingRatio = if (isPressed) 0.72f else Spring.DampingRatioMediumBouncy,
+            stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+        ),
+        label = "solus_outlined_btn_scale"
+    )
+    val glow by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 1f else 0f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else tween(140),
+        label = "solus_outlined_btn_glow"
+    )
+
+    Row(
+        modifier = (if (visuals.largeControls) Modifier.minimumInteractiveComponentSize().then(modifier) else modifier)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.45f
+            }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        colors.surfaceContainerHigh.copy(alpha = 0.62f + glow * 0.14f),
+                        colors.surfaceContainer.copy(alpha = 0.48f + glow * 0.10f)
+                    )
+                ),
+                shape
+            )
+            .border(
+                width = 0.9.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.24f + glow * 0.24f),
+                        (accentColor ?: colors.outline).copy(alpha = 0.30f + glow * 0.22f)
+                    )
+                ),
+                shape = shape
+            )
+            .animatedGlassHalo(enabled = enabled && isPressed, shape = shape, alpha = 0.16f, accentColor = Color.White)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            }
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides accent
+        ) {
+            androidx.compose.material3.ProvideTextStyle(
+                MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Luminous Aurora Glass replacement for Material [androidx.compose.material3.Button] and
+ * [androidx.compose.material3.FilledTonalButton].
+ */
+@Composable
+fun SolusGlassFilledButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    shape: Shape = RoundedCornerShape(16.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val visuals = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val baseBg = containerColor ?: colors.primary.copy(alpha = 0.28f)
+    val effectiveFg = contentColor ?: if (containerColor == colors.primary) colors.onPrimary else colors.onSurface
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 0.925f else 1f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else spring(
+            dampingRatio = if (isPressed) 0.72f else Spring.DampingRatioMediumBouncy,
+            stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+        ),
+        label = "solus_filled_btn_scale"
+    )
+    val glow by animateFloatAsState(
+        targetValue = if (isPressed && !visuals.reduceMotion) 1f else 0f,
+        animationSpec = if (visuals.reduceMotion) androidx.compose.animation.core.snap() else tween(140),
+        label = "solus_filled_btn_glow"
+    )
+
+    Row(
+        modifier = (if (visuals.largeControls) Modifier.minimumInteractiveComponentSize().then(modifier) else modifier)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.45f
+            }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        baseBg.copy(alpha = (baseBg.alpha + 0.10f + glow * 0.12f).coerceAtMost(1f)),
+                        baseBg.copy(alpha = (baseBg.alpha + glow * 0.08f).coerceAtMost(1f))
+                    )
+                ),
+                shape
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.34f + glow * 0.24f),
+                        baseBg.copy(alpha = 0.45f)
+                    )
+                ),
+                shape = shape
+            )
+            .animatedGlassHalo(enabled = enabled && isPressed, shape = shape, alpha = 0.20f, accentColor = Color.White)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            }
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides effectiveFg
+        ) {
+            androidx.compose.material3.ProvideTextStyle(
+                MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Sleek Aurora Glass tap feedback: bouncy squash-and-release scale plus a soft white specular
+ * sheen wash clipped to [shape]. Avoids harsh Material ripple circles on dark translucent glass.
+ */
+@Composable
+fun Modifier.liquidGlassTap(
+    interactionSource: MutableInteractionSource,
+    shape: Shape = RoundedCornerShape(14.dp),
+    pressedScale: Float = 0.95f,
+    sheenAlpha: Float = 0.10f
+): Modifier {
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion) pressedScale else 1f,
+        animationSpec = if (reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(
+                dampingRatio = if (isPressed) 0.70f else Spring.DampingRatioMediumBouncy,
+                stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow,
+                visibilityThreshold = 0.001f
+            )
+        },
+        label = "liquid_glass_tap_scale"
+    )
+    val wash by animateFloatAsState(
+        targetValue = if (isPressed) sheenAlpha else 0f,
+        animationSpec = if (reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            tween(durationMillis = if (isPressed) 75 else 180)
+        },
+        label = "liquid_glass_tap_wash"
+    )
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clip(shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val path = when (outline) {
+                is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+                is Outline.Generic -> outline.path
+                else -> null
+            }
+            onDrawWithContent {
+                drawContent()
+                if (wash > 0.002f) {
+                    val brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = wash),
+                            Color.White.copy(alpha = wash * 0.35f)
+                        )
+                    )
+                    if (path != null) {
+                        clipPath(path) { drawRect(brush = brush) }
+                    } else {
+                        drawRect(brush = brush)
+                    }
+                }
+            }
+        }
+}
+
+/** Bouncy press-and-release scale feedback that respects the reduced-motion accessibility setting. */
+@Composable
+fun Modifier.bouncyPressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.94f
+): Modifier {
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    if (reduceMotion) return this
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = if (isPressed) 0.72f else Spring.DampingRatioMediumBouncy,
+            stiffness = if (isPressed) Spring.StiffnessHigh else Spring.StiffnessMediumLow,
+            visibilityThreshold = 0.001f
+        ),
+        label = "bouncy_press_scale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/** Gentle bouncy pop scale when a search bar or input field gains focus. */
+@Composable
+fun Modifier.bouncyFocusPop(
+    isFocused: Boolean,
+    focusedScale: Float = 1.022f
+): Modifier {
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    if (reduceMotion) return this
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) focusedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.56f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "bouncy_focus_pop"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Toggle state for dropdown menus that prevents the outside-tap dismiss + anchor click race so
+ * tapping an open menu's anchor button always closes it instead of immediately reopening.
+ */
+@Stable
+class DropdownToggleState(initialExpanded: Boolean = false) {
+    var expanded by mutableStateOf(initialExpanded)
+        private set
+    private var lastDismissedAtMs: Long = 0L
+
+    fun toggle() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (expanded) {
+            expanded = false
+            lastDismissedAtMs = now
+        } else if (now - lastDismissedAtMs > 300L) {
+            expanded = true
+        }
+    }
+
+    fun dismiss() {
+        if (expanded) {
+            expanded = false
+            lastDismissedAtMs = android.os.SystemClock.uptimeMillis()
+        }
+    }
+
+    fun close() {
+        expanded = false
+        lastDismissedAtMs = android.os.SystemClock.uptimeMillis()
+    }
+}
+
+@Composable
+fun rememberDropdownToggle(initialExpanded: Boolean = false): DropdownToggleState =
+    remember { DropdownToggleState(initialExpanded) }
 
 @Composable
 fun Modifier.jellyOnTouch(sensitivity: Float = 6f): Modifier {
@@ -633,12 +1053,15 @@ fun GlassDropdownMenu(
 
     if (!expanded && !visibilityState.currentState && visibilityState.isIdle) return
 
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
     val transition = rememberTransition(visibilityState, label = "glass_dropdown_transition")
     val menuScale by transition.animateFloat(
         transitionSpec = {
-            if (targetState) {
+            if (reduceMotion) {
+                androidx.compose.animation.core.snap()
+            } else if (targetState) {
                 spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
             } else {
@@ -649,11 +1072,12 @@ fun GlassDropdownMenu(
             }
         },
         label = "glass_dropdown_scale"
-    ) { isVisible -> if (isVisible) 1f else 0.90f }
+    ) { isVisible -> if (isVisible) 1f else 0.88f }
 
     val menuAlpha by transition.animateFloat(
         transitionSpec = {
-            tween(durationMillis = if (targetState) 160 else 120)
+            if (reduceMotion) androidx.compose.animation.core.snap()
+            else tween(durationMillis = if (targetState) 160 else 110)
         },
         label = "glass_dropdown_alpha"
     ) { isVisible -> if (isVisible) 1f else 0f }

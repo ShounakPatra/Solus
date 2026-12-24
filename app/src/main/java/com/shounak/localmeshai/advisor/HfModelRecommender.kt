@@ -75,6 +75,53 @@ object HfModelRecommender {
 
     /** Q4_K_M averages about 4.85 bits per weight. */
     internal const val Q4_BITS_PER_PARAM = 4.85
+    /** Even extreme IQ1/IQ2 quants require ~1.8 bits/param; smaller files are adapters/shards, not full models. */
+    internal const val MIN_WEIGHT_BITS_FLOOR = 1.8
+
+    private val ADAPTER_OR_HELPER_REGEX =
+        Regex("""(?:^|[\-_\.\s/])(?:lora|loras|qlora|dora|loha|lokr|adapter|adapters|imatrix|controlnet)(?:$|[\-_\.\s/])""", RegexOption.IGNORE_CASE)
+    private val MOE_EXPERTS_PARAMS_REGEX =
+        Regex("""(?<![A-Za-z0-9])(\d{1,3})\s*[xX]\s*(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z0-9])""")
+    // Matches total B counts like "35B", "7.5B", "0.5B", ignoring active-parameter suffixes like "A3B".
+    private val TOTAL_B_PARAMS_REGEX =
+        Regex("""(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z0-9])""")
+    private val TOTAL_M_PARAMS_REGEX =
+        Regex("""(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*[mM](?![A-Za-z0-9])""")
+
+    internal fun looksLikeAdapterOrHelper(text: String): Boolean =
+        ADAPTER_OR_HELPER_REGEX.containsMatchIn(text)
+
+    /**
+     * Best-effort total parameter count parsed from a repo ID or filename.
+     * Handles MoE notations like `Qwen4-35B-A3B` (→ 35B, ignoring `A3B`) and `Mixtral-8x7B` (→ ~44.8B).
+     */
+    internal fun declaredTotalParametersFromName(text: String): Long? {
+        val moeMatch = MOE_EXPERTS_PARAMS_REGEX.findAll(text).maxOfOrNull { match ->
+            val experts = match.groupValues[1].toDoubleOrNull() ?: return@maxOfOrNull 0.0
+            val perExpertB = match.groupValues[2].toDoubleOrNull() ?: return@maxOfOrNull 0.0
+            if (experts >= 2.0 && perExpertB >= 0.5) experts * perExpertB * 0.8 else 0.0
+        }
+        val bMatch = TOTAL_B_PARAMS_REGEX.findAll(text).mapNotNull { match ->
+            match.groupValues[1].toDoubleOrNull()?.takeIf { it in 0.1..2000.0 }
+        }.maxOrNull()
+        val bestB = listOfNotNull(moeMatch?.takeIf { it > 0.0 }, bMatch).maxOrNull()
+        if (bestB != null) return (bestB * 1_000_000_000.0).toLong()
+
+        val mMatch = TOTAL_M_PARAMS_REGEX.findAll(text).mapNotNull { match ->
+            match.groupValues[1].toDoubleOrNull()?.takeIf { it in 50.0..999.0 }
+        }.maxOrNull()
+        return mMatch?.let { (it * 1_000_000.0).toLong() }
+    }
+
+    private fun minimumFloorGiB(parameters: Long): Double =
+        (parameters.toDouble() * MIN_WEIGHT_BITS_FLOOR / 8.0) / BYTES_PER_GIB + ModelFitScorer.FIXED_OVERHEAD_GIB
+
+    private fun resolvedTotalParameters(candidate: HfCandidate, variantName: String? = null): Long? =
+        listOfNotNull(
+            candidate.parameters?.takeIf { it > 0L },
+            declaredTotalParametersFromName(candidate.repoId),
+            variantName?.let { declaredTotalParametersFromName(it) }
+        ).maxOrNull()
 
     private val EXPAND_FIELDS = listOf("gguf", "downloads", "likes", "pipeline_tag", "tags")
     private val TEXT_FORMATS = setOf(ModelFormat.GGUF, ModelFormat.LiteRtLm, ModelFormat.MediaPipeTask)
@@ -165,53 +212,84 @@ object HfModelRecommender {
 
     /**
      * Whether Solus can load [variant] for [useCase]:
+     * - Rejects LoRA/adapter/helper files across all categories.
      * - Chat / Code: a text GGUF, LiteRT-LM or MediaPipe task (not a diffusion GGUF).
      * - Vision / Multimodal: a text GGUF with a matching multimodal projector.
      * - Image: a stable-diffusion.cpp GGUF from a text-to-image repo, or a complete ONNX diffusion pipeline.
      */
-    internal fun acceptsVariant(useCase: UseCase, variant: ModelVariant): Boolean = when (useCase) {
-        UseCase.Chat, UseCase.Code -> !variant.isImageDiffusion && variant.format in TEXT_FORMATS
-        UseCase.Vision, UseCase.Multimodal ->
-            !variant.isImageDiffusion && variant.format == ModelFormat.GGUF && variant.projectorFile != null
-        UseCase.Image -> (variant.isImageDiffusion && variant.format == ModelFormat.GGUF) ||
-            (variant.format == ModelFormat.Onnx && variant.name.startsWith(PORTABLE_PIPELINE_PREFIX))
-        UseCase.Voice -> false
+    internal fun acceptsVariant(useCase: UseCase, variant: ModelVariant): Boolean {
+        if (looksLikeAdapterOrHelper(variant.name) ||
+            variant.mainFiles.any { it.isAdapterOrHelper || looksLikeAdapterOrHelper(it.path) }
+        ) {
+            return false
+        }
+        return when (useCase) {
+            UseCase.Chat, UseCase.Code -> !variant.isImageDiffusion && variant.format in TEXT_FORMATS
+            UseCase.Vision, UseCase.Multimodal ->
+                !variant.isImageDiffusion && variant.format == ModelFormat.GGUF && variant.projectorFile != null
+            UseCase.Image -> (variant.isImageDiffusion && variant.format == ModelFormat.GGUF) ||
+                (variant.format == ModelFormat.Onnx && variant.name.startsWith(PORTABLE_PIPELINE_PREFIX))
+            UseCase.Voice -> false
+        }
     }
 
     internal fun acceptedVariants(useCase: UseCase, variants: List<ModelVariant>): List<ModelVariant> =
         variants.filter { acceptsVariant(useCase, it) }
 
-    /** Required memory of [variant]: its real file size when known, else the parameter estimate. */
+    /**
+     * Required memory of [variant]: its real file size when plausible for the model's declared parameter count,
+     * else the parameter estimate. Returns null for adapters/helpers or suspiciously tiny files inside large repos
+     * (for example a 0.1 GB LoRA or partial file inside a 35B MoE repository).
+     */
     internal fun requiredGiBFor(variant: ModelVariant, candidate: HfCandidate): Double? {
+        if (looksLikeAdapterOrHelper(variant.name) || looksLikeAdapterOrHelper(candidate.repoId)) {
+            return null
+        }
+        val declaredParams = resolvedTotalParameters(candidate, variant.name)
         if (variant.totalSizeBytes > 0L) {
+            if (declaredParams != null && declaredParams >= 500_000_000L) {
+                val minPlausibleBytes = declaredParams.toDouble() * MIN_WEIGHT_BITS_FLOOR / 8.0
+                if (variant.totalSizeBytes < minPlausibleBytes) {
+                    return null
+                }
+            }
             return variant.totalSizeBytes / BYTES_PER_GIB + ModelFitScorer.FIXED_OVERHEAD_GIB
         }
-        return candidate.parameters?.let { estimateQ4RequiredGiB(it) }
+        return declaredParams?.let { estimateQ4RequiredGiB(it) }
     }
 
     /**
      * The largest accepted variant that fits [device] (the best quality the phone can run), or null when
-     * none fits or no size is known.
+     * none fits, no size is known, or the model's total parameter count (including MoE total weights) exceeds RAM.
      */
     internal fun bestFit(
         candidate: HfCandidate,
         acceptedVariants: List<ModelVariant>,
         device: DeviceProfile
-    ): HfRecommendation? = acceptedVariants.mapNotNull { variant ->
-        val required = requiredGiBFor(variant, candidate) ?: return@mapNotNull null
-        val level = ModelFitScorer.fitLevelFor(required, device)
-        if (level == FitLevel.DoesNotFit || level == FitLevel.Unknown) {
-            null
-        } else {
-            HfRecommendation(
-                candidate = candidate,
-                level = level,
-                requiredGiB = required,
-                variantName = variant.name,
-                variantSizeBytes = variant.totalSizeBytes.takeIf { it > 0L }
-            )
+    ): HfRecommendation? {
+        if (looksLikeAdapterOrHelper(candidate.repoId)) return null
+        val budget = ModelFitScorer.budgetGiB(device.totalRamGiB)
+        if (budget <= 0.0) return null
+        val candidateParams = resolvedTotalParameters(candidate)
+        if (candidateParams != null && minimumFloorGiB(candidateParams) > budget) {
+            return null
         }
-    }.maxByOrNull { it.requiredGiB }
+        return acceptedVariants.mapNotNull { variant ->
+            val required = requiredGiBFor(variant, candidate) ?: return@mapNotNull null
+            val level = ModelFitScorer.fitLevelFor(required, device)
+            if (level == FitLevel.DoesNotFit || level == FitLevel.Unknown) {
+                null
+            } else {
+                HfRecommendation(
+                    candidate = candidate,
+                    level = level,
+                    requiredGiB = required,
+                    variantName = variant.name,
+                    variantSizeBytes = variant.totalSizeBytes.takeIf { it > 0L }
+                )
+            }
+        }.maxByOrNull { it.requiredGiB }
+    }
 
     /**
      * Ranks resolved candidates for [useCase]: only repos with an accepted variant that fits [device],
@@ -226,6 +304,7 @@ object HfModelRecommender {
         limit: Int = DISPLAY_LIMIT
     ): List<HfRecommendation> =
         candidates.asSequence()
+            .filter { !looksLikeAdapterOrHelper(it.repoId) }
             .filter { styleFilter == null || styleFilter in it.styles }
             .mapNotNull { candidate ->
                 bestFit(candidate, acceptedVariants(useCase, variantsByRepo[candidate.repoId].orEmpty()), device)
@@ -245,9 +324,10 @@ object HfModelRecommender {
         limit: Int = DISPLAY_LIMIT
     ): List<HfRecommendation> =
         candidates.asSequence()
+            .filter { !looksLikeAdapterOrHelper(it.repoId) }
             .filter { styleFilter == null || styleFilter in it.styles }
             .mapNotNull { candidate ->
-                val parameters = candidate.parameters ?: return@mapNotNull null
+                val parameters = resolvedTotalParameters(candidate) ?: return@mapNotNull null
                 val required = estimateQ4RequiredGiB(parameters)
                 val level = ModelFitScorer.fitLevelFor(required, device)
                 if (level == FitLevel.DoesNotFit || level == FitLevel.Unknown) {

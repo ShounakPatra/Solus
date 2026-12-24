@@ -160,4 +160,51 @@ class HfCategoryAcceptanceTest {
         val ranked = HfModelRecommender.rankResolved(listOf(a, b), variants, UseCase.Chat, device(8.0), styleFilter = null, limit = 1)
         assertEquals(listOf("owner/b"), ranked.map { it.candidate.repoId })
     }
+
+    @Test
+    fun rejectsLoraAdaptersAndHelperGgufs() {
+        val lora = ModelVariant(
+            name = "Qwen4-35B-A3B-Uncensored-LoRA",
+            mainFiles = listOf(RepoFile("Qwen4-35B-A3B-Uncensored-LoRA.gguf", 120_000_000L)),
+            totalSizeBytes = 120_000_000L
+        )
+        val hereticLora = ModelVariant(
+            name = "Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA",
+            mainFiles = listOf(RepoFile("Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA.gguf", 200_000_000L)),
+            totalSizeBytes = 200_000_000L
+        )
+        val imatrix = ModelVariant(
+            name = "model-imatrix",
+            mainFiles = listOf(RepoFile("model-imatrix.gguf", 80_000_000L)),
+            totalSizeBytes = 80_000_000L
+        )
+        assertFalse(HfModelRecommender.acceptsVariant(UseCase.Chat, lora))
+        assertFalse(HfModelRecommender.acceptsVariant(UseCase.Chat, hereticLora))
+        assertFalse(HfModelRecommender.acceptsVariant(UseCase.Chat, imatrix))
+    }
+
+    @Test
+    fun moeTotalParametersIgnoreActiveSuffixAndRejectHugeModelsOnPhone() {
+        assertEquals(
+            35_000_000_000L,
+            HfModelRecommender.declaredTotalParametersFromName("org/Qwen4-35B-A3B-Uncensored-GGUF")
+        )
+        val mixtral = HfModelRecommender.declaredTotalParametersFromName("org/Mixtral-8x7B-Instruct-GGUF")!!
+        assertTrue("Expected Mixtral-8x7B >= 40B total params, got $mixtral", mixtral >= 40_000_000_000L)
+
+        // Even a non-LoRA tiny file inside a 35B MoE repo must NEVER be recommended as 0.1 GB Ideal!
+        val fakeTinyVariant = textGguf("Q4_K_M", 120_000_000L)
+        val qwen35b = candidate("org/Qwen4-35B-A3B-Uncensored-GGUF", parameters = null)
+        assertNull(HfModelRecommender.requiredGiBFor(fakeTinyVariant, qwen35b))
+        assertNull(HfModelRecommender.bestFit(qwen35b, listOf(fakeTinyVariant), device(8.0)))
+
+        // And even a heavily quantized 35B (~8 GiB) exceeds a 7.3 GB phone's ~5.84 GB budget.
+        val qwenSmall = textGguf("IQ2_XXS", 8_000_000_000L)
+        assertNull(HfModelRecommender.bestFit(qwen35b, listOf(qwenSmall), device(7.3)))
+
+        // Real small model still fits normally.
+        val small2b = candidate("org/TinyChat-2B-Instruct-GGUF", parameters = 2_000_000_000L)
+        val small2bFile = textGguf("Q4_K_M", 1_400_000_000L)
+        assertEquals("Model-Q4_K_M", HfModelRecommender.bestFit(small2b, listOf(small2bFile), device(7.3))?.variantName)
+    }
 }

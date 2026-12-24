@@ -42,21 +42,24 @@ class ToolHistoryTest {
             fail("Malformed tool history was accepted")
         } catch (_: IllegalArgumentException) { }
     }
-    @Test fun toolSettingIsOptInAndPersistsUnderItsStableKey() {
+    @Test fun toolSettingDefaultsOnAndPersistsUnderItsStableKey() {
         val prefs = com.shounak.localmeshai.features.FeatureTestPreferences()
         val tokenStore = com.shounak.localmeshai.utils.HuggingFaceTokenStore(
             prefs, com.shounak.localmeshai.utils.TestTokenCipher())
         val settings = com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore)
-        assertFalse(settings.settings.value.enableToolCalling)
+        assertTrue(settings.settings.value.enableToolCalling)
+        settings.updateSettings { it.copy(enableToolCalling = false) }
+        assertFalse(prefs.getBoolean("enable_tool_calling", true))
+        assertFalse(com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore).settings.value.enableToolCalling)
         settings.updateSettings { it.copy(enableToolCalling = true) }
         assertTrue(prefs.getBoolean("enable_tool_calling", false))
         assertTrue(com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore).settings.value.enableToolCalling)
     }
     @Test fun settingsExportAndOldBackupCompatibility() {
-        val enabled = AppSettingsData(enableToolCalling = true)
-        assertEquals(enabled, PortableSettings.decode(PortableSettings.encode(enabled), AppSettingsData()))
-        assertTrue(PortableSettings.decode(JSONObject(), enabled).enableToolCalling)
-        assertFalse(PortableSettings.decode(JSONObject(), AppSettingsData()).enableToolCalling)
+        val disabled = AppSettingsData(enableToolCalling = false)
+        assertEquals(disabled, PortableSettings.decode(PortableSettings.encode(disabled), AppSettingsData()))
+        assertFalse(PortableSettings.decode(JSONObject(), disabled).enableToolCalling)
+        assertTrue(PortableSettings.decode(JSONObject(), AppSettingsData()).enableToolCalling)
     }
     @Test fun documentToolValidatesAndReturnsIndexResults() {
         var calls = 0

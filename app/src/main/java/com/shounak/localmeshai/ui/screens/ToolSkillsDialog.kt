@@ -24,7 +24,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.shounak.localmeshai.ai.tools.*
+import androidx.compose.ui.focus.onFocusChanged
 import com.shounak.localmeshai.utils.AppSettings
+import com.shounak.localmeshai.utils.bouncyFocusPop
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.ui.components.GlassActionButton
 import com.shounak.localmeshai.ui.components.GlassContentDialog
@@ -84,7 +86,17 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                                 SettingsSwitch(settings.enableToolCalling, onCheckedChange = { enabled -> app.updateSettings { it.copy(enableToolCalling = enabled) } })
                             }
                             Text("Changes apply to the next message in your current chat. Enable only the skills you need; each uses model context.", style = MaterialTheme.typography.bodySmall)
-                            OutlinedTextField(query, onValueChange = { query = it }, label = { Text("Search skills") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            var skillSearchFocused by remember { mutableStateOf(false) }
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("Search skills") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { skillSearchFocused = it.isFocused }
+                                    .bouncyFocusPop(skillSearchFocused),
+                                singleLine = true
+                            )
                         }
                     }
                     item {
@@ -104,7 +116,13 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                             Text("Gemma 4 models support tool calling with a compatible chat backend. Custom skills also work with other models and backends that support tool calling.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    items(entries.filter { it.title.contains(query, true) || it.description.contains(query, true) }, key = { it.id }) { entry ->
+                    items(entries.filter {
+                        query.isBlank() ||
+                            it.title.contains(query, true) ||
+                            it.description.contains(query, true) ||
+                            it.id.contains(query, true) ||
+                            it.access.contains(query, true)
+                    }, key = { it.id }) { entry ->
                         Box(Modifier.fillMaxWidth().glassEffect(hazeState, RoundedCornerShape(20.dp),
                             tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, borderAlpha = 0.25f)) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

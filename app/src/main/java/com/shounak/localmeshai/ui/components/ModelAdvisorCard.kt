@@ -11,17 +11,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.shounak.localmeshai.utils.SolusGlassTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +68,9 @@ import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.GlassDropdownMenu
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.ModelMemoryAssessment
+import com.shounak.localmeshai.utils.bouncyPressScale
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.rememberDropdownToggle
 import dev.chrisbanes.haze.HazeState
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -105,19 +121,27 @@ internal fun ModelAdvisorCard(
     onRemeasure: () -> Unit,
     huggingFaceToken: String,
     onOpenHfRepo: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isMeasuring: Boolean = false,
+    onModelAction: ((ModelInfo) -> Unit)? = null
 ) {
     // Stored as enum names so the selections survive rememberSaveable.
     var useCaseName by rememberSaveable { mutableStateOf(UseCase.Chat.name) }
     var styleName by rememberSaveable { mutableStateOf(ANY_STYLE_NAME) }
     var hubRefresh by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
     val advisorPrefs = remember(context) { context.getSharedPreferences(ADVISOR_PREFS, android.content.Context.MODE_PRIVATE) }
     var expanded by remember { mutableStateOf(advisorPrefs.getBoolean(KEY_EXPANDED, false)) }
     val toggleExpanded = {
         expanded = !expanded
         advisorPrefs.edit().putBoolean(KEY_EXPANDED, expanded).apply()
     }
+    val chevronRotation = SolusExpandMotion.chevronRotation(
+        expanded = expanded,
+        reduceMotion = reduceMotion,
+        label = "advisor_chevron_rotation"
+    )
     // Speech picks follow the Español setting: English-only (.en) Whisper repos are hidden for Spanish.
     val spanishOnly = VoiceSttModels.languageCode(context) == VoiceSttModels.LANGUAGE_SPANISH
     val useCase: UseCase = UseCase.entries.firstOrNull { it.name == useCaseName } ?: UseCase.Chat
@@ -224,6 +248,7 @@ internal fun ModelAdvisorCard(
         )
     }
 
+    val headerInteractionSource = remember { MutableInteractionSource() }
     GlassDispersionCard(
         hazeState = hazeState,
         modifier = modifier.fillMaxWidth(),
@@ -233,15 +258,29 @@ internal fun ModelAdvisorCard(
         borderAlpha = 0.40f,
         contentPadding = PaddingValues(16.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             val bestPick = topPicks.firstOrNull()
+            val headerSubtitle = when {
+                expanded -> "Hardware fit & live Hugging Face picks"
+                isMeasuring || device == null -> "Measuring this phone…"
+                bestPick != null -> "Best for ${useCase.label}: ${bestPick.model.name} · ${bestPick.level.label}"
+                else -> "Tap to see which models fit this phone"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = toggleExpanded),
+                    .liquidGlassTap(
+                        interactionSource = headerInteractionSource,
+                        shape = RoundedCornerShape(12.dp),
+                        pressedScale = 0.98f,
+                        sheenAlpha = 0.08f
+                    )
+                    .clickable(
+                        interactionSource = headerInteractionSource,
+                        indication = null,
+                        onClick = toggleExpanded
+                    )
+                    .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -251,13 +290,17 @@ internal fun ModelAdvisorCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (!expanded) {
+                    AnimatedContent(
+                        targetState = headerSubtitle,
+                        transitionSpec = {
+                            if (reduceMotion) fadeIn(snap()) togetherWith fadeOut(snap())
+                            else fadeIn(tween(200, easing = SolusExpandMotion.EASING)) togetherWith
+                                fadeOut(tween(150, easing = SolusExpandMotion.EASING))
+                        },
+                        label = "advisor_header_subtitle"
+                    ) { subtitle ->
                         Text(
-                            when {
-                                device == null -> "Measuring this phone…"
-                                bestPick != null -> "Best for ${useCase.label}: ${bestPick.model.name} · ${bestPick.level.label}"
-                                else -> "Tap to see which models fit this phone"
-                            },
+                            subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -266,35 +309,60 @@ internal fun ModelAdvisorCard(
                     }
                 }
                 Icon(
-                    imageVector = if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                    imageVector = AppIcons.ExpandMore,
                     contentDescription = if (expanded) "Collapse Model Advisor" else "Expand Model Advisor",
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier
+                        .size(24.dp)
+                        .rotate(chevronRotation),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
+            SolusExpandableSection(
+                expanded = expanded,
+                reduceMotion = reduceMotion
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Spacer(Modifier.height(0.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            deviceLine ?: "Measuring this phone…",
+                            if (isMeasuring && device != null) "Re-measuring this phone…"
+                            else deviceLine ?: "Measuring this phone…",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        TextButton(onClick = onRemeasure, enabled = device != null) {
-                            Text("Re-measure", style = MaterialTheme.typography.labelMedium)
+                        SolusGlassTextButton(
+                            onClick = onRemeasure,
+                            enabled = device != null && !isMeasuring
+                        ) {
+                            AnimatedContent(
+                                targetState = isMeasuring,
+                                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                                label = "advisor_remeasure_state"
+                            ) { measuring ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (measuring) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Measuring…", maxLines = 1)
+                                    } else {
+                                        Text("Re-measure", maxLines = 1)
+                                    }
+                                }
+                            }
                         }
                     }
                     // Side by side when there is room, stacked on narrow screens.
@@ -318,6 +386,7 @@ internal fun ModelAdvisorCard(
                             }
                         }
                     }
+                    var selectedFitForDialog by remember { mutableStateOf<ModelFit?>(null) }
                     if (device != null) {
                         if (topPicks.isEmpty()) {
                             Text(
@@ -329,12 +398,71 @@ internal fun ModelAdvisorCard(
                             topPicks.forEach { fit ->
                                 val speed = fit.tokensPerSec?.let { String.format(Locale.US, "≈%.0f tok/s", it) }
                                 val styleText = fit.styles.sortedBy { it.ordinal }.joinToString(", ") { it.label }
+                                val model = fit.model
+                                val isDownloading = model.status == ModelStatus.Downloading
+                                val isReady = model.status == ModelStatus.Available && (model.localPath != null || model.isStorageImport)
+                                val isBlockedDownloaded = model.status == ModelStatus.Blocked && model.localPath != null
+                                val actionLabel = when {
+                                    isDownloading -> "${(model.progress * 100).toInt()}%"
+                                    isReady -> "Use"
+                                    isBlockedDownloaded -> "Try anyway"
+                                    model.status == ModelStatus.Paused || model.status == ModelStatus.Failed -> "Resume"
+                                    else -> "Download"
+                                }
                                 CompactRow(
-                                    title = fit.model.name,
-                                    detail = listOfNotNull(fit.level.label, speed, styleText.ifEmpty { null }).joinToString(" · ")
+                                    title = model.name,
+                                    detail = listOfNotNull(fit.level.label, speed, styleText.ifEmpty { null }).joinToString(" · "),
+                                    onClick = { selectedFitForDialog = fit },
+                                    trailingAction = if (onModelAction != null) {
+                                        {
+                                            LiquidGlassButton(
+                                                onClick = { if (!isDownloading) onModelAction(model) },
+                                                hazeState = hazeState,
+                                                enabled = !isDownloading,
+                                                shape = RoundedCornerShape(10.dp),
+                                                tintColor = if (isReady) {
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                if (isDownloading) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        strokeWidth = 1.8.dp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                }
+                                                Text(
+                                                    text = actionLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
                         }
+                    }
+                    selectedFitForDialog?.let { fit ->
+                        FitDetailsDialog(
+                            hazeState = hazeState,
+                            fit = fit,
+                            onDismiss = { selectedFitForDialog = null },
+                            onAction = onModelAction?.let { handler ->
+                                {
+                                    selectedFitForDialog = null
+                                    handler(fit.model)
+                                }
+                            }
+                        )
                     }
                     HubSection(
                         panel = hubState,
@@ -350,31 +478,60 @@ internal fun ModelAdvisorCard(
     }
 }
 
-/** One short two-line row: bold single-line title, small single-line detail. */
+/** One short two-line row: bold single-line title, small single-line detail, optional action pill. */
 @Composable
-private fun CompactRow(title: String, detail: String, onClick: (() -> Unit)? = null, detailColor: Color? = null) {
+private fun CompactRow(
+    title: String,
+    detail: String,
+    onClick: (() -> Unit)? = null,
+    detailColor: Color? = null,
+    trailingAction: (@Composable () -> Unit)? = null
+) {
     val colors = MaterialTheme.colorScheme
-    Column(
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(vertical = 4.dp)
+            .let { mod ->
+                if (onClick != null) {
+                    mod
+                        .liquidGlassTap(
+                            interactionSource = interactionSource,
+                            shape = RoundedCornerShape(12.dp),
+                            pressedScale = 0.97f,
+                            sheenAlpha = 0.08f
+                        )
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick
+                        )
+                } else {
+                    mod
+                }
+            }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = detailColor ?: colors.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = detailColor ?: colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        trailingAction?.invoke()
     }
 }
 
@@ -414,18 +571,47 @@ private fun HubSection(
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
         )
-        TextButton(onClick = onRefresh) {
-            Text("Refresh")
+        val isLoading = panel is HubPanelState.Loading
+        SolusGlassTextButton(onClick = onRefresh, enabled = !isLoading) {
+            AnimatedContent(
+                targetState = isLoading,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                label = "advisor_hub_refresh_state"
+            ) { loading ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Refreshing…", maxLines = 1)
+                    } else {
+                        Text("Refresh", maxLines = 1)
+                    }
+                }
+            }
         }
     }
     when (panel) {
         HubPanelState.Idle -> Unit
         HubPanelState.NoToken -> Unit
-        HubPanelState.Loading -> Text(
-            "Searching the Hub and checking files…",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        HubPanelState.Loading -> Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                "Searching the Hub and checking files…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         HubPanelState.Empty -> Text(
             if (useCase == UseCase.Voice) {
                 "No Whisper ONNX or Spanish Piper repos on the Hub fit this phone."
@@ -446,23 +632,25 @@ private fun HubSection(
             shown.forEach { pick ->
                 val candidate = pick.candidate
                 val variant = pick.variantName?.let { HubCompatibleModels.quantTag(it) ?: it }
-                val sizeText = pick.variantSizeBytes?.let { String.format(Locale.US, "%.1f GB", it / 1e9) }
-                    ?: String.format(Locale.US, "~%.1f GB", pick.requiredGiB)
+                val sizeText = pick.variantSizeBytes?.let { bytes ->
+                    if (bytes >= 1_000_000_000L) String.format(Locale.US, "%.1f GB", bytes / 1e9)
+                    else String.format(Locale.US, "%.0f MB", (bytes / 1e6).coerceAtLeast(1.0))
+                } ?: String.format(Locale.US, "~%.1f GB", pick.requiredGiB)
                 CompactRow(
                     title = candidate.repoId.substringAfter('/'),
                     detail = listOfNotNull(
                         variant,
                         sizeText,
                         pick.level.label,
-                        "${compactCount(candidate.downloads.toLong())} ↓",
+                        "${compactCount(candidate.downloads)} ↓",
                         candidate.repoId.substringBefore('/', "").ifEmpty { null }
                     ).joinToString(" · "),
                     onClick = { onOpenRepo(candidate.repoId) }
                 )
             }
             if (panel.picks.size > HUB_ROWS_COLLAPSED) {
-                TextButton(onClick = { showAll = !showAll }) {
-                    Text(if (showAll) "Show less" else "Show ${panel.picks.size - HUB_ROWS_COLLAPSED} more")
+                SolusGlassTextButton(onClick = { showAll = !showAll }) {
+                    Text(if (showAll) "Show less" else "Show ${panel.picks.size - HUB_ROWS_COLLAPSED} more", maxLines = 1)
                 }
             }
         }
@@ -532,7 +720,16 @@ private fun <T> AdvisorDropdown(
     hazeState: HazeState,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val toggleState = rememberDropdownToggle()
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (toggleState.expanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "advisor_dropdown_arrow"
+    )
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -544,7 +741,7 @@ private fun <T> AdvisorDropdown(
         )
         Box(modifier = Modifier.fillMaxWidth()) {
             LiquidGlassButton(
-                onClick = { expanded = !expanded },
+                onClick = { toggleState.toggle() },
                 hazeState = hazeState,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -563,12 +760,13 @@ private fun <T> AdvisorDropdown(
                 Icon(
                     imageVector = AppIcons.Dropdown,
                     contentDescription = null,
+                    modifier = Modifier.rotate(arrowRotation),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             GlassDropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
+                expanded = toggleState.expanded,
+                onDismissRequest = { toggleState.dismiss() },
                 hazeState = hazeState
             ) {
                 options.forEach { option ->
@@ -580,7 +778,7 @@ private fun <T> AdvisorDropdown(
                             )
                         },
                         onClick = {
-                            expanded = false
+                            toggleState.close()
                             onSelect(option)
                         }
                     )
@@ -595,14 +793,25 @@ private fun <T> AdvisorDropdown(
 internal fun FitDetailsDialog(
     hazeState: HazeState,
     fit: ModelFit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onAction: (() -> Unit)? = null
 ) {
+    val model = fit.model
+    val isDownloading = model.status == ModelStatus.Downloading
+    val isReady = model.status == ModelStatus.Available && (model.localPath != null || model.isStorageImport)
+    val isBlockedDownloaded = model.status == ModelStatus.Blocked && model.localPath != null
+    val actionLabel = when {
+        isReady -> "Use model"
+        isBlockedDownloaded -> "Try anyway"
+        model.status == ModelStatus.Paused || model.status == ModelStatus.Failed -> "Resume download"
+        else -> "Download"
+    }
     GlassContentDialog(
         onDismissRequest = onDismiss,
         hazeState = hazeState,
         title = {
             Text(
-                fit.model.name,
+                model.name,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -628,8 +837,21 @@ internal fun FitDetailsDialog(
             }
         },
         confirmButton = {
-            GlassActionButton(onClick = onDismiss, hazeState = hazeState) {
-                Text("Close")
+            if (onAction != null && !isDownloading) {
+                GlassActionButton(onClick = onAction, hazeState = hazeState) {
+                    Text(actionLabel)
+                }
+            } else {
+                GlassActionButton(onClick = onDismiss, hazeState = hazeState) {
+                    Text("Close")
+                }
+            }
+        },
+        dismissButton = {
+            if (onAction != null && !isDownloading) {
+                GlassActionButton(onClick = onDismiss, hazeState = hazeState) {
+                    Text("Close")
+                }
             }
         }
     )

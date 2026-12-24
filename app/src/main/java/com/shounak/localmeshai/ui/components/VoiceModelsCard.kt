@@ -79,8 +79,8 @@ fun VoiceModelsCard(
     val hasStt = installedById[selectedSpec.id] == true
     val needsDownload = !hasVad || (!hasStt && selectedSpec.isRemote)
 
-    var sttMenuExpanded by remember { mutableStateOf(false) }
-    var languageMenuExpanded by remember { mutableStateOf(false) }
+    val sttMenu = com.shounak.localmeshai.utils.rememberDropdownToggle()
+    val languageMenu = com.shounak.localmeshai.utils.rememberDropdownToggle()
     var pendingDelete by remember { mutableStateOf<VoiceModelSpec?>(null) }
     var importing by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf<String?>(null) }
@@ -262,12 +262,12 @@ fun VoiceModelsCard(
                 SelectorField(
                     text = VoiceSttModels.menuLabel(selectedSpec),
                     subtitle = modelStatusText(selectedSpec, hasStt),
-                    onClick = { sttMenuExpanded = true },
+                    onClick = { sttMenu.toggle() },
                     contentDescription = "Choose speech-to-text model"
                 )
                 GlassDropdownMenu(
-                    expanded = sttMenuExpanded,
-                    onDismissRequest = { sttMenuExpanded = false },
+                    expanded = sttMenu.expanded,
+                    onDismissRequest = { sttMenu.dismiss() },
                     hazeState = hazeState,
                     modifier = Modifier
                         .widthIn(min = 260.dp, max = 340.dp)
@@ -292,13 +292,13 @@ fun VoiceModelsCard(
                                 }
                             },
                             onClick = {
-                                sttMenuExpanded = false
+                                sttMenu.close()
                                 VoiceSttModels.select(context, spec.id)
                             }
                         )
                     }
                     HubBrowseMenuItem(hasToken = hasHfToken) {
-                        sttMenuExpanded = false
+                        sttMenu.close()
                         hubBrowse = HubBrowseTarget.Speech
                     }
                 }
@@ -315,12 +315,12 @@ fun VoiceModelsCard(
                     SelectorField(
                         text = languageLabel(languageCode),
                         subtitle = "Forces the spoken language instead of auto-detecting it",
-                        onClick = { languageMenuExpanded = true },
+                        onClick = { languageMenu.toggle() },
                         contentDescription = "Choose speech language"
                     )
                     GlassDropdownMenu(
-                        expanded = languageMenuExpanded,
-                        onDismissRequest = { languageMenuExpanded = false },
+                        expanded = languageMenu.expanded,
+                        onDismissRequest = { languageMenu.dismiss() },
                         hazeState = hazeState,
                         modifier = Modifier.widthIn(min = 220.dp, max = 300.dp)
                     ) {
@@ -335,7 +335,7 @@ fun VoiceModelsCard(
                                     )
                                 },
                                 onClick = {
-                                    languageMenuExpanded = false
+                                    languageMenu.close()
                                     VoiceSttModels.setLanguageCode(context, code)
                                 }
                             )
@@ -511,13 +511,13 @@ fun ReadAloudEnginePicker(
         TtsEngineSettings.piperSpecs(context).filter { TtsEngineSettings.languageOf(context, it.id) == ttsLanguage }
     }
     val showTinyVoca = ttsLanguage == ReadAloudLanguage.ENGLISH
-    var languageMenuExpanded by remember { mutableStateOf(false) }
+    val languageMenu = com.shounak.localmeshai.utils.rememberDropdownToggle()
     val ttsSelectedInstalled = remember(revision) {
         selectedTts?.let { VoiceModelCatalog.isInstalled(context, it) } == true
     }
     val tinyVocaDownloaded by ttsManager.isModelDownloaded.collectAsState()
     val tinyVocaProgress by ttsManager.downloadProgress.collectAsState()
-    var ttsMenuExpanded by remember { mutableStateOf(false) }
+    val ttsMenu = com.shounak.localmeshai.utils.rememberDropdownToggle()
     var pendingTtsDelete by remember { mutableStateOf<VoiceModelSpec?>(null) }
     var confirmTinyVocaDelete by remember { mutableStateOf(false) }
     var ttsImporting by remember { mutableStateOf(false) }
@@ -655,12 +655,12 @@ fun ReadAloudEnginePicker(
                         val count = (if (showTinyVoca) 1 else 0) + ttsPiperSpecs.size
                         if (count == 1) "1 voice available" else "$count voices available"
                     },
-                    onClick = { languageMenuExpanded = true },
+                    onClick = { languageMenu.toggle() },
                     contentDescription = "Choose read-aloud language"
                 )
                 GlassDropdownMenu(
-                    expanded = languageMenuExpanded,
-                    onDismissRequest = { languageMenuExpanded = false },
+                    expanded = languageMenu.expanded,
+                    onDismissRequest = { languageMenu.dismiss() },
                     hazeState = hazeState,
                     modifier = Modifier
                         .widthIn(min = 220.dp, max = 320.dp)
@@ -678,7 +678,7 @@ fun ReadAloudEnginePicker(
                                 )
                             },
                             onClick = {
-                                languageMenuExpanded = false
+                                languageMenu.close()
                                 TtsEngineSettings.setLanguage(context, language)
                             }
                         )
@@ -700,12 +700,12 @@ fun ReadAloudEnginePicker(
                     } else {
                         modelStatusText(selectedTts, ttsSelectedInstalled)
                     },
-                    onClick = { ttsMenuExpanded = true },
+                    onClick = { ttsMenu.toggle() },
                     contentDescription = "Choose read-aloud voice"
                 )
                 GlassDropdownMenu(
-                    expanded = ttsMenuExpanded,
-                    onDismissRequest = { ttsMenuExpanded = false },
+                    expanded = ttsMenu.expanded,
+                    onDismissRequest = { ttsMenu.dismiss() },
                     hazeState = hazeState,
                     modifier = Modifier
                         .widthIn(min = 260.dp, max = 340.dp)
@@ -722,7 +722,7 @@ fun ReadAloudEnginePicker(
                             )
                         },
                         onClick = {
-                            ttsMenuExpanded = false
+                            ttsMenu.close()
                             TtsEngineSettings.select(context, TtsEngineSettings.TINYVOCA_ID)
                         }
                     )
@@ -759,13 +759,13 @@ fun ReadAloudEnginePicker(
                                 }
                             },
                             onClick = {
-                                ttsMenuExpanded = false
+                                ttsMenu.close()
                                 TtsEngineSettings.select(context, spec.id)
                             }
                         )
                     }
                     HubBrowseMenuItem(hasToken = hasHfToken) {
-                        ttsMenuExpanded = false
+                        ttsMenu.close()
                         browsingVoices = true
                     }
                 }

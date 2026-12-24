@@ -71,6 +71,9 @@ class LocalOpenAiHttpServer(
 
     fun start(): Int {
         if (isRunning) return boundPort
+        require(!requireAuth || bearerToken.isNotBlank()) {
+            "Local API server requires a non-blank Bearer token when authentication is enabled"
+        }
         val address = InetAddress.getByName(bindHost)
         val socket = ServerSocket(requestedPort, 32, address)
         serverSocket = socket
@@ -111,22 +114,47 @@ class LocalOpenAiHttpServer(
 
     private suspend fun handleConnectionSafely(client: Socket) {
         val startedMs = System.currentTimeMillis()
-        activeRequests.incrementAndGet()
+        val concurrent = activeRequests.incrementAndGet()
         publishMetrics()
+        var requestOrigin: String? = null
         try {
+            if (concurrent > MAX_PENDING_REQUESTS) {
+                val output = BufferedOutputStream(client.getOutputStream())
+                writeOpenAiError(
+                    output = output,
+                    statusCode = 429,
+                    statusText = "Too Many Requests",
+                    message = "Local API server queue is full; please retry shortly.",
+                    type = "rate_limit_error"
+                )
+                return
+            }
             client.soTimeout = HEADER_READ_TIMEOUT_MS
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
             val request = readHttpRequest(input) ?: return
+            requestOrigin = request.headers["origin"]
             client.soTimeout = INFERENCE_READ_TIMEOUT_MS
 
+            if (!isAllowedHost(request.headers["host"], bindHost)) {
+                writeOpenAiError(
+                    output = output,
+                    statusCode = 403,
+                    statusText = "Forbidden",
+                    message = "Invalid Host header.",
+                    type = "invalid_request_error",
+                    origin = requestOrigin
+                )
+                return
+            }
+
             if (request.method.equals("OPTIONS", ignoreCase = true)) {
-                writeEmptyResponse(output, 204, "No Content")
+                writeEmptyResponse(output, 204, "No Content", origin = requestOrigin)
                 return
             }
 
             if (request.path == "/health" || request.path == "/v1/health") {
-                writeJsonResponse(output, 200, "OK", JSONObject().put("status", "ok"))
+                writeJsonResponse(output, 200, "OK", JSONObject().put("status", "ok"), origin = requestOrigin)
                 return
             }
 
@@ -136,7 +164,8 @@ class LocalOpenAiHttpServer(
                     statusCode = 401,
                     statusText = "Unauthorized",
                     message = "Missing or invalid Bearer token.",
-                    type = "authentication_error"
+                    type = "authentication_error",
+                    origin = requestOrigin
                 )
                 return
             }
@@ -144,15 +173,15 @@ class LocalOpenAiHttpServer(
             when {
                 request.method == "GET" && request.path == "/v1/models" -> {
                     totalRequests.incrementAndGet()
-                    handleModels(output)
+                    handleModels(output, requestOrigin)
                 }
                 request.method == "POST" && request.path == "/v1/chat/completions" -> {
                     totalRequests.incrementAndGet()
-                    handleChatCompletions(request.body, output)
+                    handleChatCompletions(request.body, output, requestOrigin)
                 }
                 request.method == "POST" && request.path == "/v1/embeddings" -> {
                     totalRequests.incrementAndGet()
-                    handleEmbeddings(request.body, output)
+                    handleEmbeddings(request.body, output, requestOrigin)
                 }
                 else -> {
                     writeOpenAiError(
@@ -160,7 +189,8 @@ class LocalOpenAiHttpServer(
                         statusCode = 404,
                         statusText = "Not Found",
                         message = "Unknown endpoint: ${request.method} ${request.path}",
-                        type = "invalid_request_error"
+                        type = "invalid_request_error",
+                        origin = requestOrigin
                     )
                 }
             }
@@ -173,7 +203,8 @@ class LocalOpenAiHttpServer(
                     413,
                     "Payload Too Large",
                     tooLarge.message ?: "Request body exceeds limit",
-                    "invalid_request_error"
+                    "invalid_request_error",
+                    origin = requestOrigin
                 )
             } catch (_: Throwable) {}
         } catch (malformed: BadRequestException) {
@@ -183,7 +214,8 @@ class LocalOpenAiHttpServer(
                     400,
                     "Bad Request",
                     malformed.message ?: "Malformed HTTP request",
-                    "invalid_request_error"
+                    "invalid_request_error",
+                    origin = requestOrigin
                 )
             } catch (_: Throwable) {}
         } catch (_: Throwable) {
@@ -193,7 +225,8 @@ class LocalOpenAiHttpServer(
                     500,
                     "Internal Server Error",
                     "Internal error processing local API request",
-                    "server_error"
+                    "server_error",
+                    origin = requestOrigin
                 )
             } catch (_: Throwable) {}
         } finally {
@@ -204,7 +237,7 @@ class LocalOpenAiHttpServer(
         }
     }
 
-    private fun handleModels(output: OutputStream) {
+    private fun handleModels(output: OutputStream, origin: String? = null) {
         val models = delegate.listModels()
         val created = System.currentTimeMillis() / 1000L
         val dataArray = JSONArray()
@@ -223,10 +256,10 @@ class LocalOpenAiHttpServer(
         val payload = JSONObject()
             .put("object", "list")
             .put("data", dataArray)
-        writeJsonResponse(output, 200, "OK", payload)
+        writeJsonResponse(output, 200, "OK", payload, origin = origin)
     }
 
-    private suspend fun handleChatCompletions(body: String, output: OutputStream) {
+    private suspend fun handleChatCompletions(body: String, output: OutputStream, origin: String? = null) {
         val json = parseJsonBody(body)
         val rawMessages = json.optJSONArray("messages")
             ?: throw BadRequestException("messages array is required")
@@ -265,7 +298,8 @@ class LocalOpenAiHttpServer(
                     statusCode = result.errorStatusCode,
                     statusText = httpStatusText(result.errorStatusCode),
                     message = result.error,
-                    type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+                    type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error",
+                    origin = origin
                 )
                 return
             }
@@ -297,7 +331,7 @@ class LocalOpenAiHttpServer(
                         .put("total_tokens", result.promptTokens + result.completionTokens)
                 )
             }
-            writeJsonResponse(output, 200, "OK", payload)
+            writeJsonResponse(output, 200, "OK", payload, origin = origin)
             return
         }
 
@@ -309,7 +343,7 @@ class LocalOpenAiHttpServer(
             fun ensureSseHeaders(modelId: String) {
                 if (sseStarted) return
                 sseStarted = true
-                writeSseHeaders(output)
+                writeSseHeaders(output, origin = origin)
                 writeSseChunk(
                     output = output,
                     id = completionId,
@@ -341,7 +375,8 @@ class LocalOpenAiHttpServer(
                         statusCode = result.errorStatusCode,
                         statusText = httpStatusText(result.errorStatusCode),
                         message = result.error,
-                        type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+                        type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error",
+                        origin = origin
                     )
                 } else {
                     writeSseRawData(
@@ -366,7 +401,7 @@ class LocalOpenAiHttpServer(
         }
     }
 
-    private suspend fun handleEmbeddings(body: String, output: OutputStream) {
+    private suspend fun handleEmbeddings(body: String, output: OutputStream, origin: String? = null) {
         val json = parseJsonBody(body)
         if (!json.has("input") || json.isNull("input")) {
             throw BadRequestException("input is required")
@@ -389,7 +424,8 @@ class LocalOpenAiHttpServer(
                 statusCode = result.errorStatusCode,
                 statusText = httpStatusText(result.errorStatusCode),
                 message = result.error,
-                type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error"
+                type = if (result.errorStatusCode >= 500) "server_error" else "invalid_request_error",
+                origin = origin
             )
             return
         }
@@ -415,7 +451,7 @@ class LocalOpenAiHttpServer(
                     .put("prompt_tokens", result.promptTokens)
                     .put("total_tokens", result.promptTokens)
             )
-        writeJsonResponse(output, 200, "OK", payload)
+        writeJsonResponse(output, 200, "OK", payload, origin = origin)
     }
 
     private fun parseJsonBody(body: String): JSONObject =
@@ -527,14 +563,20 @@ class LocalOpenAiHttpServer(
         }
     }
 
-    private fun writeJsonResponse(output: OutputStream, statusCode: Int, statusText: String, json: JSONObject) {
+    private fun writeJsonResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        json: JSONObject,
+        origin: String? = null
+    ) {
         val bodyBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
         val headers = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: application/json; charset=utf-8\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Cache-Control: no-store\r\n")
-            appendCorsHeaders(this)
+            appendCorsHeaders(this, origin)
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.US_ASCII)
         output.write(headers)
@@ -542,11 +584,16 @@ class LocalOpenAiHttpServer(
         output.flush()
     }
 
-    private fun writeEmptyResponse(output: OutputStream, statusCode: Int, statusText: String) {
+    private fun writeEmptyResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        origin: String? = null
+    ) {
         val headers = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Length: 0\r\n")
-            appendCorsHeaders(this)
+            appendCorsHeaders(this, origin)
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.US_ASCII)
         output.write(headers)
@@ -558,7 +605,8 @@ class LocalOpenAiHttpServer(
         statusCode: Int,
         statusText: String,
         message: String,
-        type: String
+        type: String,
+        origin: String? = null
     ) {
         val body = JSONObject().put(
             "error",
@@ -567,15 +615,15 @@ class LocalOpenAiHttpServer(
                 .put("type", type)
                 .put("code", statusCode)
         )
-        writeJsonResponse(output, statusCode, statusText, body)
+        writeJsonResponse(output, statusCode, statusText, body, origin = origin)
     }
 
-    private fun writeSseHeaders(output: OutputStream) {
+    private fun writeSseHeaders(output: OutputStream, origin: String? = null) {
         val headers = buildString {
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: text/event-stream; charset=utf-8\r\n")
             append("Cache-Control: no-cache\r\n")
-            appendCorsHeaders(this)
+            appendCorsHeaders(this, origin)
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.US_ASCII)
         output.write(headers)
@@ -614,8 +662,12 @@ class LocalOpenAiHttpServer(
         output.flush()
     }
 
-    private fun appendCorsHeaders(builder: StringBuilder) {
-        builder.append("Access-Control-Allow-Origin: *\r\n")
+    private fun appendCorsHeaders(builder: StringBuilder, origin: String? = null) {
+        val allowed = resolveAllowedOrigin(origin, bindHost)
+        if (allowed != null) {
+            builder.append("Access-Control-Allow-Origin: ").append(allowed).append("\r\n")
+            builder.append("Vary: Origin\r\n")
+        }
         builder.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n")
         builder.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
     }
@@ -626,9 +678,53 @@ class LocalOpenAiHttpServer(
         private const val MAX_HEADER_LINES = 64
         private const val MAX_HEADER_LINE_BYTES = 16 * 1024
         private const val MAX_REQUEST_BYTES = 1024 * 1024
+        internal const val MAX_PENDING_REQUESTS = 4
+
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+
+        internal fun isRfc1918Host(host: String): Boolean {
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return octets[0] == 10 ||
+                (octets[0] == 172 && octets[1] in 16..31) ||
+                (octets[0] == 192 && octets[1] == 168)
+        }
+
+        private fun stripPort(hostHeader: String): String {
+            val trimmed = hostHeader.trim()
+            return if (trimmed.startsWith("[")) {
+                trimmed.substringAfter('[').substringBefore(']').lowercase()
+            } else {
+                trimmed.substringBefore(':').lowercase()
+            }
+        }
+
+        internal fun isAllowedHost(hostHeader: String?, bindHost: String): Boolean {
+            if (hostHeader.isNullOrBlank()) return true
+            val host = stripPort(hostHeader)
+            if (host in LOOPBACK_HOSTS || host == bindHost.lowercase()) return true
+            if (bindHost == "0.0.0.0" && isRfc1918Host(host)) return true
+            return false
+        }
+
+        internal fun resolveAllowedOrigin(originHeader: String?, bindHost: String): String? {
+            if (originHeader.isNullOrBlank()) return null
+            val trimmed = originHeader.trim()
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.trim('[', ']')?.lowercase().orEmpty()
+            if (host.isEmpty()) return null
+            val allowed = host in LOOPBACK_HOSTS ||
+                host == bindHost.lowercase() ||
+                (bindHost == "0.0.0.0" && isRfc1918Host(host))
+            return if (allowed) trimmed else null
+        }
 
         fun isAuthorized(authorizationHeader: String?, expectedToken: String): Boolean {
-            if (expectedToken.isBlank()) return true
+            if (expectedToken.isBlank()) return false
             val header = authorizationHeader?.trim().orEmpty()
             if (!header.startsWith("Bearer ", ignoreCase = true)) return false
             val supplied = header.substring(7).trim()
@@ -641,8 +737,10 @@ class LocalOpenAiHttpServer(
         private fun httpStatusText(code: Int): String = when (code) {
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
             413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
             503 -> "Service Unavailable"
             else -> "Internal Server Error"
         }

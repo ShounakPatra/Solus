@@ -1,6 +1,0 @@
-{
-  "name": "Solus",
-  "description": "Offline Android AI assistant with on-device inference and user-managed model imports.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
-}

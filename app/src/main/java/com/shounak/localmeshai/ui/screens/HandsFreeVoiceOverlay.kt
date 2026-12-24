@@ -319,7 +319,7 @@ fun HandsFreeVoiceOverlay(
                                     softWrap = true
                                 )
                             }
-                            TextButton(onClick = onOpenModelsTab) {
+                            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = onOpenModelsTab) {
                                 Text("Manage in Model Manager", color = colors.primary)
                             }
                         }

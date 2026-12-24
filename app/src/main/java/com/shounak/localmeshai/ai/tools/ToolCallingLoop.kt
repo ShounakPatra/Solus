@@ -6,6 +6,11 @@ import org.json.JSONObject
 
 /** Three execution rounds, followed by one final answer with tool choice disabled. */
 object ToolCallingLoop {
+    internal const val MAX_ROUNDS = 3
+    internal const val MAX_TOOL_RESULT_CHARS = 6_000
+    internal const val MAX_ROUND_TOOL_CHARS = 16_000
+    private const val TRUNCATION_SUFFIX = "\n…[truncated]"
+
     suspend fun run(
         messages: JSONArray,
         tools: List<ChatTool>,
@@ -22,21 +27,37 @@ object ToolCallingLoop {
         val registry = tools.associateBy { it.name }
         val executedTools = mutableListOf<ToolUse>()
         try {
-            for (round in 0..3) {
+            for (round in 0..MAX_ROUNDS) {
                 checkActive()
-                onStateChange(ToolTurnState.GeneratingThought(round = round, maxRounds = 3))
+                onStateChange(ToolTurnState.GeneratingThought(round = round, maxRounds = MAX_ROUNDS))
                 val response = generate(JSONObject().put("messages", messages).put("tools", descriptions)
-                    .put("allow_calls", round < 3).toString())
+                    .put("allow_calls", round < MAX_ROUNDS).toString())
                 checkActive()
                 val calls = response.optJSONArray("tool_calls") ?: JSONArray()
                 if (calls.length() == 0) {
                     onStateChange(ToolTurnState.FinalAnswerReady(allToolsUsed = executedTools.toList()))
                     return response
                 }
-                check(round < 3) { "Tool calling exceeded three rounds" }
+                if (round >= MAX_ROUNDS) {
+                    // Small local models occasionally emit a trailing tool call after allow_calls=false.
+                    // Surface whatever text was generated instead of throwing away the turn.
+                    for (index in 0 until minOf(calls.length(), 8)) {
+                        val call = calls.optJSONObject(index) ?: continue
+                        val function = call.optJSONObject("function") ?: continue
+                        val name = function.optString("name", "").ifBlank { "unknown" }
+                        val arguments = function.opt("arguments")?.let { if (it is String) it else it.toString() }.orEmpty()
+                        val ignored = ToolUse(name, arguments, "Ignored: tool-call round limit reached")
+                        record(ignored)
+                        executedTools.add(ignored)
+                    }
+                    response.remove("tool_calls")
+                    onStateChange(ToolTurnState.FinalAnswerReady(allToolsUsed = executedTools.toList()))
+                    return response
+                }
                 check(calls.length() <= 8) { "Too many tool calls in one round" }
                 messages.put(response.put("role", "assistant"))
                 val callNames = (0 until calls.length()).mapNotNull { calls.optJSONObject(it)?.optJSONObject("function")?.optString("name") }
+                var roundCharsRemaining = MAX_ROUND_TOOL_CHARS
                 for (index in 0 until calls.length()) {
                     checkActive()
                     val call = calls.getJSONObject(index)
@@ -45,7 +66,16 @@ object ToolCallingLoop {
                     val arguments = function.get("arguments").let { if (it is String) it else it.toString() }
                     onToolStart()
                     onStateChange(ToolTurnState.ExecutingTools(round = round, toolNames = callNames, currentTool = name))
-                    val result = registry[name]?.execute(arguments) ?: "Error: Unknown tool $name"
+                    val rawResult = registry[name]?.execute(arguments) ?: "Error: Unknown tool $name"
+                    val allowed = minOf(MAX_TOOL_RESULT_CHARS, roundCharsRemaining.coerceAtLeast(0))
+                    val result = if (rawResult.length <= allowed) {
+                        rawResult
+                    } else if (allowed <= TRUNCATION_SUFFIX.length) {
+                        "[truncated: tool output budget reached for this round]"
+                    } else {
+                        boundedSkillText(rawResult, allowed - TRUNCATION_SUFFIX.length) + TRUNCATION_SUFFIX
+                    }
+                    roundCharsRemaining = (roundCharsRemaining - result.length).coerceAtLeast(0)
                     val toolUse = ToolUse(name, arguments, result)
                     record(toolUse)
                     executedTools.add(toolUse)

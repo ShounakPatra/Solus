@@ -48,6 +48,9 @@ import com.shounak.localmeshai.utils.ErrorClassifier
 import com.shounak.localmeshai.utils.CrashReportManager
 import com.shounak.localmeshai.utils.glassmorphic
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.compose.animation.togetherWith
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
@@ -400,8 +403,14 @@ fun ModelManagerScreen(
 ) {
     val context = LocalContext.current
     var advisorRefresh by remember { mutableIntStateOf(0) }
+    var isAdvisorMeasuring by remember { mutableStateOf(false) }
     val device by produceState<DeviceProfile?>(null, advisorRefresh) {
-        value = DeviceProfiler.profile(context, forceProbe = advisorRefresh > 0)
+        isAdvisorMeasuring = true
+        try {
+            value = DeviceProfiler.profile(context, forceProbe = advisorRefresh > 0)
+        } finally {
+            isAdvisorMeasuring = false
+        }
     }
     val modelUsedAt by com.shounak.localmeshai.utils.ModelUsageStore.get(context).usedAt.collectAsState()
     val selectedTextModel by mainViewModel.selectedTextModelPath.collectAsState()
@@ -592,7 +601,9 @@ fun ModelManagerScreen(
 
     val itemFadeInSpec = if (areAnimationsDisabled) null else tween<Float>(durationMillis = 220)
     val itemFadeOutSpec = if (areAnimationsDisabled) null else tween<Float>(durationMillis = 180)
-    val itemPlacementSpec = if (areAnimationsDisabled) null else tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 260)
+    // Keep fade specs for filter/delete transitions, but disable LazyColumn placement animation
+    // so ModelItem cards stay glued to their section headers when Model Advisor expands/collapses.
+    val itemPlacementSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>? = null
 
     var isAddModelExpanded by rememberSaveable {
         mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
@@ -707,7 +718,32 @@ fun ModelManagerScreen(
                             device = device,
                             models = visibleAvailableModels,
                             onRemeasure = { advisorRefresh++ },
+                            isMeasuring = isAdvisorMeasuring,
                             huggingFaceToken = huggingFaceToken,
+                            onModelAction = { target ->
+                                when {
+                                    target.status == ModelStatus.Available && (target.localPath != null || target.isStorageImport) -> {
+                                        val targetPath = target.localPath ?: target.id
+                                        if (target.isMultimodal) {
+                                            mainViewModel.selectVisionModel(targetPath)
+                                        } else {
+                                            mainViewModel.selectTextModel(targetPath)
+                                        }
+                                        onGoToChat?.invoke()
+                                    }
+                                    target.status == ModelStatus.Blocked && target.localPath != null -> {
+                                        mainViewModel.tryModelAnyway(target.id)
+                                        onGoToChat?.invoke()
+                                    }
+                                    target.status == ModelStatus.Paused || target.status == ModelStatus.Failed -> {
+                                        mainViewModel.resumeDownload(target.id)
+                                    }
+                                    else -> {
+                                        securityGate?.request(target) { mainViewModel.startDownload(target.id) }
+                                            ?: mainViewModel.startDownload(target.id)
+                                    }
+                                }
+                            },
                             onOpenHfRepo = { repoId ->
                                 // Same path as typing the repo into Add model: prefill the Hugging Face
                                 // input, resolve it, and open the sheet on that result.
@@ -1383,7 +1419,16 @@ fun ModelManagerScreen(
             )
             .animateContentSize(
                 animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                else tween(durationMillis = animDuration)
+                else spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+            .liquidGlassTap(
+                interactionSource = addFabInteractionSource,
+                shape = addFabShape,
+                pressedScale = 0.92f,
+                sheenAlpha = 0.15f
             )
             .clickable(
                 interactionSource = addFabInteractionSource,
@@ -1423,14 +1468,20 @@ fun ModelManagerScreen(
                     else tween(durationMillis = animDuration)
                 ) + androidx.compose.animation.expandHorizontally(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                    else tween(durationMillis = animDuration)
+                    else spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 ),
                 exit = androidx.compose.animation.fadeOut(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
                     else tween(durationMillis = if (animDuration > 50) animDuration - 50 else 0)
                 ) + androidx.compose.animation.shrinkHorizontally(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                    else tween(durationMillis = if (animDuration > 50) animDuration - 50 else 0)
+                    else spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1501,150 +1552,191 @@ private fun ModelManagerFloatingTopBar(
     )
     val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
 
-    if (isSearchExpanded) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onCloseSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = AppIcons.ArrowBack,
-                    contentDescription = "Close search",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    var isSearchFocused by remember { mutableStateOf(false) }
 
+    androidx.compose.animation.AnimatedContent(
+        targetState = isSearchExpanded,
+        transitionSpec = {
+            if (reduceMotion) {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.snap()) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.snap())
+            } else {
+                (androidx.compose.animation.fadeIn(tween(180)) +
+                    androidx.compose.animation.scaleIn(
+                        initialScale = 0.88f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
+                    )) togetherWith
+                    (androidx.compose.animation.fadeOut(tween(120)) +
+                        androidx.compose.animation.scaleOut(targetScale = 0.92f))
+            }
+        },
+        modifier = modifier,
+        label = "model_manager_search_bar"
+    ) { searchOpen ->
+        if (searchOpen) {
+            val closeInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .clip(barShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, barShape)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxWidth()
+                    .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = AppIcons.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
                 Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(closeInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = closeInteraction, indication = null, onClick = onCloseSearch),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search models",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { keyboardController?.hide() }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
+                    Icon(
+                        imageVector = AppIcons.ArrowBack,
+                        contentDescription = "Close search",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Close,
-                            contentDescription = "Clear search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .bouncyFocusPop(isSearchFocused, focusedScale = 1.022f)
+                        .clip(barShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(
+                            1.dp,
+                            if (isSearchFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else borderColor,
+                            barShape
                         )
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Search,
+                        contentDescription = null,
+                        tint = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search models",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { keyboardController?.hide() }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { isSearchFocused = it.isFocused }
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = androidx.compose.animation.fadeIn(tween(120)) +
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.5f,
+                                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
+                            ),
+                        exit = androidx.compose.animation.fadeOut(tween(100)) +
+                            androidx.compose.animation.scaleOut(targetScale = 0.5f)
+                    ) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
-    } else {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        } else {
+            val backInteraction = remember { MutableInteractionSource() }
+            val searchInteraction = remember { MutableInteractionSource() }
+            Row(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = AppIcons.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(backInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = AppIcons.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .height(42.dp)
-                    .clip(barShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, barShape)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Model Manager",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clip(barShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, barShape)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Model Manager",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onOpenSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = AppIcons.Search,
-                    contentDescription = "Search models",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(searchInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = searchInteraction, indication = null, onClick = onOpenSearch),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Search,
+                        contentDescription = "Search models",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -1721,7 +1813,19 @@ private fun SearchAndFilterRow(
                 hazeState = hazeState,
                 modifier = Modifier.weight(1f)
             )
-            AnimatedVisibility(visible = hasActiveFilters) {
+            AnimatedVisibility(
+                visible = hasActiveFilters,
+                enter = androidx.compose.animation.fadeIn(tween(150)) +
+                    androidx.compose.animation.scaleIn(
+                        initialScale = 0.7f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ),
+                exit = androidx.compose.animation.fadeOut(tween(120)) +
+                    androidx.compose.animation.scaleOut(targetScale = 0.7f)
+            ) {
                 LiquidGlassButton(
                     onClick = {
                         onCategoryFilterChange(ModelCategoryFilter.All)
@@ -1890,7 +1994,7 @@ private fun NoModelsMatchCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(onClick = onClear) {
+            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = onClear) {
                 Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Clear filter")
@@ -2010,7 +2114,7 @@ private fun AccessCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onOpenTokenTutorial) {
+                com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = onOpenTokenTutorial) {
                     Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("How to create token")
@@ -2730,7 +2834,7 @@ fun ModelItem(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (classified?.isOpenSettingsAction == true && (onOpenSettingsWithTarget != null || onOpenSettings != null)) {
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
                                         if (onOpenSettingsWithTarget != null) {
                                             onOpenSettingsWithTarget.invoke("PROVIDERS")
@@ -2748,7 +2852,7 @@ fun ModelItem(
                                 }
                             }
                             if (classified?.isSendCrashReportAction == true) {
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
                                         val fullReport = CrashReportManager.recordModelCrash(
                                             context = context,
@@ -2836,7 +2940,7 @@ fun ModelItem(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(hdState.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { bonsaiGen.cancelHd512Download() }) {
+                                    com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { bonsaiGen.cancelHd512Download() }) {
                                         Text("Cancel", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
@@ -2849,12 +2953,17 @@ fun ModelItem(
                                     horizontalArrangement = Arrangement.End
                                 ) {
                                     if (is512Ready) {
-                                        OutlinedButton(onClick = { bonsaiGen.deleteHd512Graphs(bonsaiDir) }) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { bonsaiGen.deleteHd512Graphs(bonsaiDir) },
+                                            accentColor = MaterialTheme.colorScheme.error
+                                        ) {
                                             Text("Remove 512×512 HD", style = MaterialTheme.typography.labelSmall)
                                         }
                                     } else {
                                         val token = com.shounak.localmeshai.utils.AppSettings.getInstance(bonsaiContext).settings.collectAsState().value.huggingFaceToken
-                                        OutlinedButton(onClick = { bonsaiGen.startHd512AddonDownload(bonsaiDir, token) }) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { bonsaiGen.startHd512AddonDownload(bonsaiDir, token) }
+                                        ) {
                                             Text("Download 512×512 HD", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }

@@ -36,9 +36,9 @@ class SecurityGate {
     /** Null while the check is running. */
     internal var report by mutableStateOf<SecurityReport?>(null)
 
-    /** Runs [onApproved] directly for resumes (paused or partially downloaded); otherwise asks first. */
+    /** Runs [onApproved] directly for built-in catalog models or resumes; checks custom/user-added models first. */
     fun request(model: ModelInfo, onApproved: () -> Unit) {
-        if (model.status == ModelStatus.Paused || model.downloadedBytes > 0L) {
+        if (!model.isCustom || model.status == ModelStatus.Paused || model.downloadedBytes > 0L) {
             onApproved()
             return
         }
@@ -180,7 +180,7 @@ private fun SecurityCheckBody(
                 }
             if (explainerAvailable) {
                 when (explanation) {
-                    ExplainState.Idle -> TextButton(onClick = { onExplain(report) }) {
+                    ExplainState.Idle -> com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { onExplain(report) }) {
                         Text("Explain with on-device AI")
                     }
                     ExplainState.Running -> Text(
@@ -200,7 +200,7 @@ private fun SecurityCheckBody(
                             text = "Explanation unavailable: ${explanation.message}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        TextButton(onClick = { onExplain(report) }) {
+                        com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { onExplain(report) }) {
                             Text("Try again")
                         }
                     }

@@ -2,17 +2,108 @@ package com.shounak.localmeshai.ui.theme
 
 import android.app.Activity
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.launch
+
+/**
+ * Global Aurora Glass tap indication: replaces harsh circular Material ripples with a soft,
+ * vertical specular sheen wash that feels like tapping translucent glass.
+ */
+private data class SolusGlassIndication(private val isDark: Boolean) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        SolusGlassIndicationNode(interactionSource, isDark)
+
+    private class SolusGlassIndicationNode(
+        private val interactionSource: InteractionSource,
+        private val isDark: Boolean
+    ) : Modifier.Node(), DrawModifierNode {
+        private val sheen = Animatable(0f)
+
+        override fun onAttach() {
+            coroutineScope.launch {
+                val activePresses = mutableListOf<PressInteraction.Press>()
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            activePresses.add(interaction)
+                            launch {
+                                sheen.animateTo(
+                                    targetValue = if (isDark) 0.11f else 0.07f,
+                                    animationSpec = tween(durationMillis = 70),
+                                    block = { invalidateDraw() }
+                                )
+                            }
+                        }
+                        is PressInteraction.Release -> {
+                            activePresses.remove(interaction.press)
+                            if (activePresses.isEmpty()) {
+                                launch {
+                                    sheen.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = 190),
+                                        block = { invalidateDraw() }
+                                    )
+                                }
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            activePresses.remove(interaction.press)
+                            if (activePresses.isEmpty()) {
+                                launch {
+                                    sheen.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = 140),
+                                        block = { invalidateDraw() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            val alpha = sheen.value
+            if (alpha > 0.002f) {
+                val tint = if (isDark) Color.White else Color.Black
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            tint.copy(alpha = alpha),
+                            tint.copy(alpha = alpha * 0.35f)
+                        )
+                    )
+                )
+            }
+        }
+    }
+}
 
 private val DarkColorScheme = darkColorScheme(
     primary = AccentBlue,
@@ -91,6 +182,7 @@ private val ExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalMeshAITheme(
     darkTheme: Boolean = true,
@@ -139,12 +231,29 @@ fun LocalMeshAITheme(
         }
     }
 
+    val glassIndication = remember(darkTheme) { SolusGlassIndication(isDark = darkTheme) }
+    val glassRippleConfig = remember(darkTheme) {
+        RippleConfiguration(
+            color = if (darkTheme) Color.White else Color.Black,
+            rippleAlpha = RippleAlpha(
+                draggedAlpha = 0.08f,
+                focusedAlpha = 0.08f,
+                hoveredAlpha = 0.05f,
+                pressedAlpha = if (darkTheme) 0.09f else 0.06f
+            )
+        )
+    }
+
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
         shapes = ExpressiveShapes
     ) {
-        CompositionLocalProvider(LocalContentColor provides colorScheme.onSurface) {
+        CompositionLocalProvider(
+            LocalContentColor provides colorScheme.onSurface,
+            LocalIndication provides glassIndication,
+            LocalRippleConfiguration provides glassRippleConfig
+        ) {
             content()
         }
     }

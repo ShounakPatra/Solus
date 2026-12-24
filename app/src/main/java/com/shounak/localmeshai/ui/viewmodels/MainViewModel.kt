@@ -1260,6 +1260,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _initialSettingsSubMenu.value = null
     }
 
+    private val _pendingWorkflowLaunch = MutableStateFlow<com.shounak.localmeshai.features.PendingWorkflowLaunch?>(null)
+    val pendingWorkflowLaunch = _pendingWorkflowLaunch.asStateFlow()
+
+    fun queueWorkflowLaunch(workflow: com.shounak.localmeshai.features.WorkflowTemplate) {
+        _pendingWorkflowLaunch.value = com.shounak.localmeshai.features.PendingWorkflowLaunch(
+            id = System.nanoTime(),
+            title = workflow.title,
+            prompt = workflow.buildChatPrompt()
+        )
+        dismissSettings()
+    }
+
+    fun consumePendingWorkflowLaunch(id: Long) {
+        if (_pendingWorkflowLaunch.value?.id == id) {
+            _pendingWorkflowLaunch.value = null
+        }
+    }
+
     private val _pendingSharedChat = MutableStateFlow<com.shounak.localmeshai.data.SharedChatPayload?>(null)
     val pendingSharedChat = _pendingSharedChat.asStateFlow()
 

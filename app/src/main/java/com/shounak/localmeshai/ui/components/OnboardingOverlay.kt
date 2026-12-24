@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.shounak.localmeshai.utils.liquidGlassTap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -208,12 +209,6 @@ fun OnboardingOverlay(
 
                         // Primary CTA (Start chatting if starter is ready, Download starter if available, or Browse Models)
                         val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-                        val scale by animateFloatAsState(
-                            targetValue = if (isPressed) 0.96f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessLow),
-                            label = "btnScale"
-                        )
 
                         val starter = starterModelState
                         val canOneTapDownload = starter != null &&
@@ -233,8 +228,12 @@ fun OnboardingOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
-                                .scale(scale)
-                                .clip(RoundedCornerShape(26.dp))
+                                .liquidGlassTap(
+                                    interactionSource = interactionSource,
+                                    shape = RoundedCornerShape(26.dp),
+                                    pressedScale = 0.94f,
+                                    sheenAlpha = 0.16f
+                                )
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
@@ -276,11 +275,14 @@ fun OnboardingOverlay(
                         }
 
                         if (starterModelState != null) {
-                            TextButton(onClick = onGoToModels) {
+                            com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                onClick = onGoToModels,
+                                accentColor = Color(0xFF94A3B8)
+                            ) {
                                 Text(
                                     text = "Browse All Models in Model Manager",
                                     fontSize = 13.sp,
-                                    color = Color(0xFF94A3B8)
+                                    color = Color(0xFFCBD5E1)
                                 )
                             }
                         }
@@ -372,10 +374,14 @@ private fun StarterModelCard(
                         fontSize = 11.sp,
                         color = Color(0xFF7DD3FC)
                     )
-                    TextButton(onClick = onPauseDownload, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(AppIcons.Pause, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(14.dp))
+                    com.shounak.localmeshai.utils.SolusGlassTextButton(
+                        onClick = onPauseDownload,
+                        accentColor = Color(0xFF94A3B8),
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Icon(AppIcons.Pause, contentDescription = null, tint = Color(0xFFCBD5E1), modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Pause", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        Text("Pause", fontSize = 12.sp, color = Color(0xFFCBD5E1))
                     }
                 }
             }
@@ -391,9 +397,10 @@ private fun StarterModelCard(
                         color = if (model.status == ModelStatus.Failed) Color(0xFFFCA5A5) else Color(0xFFFDE68A),
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(
+                    com.shounak.localmeshai.utils.SolusGlassTextButton(
                         onClick = if (model.status == ModelStatus.Paused) onResumeDownload else onStartDownload,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        accentColor = Color(0xFF38BDF8),
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(if (model.status == ModelStatus.Paused) "Resume" else "Retry", fontSize = 12.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     }

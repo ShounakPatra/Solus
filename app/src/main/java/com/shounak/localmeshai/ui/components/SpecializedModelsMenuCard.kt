@@ -41,6 +41,7 @@ import com.shounak.localmeshai.models.ModelStatus
 import com.shounak.localmeshai.rag.RagManager
 import com.shounak.localmeshai.rag.embedding.EmbeddingModels
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
 import dev.chrisbanes.haze.HazeState
 
 /**
@@ -72,11 +73,12 @@ fun SpecializedModelsMenuCard(
     val isSearchInstalled = ragManager.embeddingEngine.algorithmId == searchSpec.id
 
     val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring(),
-        label = "menu_arrow_rotation"
+    val arrowRotation = SolusExpandMotion.chevronRotation(
+        expanded = isExpanded,
+        reduceMotion = reduceMotion,
+        label = "specialized_chevron_rotation"
     )
+    val headerInteractionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
 
     Card(
         modifier = modifier
@@ -96,7 +98,17 @@ fun SpecializedModelsMenuCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { isExpanded = !isExpanded }
+                    .liquidGlassTap(
+                        interactionSource = headerInteractionSource,
+                        shape = RoundedCornerShape(16.dp),
+                        pressedScale = 0.98f,
+                        sheenAlpha = 0.08f
+                    )
+                    .clickable(
+                        interactionSource = headerInteractionSource,
+                        indication = null,
+                        onClick = { isExpanded = !isExpanded }
+                    )
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -238,10 +250,9 @@ fun SpecializedModelsMenuCard(
             }
 
             // Expandable Content: Document Search, TinyVoca, Voice STT & Image Generation Cards
-            AnimatedVisibility(
-                visible = isExpanded,
-                enter = if (reduceMotion) fadeIn(androidx.compose.animation.core.snap()) else expandVertically() + fadeIn(),
-                exit = if (reduceMotion) fadeOut(androidx.compose.animation.core.snap()) else shrinkVertically() + fadeOut()
+            SolusExpandableSection(
+                expanded = isExpanded,
+                reduceMotion = reduceMotion
             ) {
                 Column(
                     modifier = Modifier

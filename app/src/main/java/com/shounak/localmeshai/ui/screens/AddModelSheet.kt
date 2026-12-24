@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -155,10 +157,34 @@ fun AddModelSheet(
         }
     ) {
         com.shounak.localmeshai.ui.components.ApplyDialogBackdropBlur()
+        val sheetReduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+        var sheetContentVisible by remember { mutableStateOf(sheetReduceMotion) }
+        LaunchedEffect(Unit) { sheetContentVisible = true }
+        val sheetContentScale by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (sheetContentVisible) 1f else 0.94f,
+            animationSpec = if (sheetReduceMotion) androidx.compose.animation.core.snap() else spring(
+                dampingRatio = 0.62f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "add_model_sheet_scale"
+        )
+        val sheetContentOffsetY by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (sheetContentVisible) 0.dp else 22.dp,
+            animationSpec = if (sheetReduceMotion) androidx.compose.animation.core.snap() else spring(
+                dampingRatio = 0.62f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "add_model_sheet_offset"
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight()
+                .graphicsLayer {
+                    scaleX = sheetContentScale
+                    scaleY = sheetContentScale
+                    translationY = sheetContentOffsetY.toPx()
+                }
                 .glassEffect(
                     hazeState = hazeState,
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -219,15 +245,35 @@ fun AddModelSheet(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                Box(
+                androidx.compose.animation.AnimatedContent(
+                    targetState = selectedTabIndex,
+                    transitionSpec = {
+                        if (sheetReduceMotion) {
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.snap()) togetherWith
+                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.snap())
+                        } else {
+                            val dir = if (targetState > initialState) 1 else -1
+                            (androidx.compose.animation.slideInHorizontally(
+                                initialOffsetX = { it / 5 * dir },
+                                animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow)
+                            ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))) togetherWith
+                                (androidx.compose.animation.slideOutHorizontally(
+                                    targetOffsetX = { -it / 6 * dir },
+                                    animationSpec = spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMedium)
+                                ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(130)))
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(animationSpec = if (com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion) androidx.compose.animation.core.snap() else spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        ))
-                ) {
-                    when (selectedTabIndex) {
+                        .animateContentSize(
+                            animationSpec = if (sheetReduceMotion) androidx.compose.animation.core.snap() else spring(
+                                dampingRatio = 0.68f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
+                    label = "add_model_tab_content"
+                ) { tabIdx ->
+                    when (tabIdx) {
                         0 -> PhoneImportSection(
                             mainViewModel = mainViewModel,
                             sheetSessionId = sheetSessionId,
@@ -368,9 +414,10 @@ private fun PhoneImportSection(
                     val details = effectiveError.sanitizedDetails
                     if (!details.isNullOrBlank()) {
                         var showDetails by rememberSaveable(effectiveError) { mutableStateOf(false) }
-                        TextButton(
+                        com.shounak.localmeshai.utils.SolusGlassTextButton(
                             onClick = { showDetails = !showDetails },
-                            contentPadding = PaddingValues(0.dp)
+                            accentColor = MaterialTheme.colorScheme.error,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = if (showDetails) "Hide details" else "Details",
@@ -520,7 +567,7 @@ private fun HuggingFaceImportSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (repositoryDownloadStates.values.any { it.description == "Queued" || it.description.startsWith("Downloading") }) {
-            TextButton(onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) }) {
+            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) }) {
                 Text("Cancel repository downloads")
             }
         }
@@ -633,7 +680,7 @@ private fun HuggingFaceImportSection(
 
                         if (state.isAuthError) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(
+                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                 onClick = { mainViewModel.openSettings(false) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
@@ -675,8 +722,8 @@ private fun HuggingFaceImportSection(
                         OutlinedTextField(value = fileFilter, onValueChange = { fileFilter = it },
                             label = { Text("Filter files") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TextButton(onClick = { mainViewModel.selectAllHfFiles(true) }, enabled = !isSubmittingVariant) { Text("Select all files") }
-                            TextButton(onClick = { mainViewModel.selectAllHfFiles(false) }, enabled = !isSubmittingVariant) { Text("Clear selection") }
+                            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(true) }, enabled = !isSubmittingVariant) { Text("Select all files") }
+                            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(false) }, enabled = !isSubmittingVariant) { Text("Clear selection") }
                         }
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             filtered.forEach { file ->
@@ -709,7 +756,7 @@ private fun HuggingFaceImportSection(
                                         download?.let { Text(it.description, style = MaterialTheme.typography.labelSmall) }
                                     }
                                     download?.localPath?.let { path ->
-                                        TextButton(onClick = { com.shounak.localmeshai.utils.AttachmentViewerUtils.openFileInExternalViewer(context, java.io.File(path)) }) { Text("Open") }
+                                        com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.AttachmentViewerUtils.openFileInExternalViewer(context, java.io.File(path)) }) { Text("Open") }
                                     }
                                 }
                             }
@@ -737,8 +784,11 @@ private fun HuggingFaceImportSection(
                                 else "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}")
                         }
                         if (plan.models.isNotEmpty()) {
-                            OutlinedButton(onClick = { actionError = null; mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId, filesOnly = true) },
-                                enabled = selectedPaths.isNotEmpty() && !isSubmittingVariant, modifier = Modifier.fillMaxWidth()) {
+                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                onClick = { actionError = null; mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId, filesOnly = true) },
+                                enabled = selectedPaths.isNotEmpty() && !isSubmittingVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Text("Save files only (no model import)")
                             }
                         }
@@ -902,21 +952,35 @@ private fun DirectDownloadFallbackCard(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onTypeChange(ModelType.Text) },
-                    enabled = !isSubmitting,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    colors = if (directType == ModelType.Text) ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)) else ButtonDefaults.outlinedButtonColors()
-                ) {
-                    Text("Text (LLM)")
+                if (directType == ModelType.Text) {
+                    com.shounak.localmeshai.utils.SolusGlassFilledButton(
+                        onClick = { onTypeChange(ModelType.Text) },
+                        enabled = !isSubmitting,
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Text (LLM)") }
+                } else {
+                    com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                        onClick = { onTypeChange(ModelType.Text) },
+                        enabled = !isSubmitting,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Text (LLM)") }
                 }
-                OutlinedButton(
-                    onClick = { onTypeChange(ModelType.Vision) },
-                    enabled = !isSubmitting,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    colors = if (directType == ModelType.Vision) ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)) else ButtonDefaults.outlinedButtonColors()
-                ) {
-                    Text("Vision / Multimodal")
+                if (directType == ModelType.Vision) {
+                    com.shounak.localmeshai.utils.SolusGlassFilledButton(
+                        onClick = { onTypeChange(ModelType.Vision) },
+                        enabled = !isSubmitting,
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Vision / Multimodal") }
+                } else {
+                    com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                        onClick = { onTypeChange(ModelType.Vision) },
+                        enabled = !isSubmitting,
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Vision / Multimodal") }
                 }
             }
 

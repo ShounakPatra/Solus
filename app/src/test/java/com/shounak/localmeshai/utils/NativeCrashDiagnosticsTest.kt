@@ -178,4 +178,32 @@ class NativeCrashDiagnosticsTest {
         assertEquals(AnrTraceParser.ANR_SIGNAL_LABEL, tombstonePath.signal)
         assertEquals("", tombstonePath.crashingLibrary)
     }
+
+    @Test
+    fun `sanitize redacts secrets paths URIs and IPs while preserving so basenames`() {
+        val cases = listOf(
+            "HF token hf_AbCdEfGhIjKlMnOpQrStUvWxYz1234" to ("hf_AbCdEfGhIjKlMnOpQrStUvWxYz1234" to "hf_***REDACTED***"),
+            "Local token solus-AbCdEf1234567890_xyz" to ("solus-AbCdEf1234567890_xyz" to "solus-***REDACTED***"),
+            "Tavily tvly-AbCdEf1234567890_xyz" to ("tvly-AbCdEf1234567890_xyz" to "tvly-***REDACTED***"),
+            "Brave BSAAbCdEf1234567890_xyz" to ("BSAAbCdEf1234567890_xyz" to "BSA***REDACTED***"),
+            "OpenAI sk-AbCdEf1234567890_xyz" to ("sk-AbCdEf1234567890_xyz" to "sk-***REDACTED***"),
+            "Google AIzaSyA12345678901234567890123456789012" to ("AIzaSyA12345678901234567890123456789012" to "AIza***REDACTED***"),
+            "Authorization: Bearer abcdef1234567890.token" to ("abcdef1234567890.token" to "Bearer ***REDACTED***"),
+            "Open /data/user/0/com.shounak.localmeshai/files/secret.json" to ("/data/user/0/com.shounak.localmeshai/files/secret.json" to "[REDACTED_APP_PATH]"),
+            "Load /storage/emulated/0/Download/private-model.gguf" to ("/storage/emulated/0/Download/private-model.gguf" to "[REDACTED_PATH]"),
+            "Uri content://com.android.providers.downloads/document/42" to ("content://com.android.providers.downloads/document/42" to "[REDACTED_URI]"),
+            "Host 192.168.1.42 refused" to ("192.168.1.42" to "***.***.***.***"),
+            "Home /home/alice/secrets.env" to ("/home/alice/secrets.env" to "[REDACTED_HOME_PATH]")
+        )
+        for ((input, expectation) in cases) {
+            val (secret, marker) = expectation
+            val sanitized = CrashLogSanitizer.sanitize(input)
+            assertFalse("Secret leaked for input=$input -> $sanitized", sanitized.contains(secret))
+            assertTrue("Expected marker $marker in $sanitized", sanitized.contains(marker))
+        }
+
+        val soSanitized = CrashLogSanitizer.sanitize("in /data/app/~~xyz==/com.shounak.localmeshai/lib/arm64/libsolus_llama.so (decode+12)")
+        assertTrue("Expected .so basename preserved in $soSanitized", soSanitized.contains("libsolus_llama.so"))
+        assertFalse("Expected directory path stripped in $soSanitized", soSanitized.contains("/data/app/~~xyz=="))
+    }
 }

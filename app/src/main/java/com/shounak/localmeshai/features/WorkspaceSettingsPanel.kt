@@ -72,34 +72,10 @@ fun WorkspaceBackupSection(hazeState: HazeState) {
         if (uri != null) runOperation { WorkspaceBackup(context).export(uri, includeAttachments) }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUri = uri }
-    val appSettings = com.shounak.localmeshai.utils.AppSettings.getInstance(context)
-    val settingsData by appSettings.settings.collectAsState()
 
     SettingsCategory(title = "🗂 Backup & Import", hazeState = hazeState) {
         Text("Back up chats, memories and settings. Model weights, access tokens and document indexes are excluded.", style = MaterialTheme.typography.bodySmall)
         Text("Backups contain private conversations. Choose a location you trust.", style = MaterialTheme.typography.bodySmall)
-        SettingsSwitchRow(
-            title = "Automatic Chat Backup",
-            subtitle = "Saves chats to Documents/Solus/${com.shounak.localmeshai.data.ChatBackupManager.BACKUP_FILE_NAME} when you leave the app, and restores them if chat history is empty",
-            checked = settingsData.enableAutoChatBackup,
-            onCheckedChange = { enabled ->
-                appSettings.updateSettings { it.copy(enableAutoChatBackup = enabled) }
-            },
-            enabled = !working
-        )
-        if (settingsData.enableAutoChatBackup) {
-            val autoState by com.shounak.localmeshai.data.ChatBackupManager.backupState.collectAsState()
-            val lastMs = remember(autoState) { com.shounak.localmeshai.data.ChatBackupManager.lastBackupMs(context) }
-            val autoLine = when (val s = autoState) {
-                is com.shounak.localmeshai.models.state.ChatBackupState.BackingUp -> "Backing up chats…"
-                is com.shounak.localmeshai.models.state.ChatBackupState.Restoring -> "Restoring chats from automatic backup…"
-                is com.shounak.localmeshai.models.state.ChatBackupState.RestoreSuccess -> "Chats restored from automatic backup"
-                is com.shounak.localmeshai.models.state.ChatBackupState.Failed -> s.error
-                else -> if (lastMs > 0L) "Last automatic backup: " + android.text.format.DateUtils.getRelativeTimeSpanString(lastMs) else "No automatic backup yet. It runs when you leave the app."
-            }
-            Text(autoLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         SettingsSwitchRow(
             title = "Include available attachments",
             subtitle = "Add available photos, audio and documents to the backup",
@@ -262,7 +238,6 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
     val preferences = WorkspacePreferences.get(ctx)
     var selectedId by remember { mutableStateOf(models.first().id) }
     val selected = models.firstOrNull { it.id == selectedId } ?: models.first()
-    var menu by remember { mutableStateOf(false) }
     var system by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).systemPrompt) }
     var context by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).contextTokens?.toString().orEmpty()) }
     var temperature by remember(selectedId) { mutableStateOf(preferences.profile(selectedId).temperature?.toString().orEmpty()) }
@@ -332,25 +307,19 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                 }
 
                 // Model Selector Button with Dropdown
+                val modelMenu = com.shounak.localmeshai.utils.rememberDropdownToggle()
                 Box {
                     SettingsGlassAction(
                         label = selected.name,
                         icon = AppIcons.ExpandMore,
                         hazeState = hazeState,
-                        onClick = { menu = true }
+                        onClick = { modelMenu.toggle() }
                     )
-                    DropdownMenu(
-                        expanded = menu,
-                        onDismissRequest = { menu = false },
-                        modifier = Modifier
-                            .heightIn(max = 260.dp)
-                            .glassEffect(
-                                hazeState = hazeState,
-                                shape = RoundedCornerShape(16.dp),
-                                blurRadius = 24.dp,
-                                tintColor = colors.surfaceContainerHigh.copy(alpha = 0.85f),
-                                borderAlpha = 0.40f
-                            )
+                    com.shounak.localmeshai.utils.GlassDropdownMenu(
+                        expanded = modelMenu.expanded,
+                        onDismissRequest = { modelMenu.dismiss() },
+                        hazeState = hazeState,
+                        modifier = Modifier.heightIn(max = 260.dp)
                     ) {
                         models.sortedBy { it.name }.forEach { model ->
                             DropdownMenuItem(
@@ -363,7 +332,7 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                                 },
                                 onClick = {
                                     selectedId = model.id
-                                    menu = false
+                                    modelMenu.close()
                                     error = null
                                 }
                             )

@@ -336,9 +336,9 @@ object SettingsSearchIndex {
         // ==========================================
         SearchableSetting(
             id = "agent_tool_calling",
-            title = "Tool Calling (Experimental)",
+            title = "Tool Calling",
             subtitle = "Calculator, local date/time, and document search tools for compatible LiteRT and GGUF models",
-            keywords = "tools tool calling experimental calculator time function calling agent capabilities skills execution functions",
+            keywords = "tools tool calling calculator time function calling agent capabilities skills execution functions",
             category = "AGENT > Agent & Tools",
             targetSubMenu = SettingsSubMenu.AGENT_TOOLS
         ),
@@ -381,48 +381,40 @@ object SettingsSearchIndex {
         SearchableSetting(
             id = "workflow_autonomous_pipelines",
             title = "Workflows & Automations",
-            subtitle = "Automated multi-step pipelines and autonomous agent tasks",
-            keywords = "workflows automation pipelines multi-step agent autonomous chain execution recipe upcoming orchestrate",
+            subtitle = "One-tap multi-step prompt pipelines saved offline on your device",
+            keywords = "workflows automation pipelines multi-step agent prompt templates recipe run chat orchestrate",
             category = "AGENT > Workflows",
             targetSubMenu = SettingsSubMenu.WORKFLOWS
         ),
         SearchableSetting(
-            id = "workflow_chained_execution",
-            title = "Chained Model Execution",
-            subtitle = "Pipe inputs and outputs across multiple on-device models",
-            keywords = "chained model execution pipe multi-model extract elaborate pipeline workflow sequential",
+            id = "workflow_deep_research",
+            title = "Deep Research & Verify Workflow",
+            subtitle = "Break a topic into sub-questions, verify facts with tools, and produce a concise brief",
+            keywords = "deep research verify workflow pipeline facts summary tools",
             category = "AGENT > Workflows",
             targetSubMenu = SettingsSubMenu.WORKFLOWS
         ),
         SearchableSetting(
-            id = "workflow_batch_documents",
-            title = "Batch Document Automations",
-            subtitle = "Ingest entire directories of PDFs or notes to summarize, classify, index",
-            keywords = "batch document automations pdf notes summarize classify index directory bulk folders ingest",
+            id = "workflow_code_review",
+            title = "Code Review & Fix Plan Workflow",
+            subtitle = "Audit code for bugs, security risks, and edge cases with minimal patch steps",
+            keywords = "code review bug audit security fix plan workflow",
             category = "AGENT > Workflows",
             targetSubMenu = SettingsSubMenu.WORKFLOWS
         ),
         SearchableSetting(
-            id = "workflow_multi_tool_pipelines",
-            title = "Multi-Tool Agent Pipelines",
-            subtitle = "Orchestrate multi-step tasks with Python/JSON recipes, web validation, and memory updates",
-            keywords = "multi-tool agent pipelines python json recipes web verification routines tasks complex",
+            id = "workflow_document_digest",
+            title = "Document Digest (RAG) Workflow",
+            subtitle = "Extract summaries, dates, metrics, and action items from your local Knowledge Base",
+            keywords = "document digest rag pdf notes summarize workflow knowledge base",
             category = "AGENT > Workflows",
             targetSubMenu = SettingsSubMenu.WORKFLOWS
         ),
         SearchableSetting(
-            id = "workflow_triggers",
-            title = "Scheduled & Conditional Triggers",
-            subtitle = "Run maintenance, memory consolidation, or news aggregation workflows on schedule or while charging",
-            keywords = "scheduled conditional triggers automation background maintenance timer battery charging cron recurring",
-            category = "AGENT > Workflows",
-            targetSubMenu = SettingsSubMenu.WORKFLOWS
-        ),
-        SearchableSetting(
-            id = "workflow_suggest_feature",
-            title = "Suggest a Workflow / Automation",
-            subtitle = "Submit workflow or automation feature proposal directly to the repository",
-            keywords = "suggest workflow proposal feature request automation idea feedback github submit create",
+            id = "workflow_custom_builder",
+            title = "Create Custom Workflow",
+            subtitle = "Build, pin, duplicate, edit, and run your own offline multi-step workflow recipes",
+            keywords = "create custom workflow builder edit duplicate pin save offline",
             category = "AGENT > Workflows",
             targetSubMenu = SettingsSubMenu.WORKFLOWS
         ),
@@ -707,10 +699,10 @@ object SettingsSearchIndex {
             targetSubMenu = SettingsSubMenu.BACKUP
         ),
         SearchableSetting(
-            id = "backup_automatic_chat",
-            title = "Automatic Chat Backup & Attachments",
-            subtitle = "Automatically back up chats on change and optionally include photos, audio, and documents",
-            keywords = "automatic chat backup auto restore include attachments photos audio documents",
+            id = "backup_include_attachments",
+            title = "Include Backup Attachments",
+            subtitle = "Optionally include available photos, audio, and documents in exported backups",
+            keywords = "backup include attachments photos audio documents export",
             category = "DATA > Backup & Import",
             targetSubMenu = SettingsSubMenu.BACKUP
         ),

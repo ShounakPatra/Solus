@@ -48,7 +48,22 @@ data class RepoFile(
             val lower = fileName.lowercase(Locale.ROOT)
             return lower.contains("mmproj") || lower.contains("projector")
         }
+
+    /** True for non-standalone adapter/helper GGUFs (LoRA, QLoRA, DoRA, imatrix, ControlNet, etc.). */
+    val isAdapterOrHelper: Boolean
+        get() {
+            if (!isGguf) return false
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val lowerPath = path.lowercase(Locale.ROOT)
+            return ADAPTER_HELPER_REGEX.containsMatchIn(lowerName) ||
+                ADAPTER_PATH_REGEX.containsMatchIn(lowerPath)
+        }
 }
+
+private val ADAPTER_HELPER_REGEX =
+    Regex("""(?:^|[\-_\.\s])(?:lora|qlora|dora|loha|lokr|adapter|imatrix|controlnet|draft)(?:$|[\-_\.\s])""")
+private val ADAPTER_PATH_REGEX =
+    Regex("""/(?:lora|loras|adapter|adapters|controlnet|imatrix)/""")
 
 enum class HfInputKind {
     REPOSITORY,
@@ -401,7 +416,7 @@ object HuggingFaceModelResolver {
     fun groupVariants(repoInfo: ResolvedRepoInfo): List<ModelVariant> {
         val ggufFiles = repoInfo.files.filter { it.isGguf }
         val projectors = ggufFiles.filter { it.isProjector }
-        val nonProjectors = ggufFiles.filter { !it.isProjector }
+        val nonProjectors = ggufFiles.filter { !it.isProjector && !it.isAdapterOrHelper }
 
         val variants = mutableListOf<ModelVariant>()
 

@@ -48,7 +48,7 @@ internal class KeystoreTokenCipher : TokenCipher {
 /** One encrypted, non-portable token; legacy plaintext is removed only after a committed write. */
 internal class HuggingFaceTokenStore(
     private val prefs: SharedPreferences,
-    private val cipher: TokenCipher = KeystoreTokenCipher()
+    internal val cipher: TokenCipher = KeystoreTokenCipher()
 ) {
     @Synchronized fun read(): String {
         // A device/key failure must not crash startup or delete the recoverable ciphertext.
@@ -83,5 +83,38 @@ internal class HuggingFaceTokenStore(
         const val ENCRYPTED = "hf_token_encrypted_v1"
         const val LEGACY_SETTINGS = "hf_read_token"
         const val LEGACY_DOWNLOAD = "hugging_face_read_token"
+    }
+}
+
+/** Encrypted preference helper with safe legacy-plaintext migration. */
+internal class EncryptedPrefStore(
+    private val prefs: SharedPreferences,
+    private val encryptedKey: String,
+    private val legacyKey: String,
+    private val cipher: TokenCipher = KeystoreTokenCipher()
+) {
+    @Synchronized fun read(defaultValue: String = ""): String {
+        return runCatching {
+            if (prefs.contains(encryptedKey)) {
+                val value = cipher.decrypt(prefs.getString(encryptedKey, "").orEmpty())
+                if (prefs.contains(legacyKey)) {
+                    prefs.edit().remove(legacyKey).commit()
+                }
+                value
+            } else if (prefs.contains(legacyKey)) {
+                val legacy = prefs.getString(legacyKey, defaultValue).orEmpty()
+                if (legacy.isNotEmpty()) write(legacy)
+                legacy
+            } else {
+                defaultValue
+            }
+        }.getOrDefault(defaultValue)
+    }
+
+    @Synchronized fun write(value: String) {
+        val encrypted = cipher.encrypt(value)
+        check(prefs.edit().putString(encryptedKey, encrypted).remove(legacyKey).commit()) {
+            "Could not persist encrypted setting"
+        }
     }
 }

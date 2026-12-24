@@ -32,40 +32,49 @@ There are many ways you can contribute to Solus:
 
 Ensure you have the following installed on your development machine:
 
-- **Android Studio:** A version compatible with the configured Android Gradle Plugin (`9.4.1`).
+- **Android Studio:** A version compatible with the configured Android Gradle Plugin (`9.5.3`).
 - **Gradle JVM:** Use Android Studio's bundled JBR. Kotlin and Java bytecode target Java 17; that target is separate from the JVM running Gradle.
-- **Android SDK:** API Level 37 (`compileSdk = 37`, `targetSdk = 37`, `minSdk = 30` / Android 11).
+- **Android SDK:** API Level 37 (`compileSdk = 37`, `targetSdk = 37`, `minSdk = 30` / Android 11). Run `bash tools/install-android-sdk.sh` on headless Linux environments to install the required SDK, NDK, and CMake packages.
 - **Android NDK:** `28.2.13676358`, as pinned in `app/build.gradle.kts`.
 - **CMake:** `3.22.1`.
-- **Gradle:** Use the checked-in `9.8.2` wrapper; do not substitute a global Gradle installation.
+- **Gradle:** Use the checked-in `9.9.2` wrapper; do not substitute a global Gradle installation.
 - **Git:** Latest version.
-- **Rust:** Install the `aarch64-linux-android` target for the Candle runtime. See [portable models](docs/portable-models.md) and the platform build helpers in `tools/`.
+- **Rust:** `1.90.0` with the `aarch64-linux-android` target (`rustup target add aarch64-linux-android`). The `buildCandleAndroid` Gradle task invokes Cargo automatically during `assembleDebug` / `assembleRelease`. See [portable models](docs/portable-models.md) and the platform build helpers in `tools/`.
 
 Adjust Gradle and native build parallelism to suit your machine. Do not delete build outputs or native toolchains while another build is active.
 
 ### Setup Instructions
 
-1. **Fork the Repository:** Click the **Fork** button at the top right of [ShounakPatra/Solus](https://github.com/ShounakPatra/Solus).
-2. **Clone your Fork:**
+1. **Fork & Clone (including nested `ggml` submodule):**
    ```bash
    git clone https://github.com/YOUR-USERNAME/Solus.git
    cd Solus
+   git submodule update --init --depth 1
+   git -C app/src/main/cpp/third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
    ```
-3. **Open in Android Studio:**
+   On a fresh Linux host without Android Studio, also run `bash tools/install-android-sdk.sh` and ensure `RUSTUP_TOOLCHAIN=1.90.0` has `aarch64-linux-android` installed.
+
+2. **Open in Android Studio:**
    - Launch Android Studio and select **Open**.
    - Navigate to the cloned `Solus` directory and let Gradle sync.
 
 Keep `local.properties`, `keystore.properties`, signing keys, header dumps, and diagnostic logs out of commits. Signing a release requires your own signing configuration.
 
-4. **Build Debug APK via CLI:**
+3. **Build Debug APK via CLI:**
    ```bash
    ./gradlew assembleDebug
    ```
 
-5. **Run Unit Tests:**
+4. **Run Unit Tests:**
    ```bash
    ./gradlew testDebugUnitTest
    ```
+
+5. **Run Instrumentation Tests (on a connected `arm64-v8a` device or emulator):**
+   ```bash
+   ./gradlew connectedDebugAndroidTest
+   ```
+   (CI compiles these via `./gradlew assembleDebugAndroidTest` without a device. External-weight tests guard with `assumeTrue`.)
 
 ---
 
@@ -124,7 +133,7 @@ When filing an issue on [Solus Issues](https://github.com/ShounakPatra/Solus/iss
 
 - **Use the Search Function:** Check if the issue has already been reported.
 - **Provide Environment Details:**
-  - Installed app version and version code (current version: `6.0.5`, code `11`)
+  - Installed app version and version code (current version: `7.1.0`, code `17`)
   - Device Model & SoC (e.g., MediaTek Dimensity 7050, Snapdragon 8 Gen 2)
   - Installed RAM (e.g., 8 GB, 12 GB)
   - Android OS Version (Android 13, 14, 15, 16, 17)

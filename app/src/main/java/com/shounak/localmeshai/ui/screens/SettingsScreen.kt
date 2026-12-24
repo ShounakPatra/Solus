@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +88,10 @@ import com.shounak.localmeshai.utils.DeviceUtils
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,8 +106,8 @@ enum class SettingsSubMenu(val title: String, val subtitle: String) {
     PERSONAS("Personas", "System prompt persona presets"),
     MEMORY("Persistent Memory", "Long-term memories and facts across chats"),
     ACCESSIBILITY("Accessibility", "Motion reduction and touch targets"),
-    AGENT_TOOLS("Agent & Tools", "Experimental tool calling and skills"),
-    WORKFLOWS("Workflows (Upcoming)", "Automated multi-step pipelines and autonomous agent tasks"),
+    AGENT_TOOLS("Agent & Tools", "Tool calling and skills for compatible models"),
+    WORKFLOWS("Workflows", "Multi-step prompt pipelines & one-tap automations"),
     RAG("Knowledge Base (RAG)", "Offline document search and neural embeddings"),
     TELEMETRY("Telemetry & Thermal Guard", "Generation speed, battery temp and RAM free"),
     ENGINE("On-Device Engine", "Hardware backend, GPU acceleration and speed tuning"),
@@ -323,11 +328,26 @@ fun SettingsDialog(
             ) {
                 // Top Bar
                 if (isSearchActive) {
+                    var settingsSearchFocused by remember { mutableStateOf(false) }
+                    var searchRowVisible by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { searchRowVisible = true }
+                    val searchRowScale by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (searchRowVisible) 1f else 0.90f,
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.60f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                        ),
+                        label = "settings_search_row_scale"
+                    )
                     // Search Active Top Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 14.dp),
+                            .padding(bottom = 14.dp)
+                            .graphicsLayer {
+                                scaleX = searchRowScale
+                                scaleY = searchRowScale
+                            },
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -358,7 +378,17 @@ fun SettingsDialog(
                                 Icon(AppIcons.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
                             },
                             trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
+                                AnimatedVisibility(
+                                    visible = searchQuery.isNotEmpty(),
+                                    enter = fadeIn(tween(120)) + scaleIn(
+                                        initialScale = 0.5f,
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = 0.55f,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                        )
+                                    ),
+                                    exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.5f)
+                                ) {
                                     IconButton(onClick = { searchQuery = "" }) {
                                         Icon(AppIcons.Close, contentDescription = "Clear search", tint = colors.onSurfaceVariant)
                                     }
@@ -368,7 +398,9 @@ fun SettingsDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp)
-                                .focusRequester(searchFocusRequester),
+                                .bouncyFocusPop(settingsSearchFocused, focusedScale = 1.022f)
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { settingsSearchFocused = it.isFocused },
                             shape = RoundedCornerShape(16.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = colors.surfaceContainerLow.copy(alpha = 0.65f),
@@ -606,20 +638,33 @@ fun SettingsDialog(
                             }
                         }
                     } else {
+                        val settingsReduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
                         AnimatedContent(
                             targetState = currentSubMenu,
                             modifier = Modifier.fillMaxSize(),
                             transitionSpec = {
-                                if (targetState != null && initialState == null) {
-                                    // Opening a submenu: slide in from right, fade in
-                                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(280)) + fadeIn(tween(220)))
-                                        .togetherWith(slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = tween(280)) + fadeOut(tween(160)))
+                                if (settingsReduceMotion) {
+                                    fadeIn(androidx.compose.animation.core.snap()).togetherWith(fadeOut(androidx.compose.animation.core.snap()))
+                                } else if (targetState != null && initialState == null) {
+                                    (slideInHorizontally(
+                                        initialOffsetX = { it },
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                        )
+                                    ) + fadeIn(tween(200)))
+                                        .togetherWith(slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = tween(220)) + fadeOut(tween(140)))
                                 } else if (targetState == null && initialState != null) {
-                                    // Closing submenu / returning to main menu: slide in from left, fade in
-                                    (slideInHorizontally(initialOffsetX = { -it / 4 }, animationSpec = tween(280)) + fadeIn(tween(220)))
-                                        .togetherWith(slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(280)) + fadeOut(tween(160)))
+                                    (slideInHorizontally(
+                                        initialOffsetX = { -it / 4 },
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                        )
+                                    ) + fadeIn(tween(200)))
+                                        .togetherWith(slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(220)) + fadeOut(tween(140)))
                                 } else {
-                                    fadeIn(tween(180)).togetherWith(fadeOut(tween(180)))
+                                    fadeIn(tween(160)).togetherWith(fadeOut(tween(140)))
                                 }
                             },
                             label = "settings_menu_navigation_anim"
@@ -771,10 +816,13 @@ fun SettingsDialog(
                                     onClick = { currentSubMenu = SettingsSubMenu.RAG }
                                 )
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
+                                val workflowCount by remember(context) {
+                                    com.shounak.localmeshai.features.WorkflowStore.getInstance(context).workflows
+                                }.collectAsState()
                                 SettingsNavRow(
                                     title = "Workflows",
-                                    subtitle = "Multi-step autonomous agent pipelines",
-                                    trailingValue = "Upcoming",
+                                    subtitle = "One-tap multi-step prompt pipelines",
+                                    trailingValue = "${workflowCount.size} ready",
                                     icon = AppIcons.AccountTree,
                                     iconTint = Color(0xFFAB47BC),
                                     onClick = { currentSubMenu = SettingsSubMenu.WORKFLOWS }
@@ -1123,12 +1171,15 @@ fun SettingsDialog(
                                 SettingsSubMenu.AGENT_TOOLS -> {
                                     SettingsCategory(title = "Agent & Tool Execution", hazeState = hazeState) {
                                         SettingsSwitchRow(
-                                            title = "Tool calling (experimental)",
-                                            subtitle = "Calculator, local date/time and enabled document search for compatible LiteRT-LM and GGUF models. Changes apply to your next message.",
+                                            title = "Tool calling",
+                                            subtitle = "Always available for compatible LiteRT-LM and GGUF models (calculator, date/time, skills, and enabled document search). Changes apply to your next message.",
                                             checked = settingsData.enableToolCalling,
                                             onCheckedChange = { enabled -> appSettings.updateSettings { it.copy(enableToolCalling = enabled) } }
                                         )
-                                        OutlinedButton(onClick = { showToolSkills = true }, modifier = Modifier.fillMaxWidth()) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { showToolSkills = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
                                             Text("Manage tool skills")
                                         }
                                     }
@@ -1136,172 +1187,12 @@ fun SettingsDialog(
                                 }
 
                                 SettingsSubMenu.WORKFLOWS -> {
-                                    val workflowPurple = Color(0xFFAB47BC)
-                                    val lightPurple = Color(0xFFE1BEE7)
-                                    SettingsCategory(title = "Workflows & Automations", hazeState = hazeState) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .glassEffect(
-                                                    hazeState = hazeState,
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    blurRadius = 24.dp,
-                                                    tintColor = colors.surfaceContainerHigh.copy(alpha = 0.55f),
-                                                    borderAlpha = 0.35f
-                                                )
-                                                .padding(18.dp)
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(46.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(workflowPurple.copy(alpha = 0.16f))
-                                                            .border(
-                                                                1.dp,
-                                                                workflowPurple.copy(alpha = 0.40f),
-                                                                RoundedCornerShape(14.dp)
-                                                            ),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = AppIcons.AccountTree,
-                                                            contentDescription = null,
-                                                            tint = Color(0xFFCE93D8),
-                                                            modifier = Modifier.size(24.dp)
-                                                        )
-                                                    }
-
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = "Workflows",
-                                                                style = MaterialTheme.typography.titleMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = colors.onSurface,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f, fill = false)
-                                                            )
-                                                            Spacer(modifier = Modifier.width(8.dp))
-                                                            Surface(
-                                                                shape = RoundedCornerShape(6.dp),
-                                                                color = workflowPurple.copy(alpha = 0.22f),
-                                                                border = BorderStroke(0.8.dp, workflowPurple.copy(alpha = 0.50f))
-                                                            ) {
-                                                                Text(
-                                                                    text = "UPCOMING",
-                                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                                        fontSize = 10.sp,
-                                                                        letterSpacing = 0.8.sp
-                                                                    ),
-                                                                    color = lightPurple,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    softWrap = false,
-                                                                    maxLines = 1
-                                                                )
-                                                            }
-                                                        }
-                                                        Text(
-                                                            text = "Chain models, prompts, documents, and tools into automated multi-step pipelines.",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = colors.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-
-                                                HorizontalDivider(
-                                                    color = colors.outlineVariant.copy(alpha = 0.25f),
-                                                    thickness = 0.8.dp
-                                                )
-
-                                                Text(
-                                                    text = "What's in Development:",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.onSurface
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.LinearScale,
-                                                    title = "Chained Model Execution",
-                                                    description = "Pipe inputs and outputs across multiple on-device models — such as extracting structured data with Gemma 4, then elaborating with a deep reasoning model.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.FolderOpen,
-                                                    title = "Batch Document Automations",
-                                                    description = "Ingest entire directories of PDFs or notes to summarize, classify, cross-reference, and index into your local Knowledge Base.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.AutoMode,
-                                                    title = "Multi-Tool Agent Pipelines",
-                                                    description = "Orchestrate multi-step tasks with Python/JSON recipes, automatic web research validation, calculator routines, and persistent memory updates.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.Schedule,
-                                                    title = "Scheduled & Conditional Triggers",
-                                                    description = "Run maintenance, memory consolidation, or news aggregation workflows automatically on schedule or when charging.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                HorizontalDivider(
-                                                    color = colors.outlineVariant.copy(alpha = 0.25f),
-                                                    thickness = 0.8.dp
-                                                )
-
-                                                LiquidGlassButton(
-                                                    onClick = {
-                                                        CrashReportManager.openNewIssue(
-                                                            context,
-                                                            title = "[Feature Request] Workflows Pipeline Proposal",
-                                                            body = "### Proposed Workflow Use-Case\n(Describe the multi-step workflow or automation you would love to see in Solus)\n\n### Pipeline Steps\n1. \n2. \n3. "
-                                                        )
-                                                    },
-                                                    hazeState = hazeState,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(44.dp)
-                                                        .border(0.9.dp, workflowPurple.copy(alpha = 0.50f), RoundedCornerShape(12.dp)),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    tintColor = workflowPurple.copy(alpha = 0.20f)
-                                                ) {
-                                                    Icon(
-                                                        AppIcons.AddComment,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp),
-                                                        tint = lightPurple
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        "Suggest a Workflow / Automation",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = lightPurple
-                                                    )
-                                                }
-                                            }
+                                    com.shounak.localmeshai.features.WorkflowsSubmenuContent(
+                                        hazeState = hazeState,
+                                        onRunWorkflow = { workflow ->
+                                            mainViewModel.queueWorkflowLaunch(workflow)
                                         }
-                                        Spacer(modifier = Modifier.height(36.dp))
-                                    }
+                                    )
                                 }
 
                                 SettingsSubMenu.RAG -> {
@@ -2667,10 +2558,21 @@ fun SettingsNavRow(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(14.dp),
+                pressedScale = 0.97f,
+                sheenAlpha = 0.08f
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2800,8 +2702,22 @@ internal fun SettingsSwitchRow(
     enabled: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(12.dp),
+                pressedScale = 0.98f,
+                sheenAlpha = 0.06f
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null
+            ) { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3173,10 +3089,21 @@ private fun AboutRowAction(
     accentColor: Color? = null
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(14.dp),
+                pressedScale = 0.97f,
+                sheenAlpha = 0.09f
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)

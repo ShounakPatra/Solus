@@ -57,6 +57,7 @@ import com.shounak.localmeshai.utils.LiquidGlassBox
 import com.shounak.localmeshai.utils.animatedGlassHalo
 import com.shounak.localmeshai.utils.fluidReveal
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
 import dev.chrisbanes.haze.HazeState
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -157,7 +158,20 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MainNavigation(mainViewModel)
+                    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+                    var showLaunchSplash by androidx.compose.runtime.saveable.rememberSaveable {
+                        androidx.compose.runtime.mutableStateOf(!reduceMotion)
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        MainNavigation(mainViewModel)
+                        if (showLaunchSplash) {
+                            com.shounak.localmeshai.ui.components.SolusLaunchSplash(
+                                reduceMotion = reduceMotion,
+                                darkTheme = appSettingsData.enableDarkMode,
+                                onFinished = { showLaunchSplash = false }
+                            )
+                        }
+                    }
                 }
                 }
             }
@@ -327,10 +341,17 @@ fun MainNavigation(mainViewModel: MainViewModel) {
     val pendingRamWarning by mainViewModel.pendingRamWarning.collectAsState()
     val settingsDialogVisible by mainViewModel.settingsDialogVisible.collectAsState()
     val pendingSharedChat by mainViewModel.pendingSharedChat.collectAsState()
+    val pendingWorkflowLaunch by mainViewModel.pendingWorkflowLaunch.collectAsState()
     val shareLinkError by mainViewModel.shareLinkError.collectAsState()
 
     LaunchedEffect(pendingSharedChat) {
         if (pendingSharedChat != null) {
+            selectedIndex = 0
+            if (settingsDialogVisible) mainViewModel.dismissSettings()
+        }
+    }
+    LaunchedEffect(pendingWorkflowLaunch?.id) {
+        if (pendingWorkflowLaunch != null) {
             selectedIndex = 0
             if (settingsDialogVisible) mainViewModel.dismissSettings()
         }
@@ -416,6 +437,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
             var previousSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
+            var openChatHistoryNonce by remember { mutableIntStateOf(0) }
             // Animate only when actually switching tabs; start settled at 0f on initial launch
             // so the screen never shifts left and exposes a grey strip along the right edge.
             key(selectedIndex) {
@@ -425,6 +447,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                 }
                 LaunchedEffect(selectedIndex, reduceMotion) {
                     previousSelectedIndex = selectedIndex
+                    if (selectedIndex != 0) openChatHistoryNonce = 0
                     if (!shouldSlide) pageSlide.snapTo(0f)
                     else pageSlide.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
                 }
@@ -444,16 +467,22 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                                 },
                                 onDragCancel = { accumulatedDragX = 0f },
                                 onDragEnd = {
-                                    val targetIndex = when {
-                                        accumulatedDragX <= -tabSwipeThresholdPx ->
-                                            (selectedIndex + 1).coerceAtMost(items.lastIndex)
-                                        accumulatedDragX >= tabSwipeThresholdPx ->
-                                            (selectedIndex - 1).coerceAtLeast(0)
-                                        else -> selectedIndex
-                                    }
-                                    if (targetIndex != selectedIndex) {
-                                        selectedIndex = targetIndex
+                                    if (selectedIndex == 0 && accumulatedDragX >= tabSwipeThresholdPx) {
+                                        openChatHistoryNonce++
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else {
+                                        val targetIndex = when {
+                                            accumulatedDragX <= -tabSwipeThresholdPx ->
+                                                (selectedIndex + 1).coerceAtMost(items.lastIndex)
+                                            accumulatedDragX >= tabSwipeThresholdPx ->
+                                                (selectedIndex - 1).coerceAtLeast(0)
+                                            else -> selectedIndex
+                                        }
+                                        if (targetIndex != selectedIndex) {
+                                            openChatHistoryNonce = 0
+                                            selectedIndex = targetIndex
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
                                     }
                                     accumulatedDragX = 0f
                                 }
@@ -474,6 +503,8 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                                     hazeState = hazeState,
                                     bottomContentInset = bottomContentInset,
                                     retainedScrollController = chatScrollController,
+                                    openHistoryNonce = openChatHistoryNonce,
+                                    onHistoryOpened = { openChatHistoryNonce = 0 },
                                     onGoToModels = { selectedIndex = 1 }
                                 )
                             }
@@ -742,6 +773,12 @@ private fun LiquidTabItem(
 
     Box(
         modifier = modifier
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                pressedScale = 0.90f,
+                sheenAlpha = 0.14f
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null

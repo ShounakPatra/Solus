@@ -181,7 +181,7 @@ fun WorkspaceLocalApiServerSection(hazeState: HazeState) {
                 singleLine = true,
                 label = { Text("Port ($MIN_LOCAL_API_PORT–$MAX_LOCAL_API_PORT)") }
             )
-            OutlinedButton(
+            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                 onClick = {
                     val parsed = portDraft.toIntOrNull()
                     if (parsed == null || parsed !in MIN_LOCAL_API_PORT..MAX_LOCAL_API_PORT) {
@@ -228,7 +228,7 @@ fun WorkspaceLocalApiServerSection(hazeState: HazeState) {
             }
         )
 
-        OutlinedButton(
+        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
             onClick = {
                 appSettings.regenerateLocalApiBearerToken()
                 LocalApiServerController.restartIfRunning(context)
@@ -304,7 +304,7 @@ fun WorkspaceMcpClientSection(hazeState: HazeState) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                 onClick = {
                     val result = runCatching {
                         val validUrl = McpConfigCodec.validateUrl(urlDraft)
@@ -334,7 +334,7 @@ fun WorkspaceMcpClientSection(hazeState: HazeState) {
                 Text("Add Server")
             }
 
-            OutlinedButton(
+            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                 onClick = {
                     coroutineScope.launch { McpToolRegistry.refreshTools(context) }
                 },
