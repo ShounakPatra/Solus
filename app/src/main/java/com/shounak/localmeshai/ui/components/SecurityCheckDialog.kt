@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shounak.localmeshai.models.ModelInfo
 import com.shounak.localmeshai.models.ModelStatus
@@ -108,8 +108,10 @@ fun SecurityGateHost(
             title = { Text("Security check") },
             text = {
                 SecurityCheckBody(
+                    modelName = model.cleanDisplayName,
+                    modelFileName = model.fileName,
                     report = current,
-                    explainerAvailable = explainerModel != null,
+                    explainerModelName = explainerModel?.cleanDisplayName,
                     explanation = explanation,
                     onExplain = { report ->
                         explainerModel?.let { target ->
@@ -159,12 +161,29 @@ fun SecurityGateHost(
 
 @Composable
 private fun SecurityCheckBody(
+    modelName: String,
+    modelFileName: String,
     report: SecurityReport?,
-    explainerAvailable: Boolean,
+    explainerModelName: String?,
     explanation: ExplainState,
     onExplain: (SecurityReport) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = modelName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (modelFileName.isNotBlank() && !modelFileName.equals(modelName, ignoreCase = true)) {
+                Text(
+                    text = modelFileName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (report == null) {
             Text("Checking files before download…")
         } else {
@@ -178,18 +197,18 @@ private fun SecurityCheckBody(
                 .forEach { finding ->
                     Text(text = findingLine(finding), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            if (explainerAvailable) {
+            if (explainerModelName != null) {
                 when (explanation) {
                     ExplainState.Idle -> com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { onExplain(report) }) {
-                        Text("Explain with on-device AI")
+                        Text("Explain with $explainerModelName")
                     }
                     ExplainState.Running -> Text(
-                        text = "Explaining… (your chat model is unloaded while this runs)",
+                        text = "Explaining with $explainerModelName… (your chat model is unloaded while this runs)",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     is ExplainState.Done -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "AI explanation — does not change the verdict",
+                            text = "AI explanation ($explainerModelName) — does not change the verdict",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -207,7 +226,7 @@ private fun SecurityCheckBody(
                 }
             } else {
                 Text(
-                    text = "Download Gemma 3 270M in Model Manager to get plain-language explanations.",
+                    text = "Plain-language AI explanations are optional — download a supported small explainer model in Model Manager to enable them.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
