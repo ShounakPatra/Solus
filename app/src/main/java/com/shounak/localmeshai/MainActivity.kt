@@ -100,34 +100,12 @@ private val BottomNavVerticalPadding = 10.dp
 
 class MainActivity : ComponentActivity() {
     private val mainViewModel: MainViewModel by viewModels()
-    private var isFirstStart = true
-    private var wasStopped = false
-    private var stoppedAtElapsedMs = 0L
-    private var openingAnimPlayKey by mutableIntStateOf(1)
     private var showOpeningSplash by mutableStateOf(false)
     private var uiRevealProgress by mutableFloatStateOf(1f)
 
     override fun onStart() {
         super.onStart()
         com.shounak.localmeshai.utils.RepositoryFileDownloads.resumePending(this)
-        if (wasStopped && !isChangingConfigurations) {
-            val awayMs = android.os.SystemClock.elapsedRealtime() - stoppedAtElapsedMs
-            if (awayMs >= WARM_RELAUNCH_THRESHOLD_MS) {
-                uiRevealProgress = 0f
-                openingAnimPlayKey++
-                showOpeningSplash = true
-            }
-        }
-        wasStopped = false
-        isFirstStart = false
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) {
-            wasStopped = true
-            stoppedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
-        }
     }
 
     override fun onDestroy() {
@@ -216,7 +194,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (showOpeningSplash) {
                             com.shounak.localmeshai.ui.components.SolusOpeningSplash(
-                                playKey = openingAnimPlayKey,
+                                playKey = 1,
                                 reduceMotion = reduceMotion,
                                 onRevealProgress = { uiRevealProgress = it },
                                 onFinished = {
@@ -233,10 +211,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    companion object {
-        private const val WARM_RELAUNCH_THRESHOLD_MS = 1_200L
     }
 
     @Suppress("DEPRECATION")

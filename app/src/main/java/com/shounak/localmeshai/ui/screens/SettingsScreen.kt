@@ -3374,11 +3374,33 @@ private fun AboutInfoDialog(
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
 
                     // Action Buttons (Pinned)
+                    val hasOnlineUrl = !onlineUrl.isNullOrBlank()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (!onlineUrl.isNullOrBlank()) {
+                        LiquidGlassButton(
+                            onClick = onDismiss,
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = if (hasOnlineUrl) {
+                                colors.surfaceContainerHighest.copy(alpha = 0.45f)
+                            } else {
+                                colors.primary.copy(alpha = 0.25f)
+                            }
+                        ) {
+                            Text(
+                                "Close",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasOnlineUrl) colors.onSurface else colors.primary
+                            )
+                        }
+
+                        if (hasOnlineUrl) {
                             LiquidGlassButton(
                                 onClick = {
                                     try {
@@ -3391,32 +3413,15 @@ private fun AboutInfoDialog(
                                     .weight(1f)
                                     .height(44.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.45f)
+                                tintColor = colors.primary.copy(alpha = 0.25f)
                             ) {
                                 Text(
                                     "Open Online",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurface
+                                    color = colors.primary
                                 )
                             }
-                        }
-
-                        LiquidGlassButton(
-                            onClick = onDismiss,
-                            hazeState = hazeState,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            tintColor = colors.primary.copy(alpha = 0.25f)
-                        ) {
-                            Text(
-                                "Close",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary
-                            )
                         }
                     }
                 }
