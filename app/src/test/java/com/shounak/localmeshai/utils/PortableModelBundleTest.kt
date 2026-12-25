@@ -97,4 +97,21 @@ class PortableModelBundleTest {
             assertEquals(format, ModelBundle.fromJson(restored.toJson()).format)
         }
     }
+
+    @Test fun unknownTaskWithDeclaredConfigReportsActualArchitecture() {
+        val config = JSONObject(
+            """{"model_type":"qwen3_5","architectures":["Qwen3_5ForConditionalGeneration"],"text_config":{"eos_token_id":248044}}"""
+        )
+        val restriction = PortableModelBundle.metadataRestriction(
+            expected = ModelFormat.Safetensors,
+            config = config,
+            pipeline = null,
+            exists = { false },
+            readJson = { JSONObject() }
+        )
+        assertNotNull(restriction)
+        assertTrue(restriction!!.reason.contains("qwen3_5"))
+        assertTrue(restriction.reason.contains("Qwen3_5ForConditionalGeneration"))
+        assertTrue(restriction.reason.contains("GGUF"))
+    }
 }

@@ -168,8 +168,16 @@ internal object PortableModelBundle {
     internal fun metadataRestriction(expected: ModelFormat, config: JSONObject, pipeline: JSONObject?,
         exists: (String) -> Boolean, readJson: (String) -> JSONObject): com.shounak.localmeshai.models.LoadRestriction? {
         val task = PortableModelProfile.task(config, pipeline)
-        val architecture = config.optString("model_type", "unknown")
+        val architecture = config.optString("model_type").takeIf { it.isNotBlank() } ?: "unknown"
+        val declaredArchs = config.optJSONArray("architectures")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+        }.orEmpty()
+        val hasDeclaredMetadata = architecture != "unknown" || declaredArchs.isNotEmpty()
         val reason = when {
+            task == com.shounak.localmeshai.models.ModelTask.Unknown && hasDeclaredMetadata -> {
+                val archDetail = if (declaredArchs.isNotEmpty()) " (${declaredArchs.joinToString()})" else ""
+                "Unsupported model architecture '$architecture'$archDetail from config.json. Solus cannot run raw $expected checkpoints for this architecture directly—use a GGUF or LiteRT (.task/.litertlm) build instead."
+            }
             task == com.shounak.localmeshai.models.ModelTask.Unknown -> "Imported model has no supported task/architecture metadata. Supply its complete configuration and processing assets; weights alone are not an executable pipeline."
             expected == ModelFormat.TensorFlowLite && task == com.shounak.localmeshai.models.ModelTask.ImageGeneration -> "TFLite diffusion requires a separate component-pipeline adapter."
             expected == ModelFormat.TensorFlowLite && task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) -> "TFLite speech currently requires a CTC waveform-to-logits export with vocab.json."

@@ -632,10 +632,25 @@ private fun HuggingFaceImportSection(
     val submissionSummary by mainViewModel.hfSubmissionSummary.collectAsState()
     val repositoryDownloadStates by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
     val context = LocalContext.current
+    var previewTarget by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.shounak.localmeshai.utils.RepositoryFileDownloads.hydrate(context)
+        }
+    }
     var fileFilter by rememberSaveable { mutableStateOf("") }
     val isSubmittingVariant by mainViewModel.isSubmittingVariantDownload.collectAsState()
     val variantSubmissionError by mainViewModel.variantSubmissionError.collectAsState()
     var actionError by remember { mutableStateOf<String?>(null) }
+
+    previewTarget?.let { (fileToView, repoForView) ->
+        com.shounak.localmeshai.ui.components.InAppFileViewerDialog(
+            file = fileToView,
+            hazeState = hazeState,
+            repoId = repoForView,
+            onDismiss = { previewTarget = null }
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (repositoryDownloadStates.values.any { it.isActive }) {
@@ -797,7 +812,49 @@ private fun HuggingFaceImportSection(
                         Text("Repository: ${repoInfo.repoId}", style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         Text("Revision: ${repoInfo.commitSha.take(10)} (${repoInfo.requestedRevision})", style = MaterialTheme.typography.bodySmall)
-                        Text("Repository files (${state.browseFiles.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Repository files (${state.browseFiles.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (com.shounak.localmeshai.utils.RepositoryFileDownloads.huggingFaceRepoUrl(repoInfo.repoId) != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { com.shounak.localmeshai.utils.RepositoryFileDownloads.openHuggingFaceRepo(context, repoInfo.repoId) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.Link,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "HF Repo",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Text(
                             text = "Select files to download. Shards and required companions are included automatically.",
                             style = MaterialTheme.typography.bodySmall,
@@ -848,7 +905,16 @@ private fun HuggingFaceImportSection(
                                         }
                                     } else {
                                         download?.localPath?.let { path ->
-                                            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.AttachmentViewerUtils.openFileInExternalViewer(context, java.io.File(path)) }) { Text("Open") }
+                                            val localFile = java.io.File(path)
+                                            com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                                onClick = {
+                                                    com.shounak.localmeshai.ui.components.InAppFileViewer.openOrLaunchExternal(
+                                                        context = context,
+                                                        file = localFile,
+                                                        onShowInApp = { previewTarget = it to repoInfo.repoId }
+                                                    )
+                                                }
+                                            ) { Text("Open") }
                                         }
                                     }
                                 }
@@ -896,7 +962,7 @@ private fun HuggingFaceImportSection(
                             }
                         }
                         if (plan.models.isNotEmpty()) Text("${plan.models.size} model bundle(s); ${plan.extraFiles.size} other file(s). Additional export-declared assets are fetched when needed.", style = MaterialTheme.typography.bodySmall)
-                        if (plan.extraFiles.isNotEmpty()) Text("Other files are saved in Solus repository storage. Active downloads appear in Model Manager where you can cancel them anytime.", style = MaterialTheme.typography.bodySmall)
+                        if (plan.extraFiles.isNotEmpty()) Text("Other files stay accessible in Model Manager → Repository Files (with live progress, Cancel, Open, and Delete).", style = MaterialTheme.typography.bodySmall)
                         submissionSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                         (variantSubmissionError ?: actionError)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         val hfBlocked = selectionSecurityReport?.verdict == com.shounak.localmeshai.security.Verdict.Block

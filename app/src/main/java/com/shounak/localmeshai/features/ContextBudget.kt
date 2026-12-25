@@ -13,7 +13,7 @@ object ContextBudgets {
         val retained = messages.takeLast(12)
         var codePoints = system.codePointCount(0, system.length) + draft.codePointCount(0, draft.length)
         var parts = 2
-        for (msg in retained) {
+        for (msg in messages) {
             codePoints += msg.codePointCount(0, msg.length)
             parts++
         }

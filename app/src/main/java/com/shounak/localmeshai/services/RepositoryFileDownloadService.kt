@@ -61,7 +61,7 @@ class RepositoryFileDownloadService : Service() {
             drainJob?.cancel()
             activeCall?.cancel()
             RepositoryFileDownloads.queue(this).listFiles()?.filter { it.extension == "json" }?.forEach { it.delete() }
-            RepositoryFileDownloads.interruptPending("Cancelled")
+            RepositoryFileDownloads.interruptPending("Cancelled", context = this)
             removeNotification()
             stopSelfResult(startId)
             return START_NOT_STICKY
@@ -209,10 +209,12 @@ class RepositoryFileDownloadService : Service() {
                                         localPath = saved.absolutePath,
                                         repoId = repo,
                                         filePath = file.path,
+                                        revision = revision,
                                         bytesDownloaded = saved.length(),
                                         totalBytes = file.sizeBytes.takeIf { it > 0 } ?: saved.length(),
                                         canCancel = false
-                                    )
+                                    ),
+                                    context = applicationContext
                                 )
                             } catch (cancelled: CancellationException) {
                                 if (RepositoryFileDownloads.isCancelled(key)) {
@@ -223,8 +225,10 @@ class RepositoryFileDownloadService : Service() {
                                             description = "Cancelled",
                                             repoId = repo,
                                             filePath = file.path,
+                                            revision = revision,
                                             canCancel = false
-                                        )
+                                        ),
+                                        context = applicationContext
                                     )
                                     // Continue draining remaining files when only this file was cancelled.
                                     if (!isActive) throw cancelled
@@ -235,8 +239,10 @@ class RepositoryFileDownloadService : Service() {
                                             description = "Interrupted; select again to retry",
                                             repoId = repo,
                                             filePath = file.path,
+                                            revision = revision,
                                             canCancel = false
-                                        )
+                                        ),
+                                        context = applicationContext
                                     )
                                     throw cancelled
                                 }
@@ -249,8 +255,10 @@ class RepositoryFileDownloadService : Service() {
                                             description = "Cancelled",
                                             repoId = repo,
                                             filePath = file.path,
+                                            revision = revision,
                                             canCancel = false
-                                        )
+                                        ),
+                                        context = applicationContext
                                     )
                                 } else {
                                     if (!isActive) {
@@ -260,8 +268,10 @@ class RepositoryFileDownloadService : Service() {
                                                 description = "Interrupted; select again to retry",
                                                 repoId = repo,
                                                 filePath = file.path,
+                                                revision = revision,
                                                 canCancel = false
-                                            )
+                                            ),
+                                            context = applicationContext
                                         )
                                     }
                                     ensureActive()
@@ -277,8 +287,10 @@ class RepositoryFileDownloadService : Service() {
                                             description = "Download failed: $friendly",
                                             repoId = repo,
                                             filePath = file.path,
+                                            revision = revision,
                                             canCancel = false
-                                        )
+                                        ),
+                                        context = applicationContext
                                     )
                                 }
                             } finally {

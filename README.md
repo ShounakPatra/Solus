@@ -8,22 +8,22 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.2.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.26.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.2.0/app-release.apk" title="Download Solus v7.2.0 APK from GitHub">
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.2.0/app-release.apk" title="Download latest signed Solus APK from GitHub">
     <img src="docs/assets/download-solus-apk.svg" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Get Solus v7.2.0 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.2.0">GitHub Releases</a>.</sub>
+<sub>Source is at v7.26.0. Latest published signed APK on <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.2.0">GitHub Releases</a> is v7.2.0.</sub>
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.2.0"><img src="https://img.shields.io/badge/version-v7.2.0-0EA5E9?style=flat-square" alt="Version v7.2.0" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases"><img src="https://img.shields.io/badge/version-v7.26.0-0EA5E9?style=flat-square" alt="Version v7.26.0" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -33,7 +33,7 @@
   <a href="https://github.com/ShounakPatra/Solus/stargazers"><img src="https://img.shields.io/github/stars/ShounakPatra/Solus?style=flat-square&color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
-[What's New](#whats-new-in-v720) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
+[What's New](#whats-new-in-v7260) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -42,16 +42,18 @@
 
 ---
 
-## What's New in v7.2.0
+## What's New in v7.26.0
 
-- **Live Offline Workflows:** Replaced the old *Upcoming* placeholder with 6 ready-to-run multi-step pipelines (*Deep Research & Verify*, *Code Review & Fix Plan*, *Document Digest (RAG)*, *Daily Planning Brief*, *Fact & Math Double-Check*, and *Decision Matrix*), offline custom workflow CRUD (`WorkflowStore`), search and category filters, pinning, duplicate/copy, and one-tap **Run in Chat**.
-- **Signature 3-Stage Splash Animation:** Clean unclipped Solus emblem inside Android 12+'s `160dp` safe zone on a solid `#0A0F14` background—unfolding blades with pulsing aurora glow, a smooth `1.1s` orbital comet sweep (`CubicBezierEasing(0.35f, 0f, 0.25f, 1f)`) twinkling all 4 corner stars sequentially, and a non-overlapping dissolve straight into Chat on both cold starts and warm relaunches (respecting `reduceMotion` and `ANIMATOR_DURATION_SCALE`).
-- **Tool Calling Always Ready:** Removed the `(experimental)` label and enabled tool calling by default for compatible LiteRT-LM and GGUF models, with bouncy search and broader filtering in **Manage tool skills**.
-- **Aurora Glass UI & Bouncy Motion:** Replaced plain Material buttons with Solus Glass buttons, replaced harsh circular ripples with specular glass press feedback, unified top-anchored expandable **Model Advisor** & **Specialized AI Models** animations with zero gap/clipping, and added bouncy focus/tab transitions across search bars, dialogs, and **+ Add model**.
-- **Smarter Model Advisor & Model-Aware Security Check:** Fixed misleading MoE/LoRA sizes (e.g., `35B-A3B`), filtered adapter/helper GGUFs, added direct tap-to-open/download actions, and updated **Security check** to always display the respective model name being checked without hardcoded Gemma copy.
-- **Bug Fixes & Security Hardening:** Fixed Model Manager left-to-right swipe re-opening Chat History, swapped **Close** / **Run Check** and fixed header wrapping and `benchmarkState` resets in **CPU / GPU Performance Check**, respected the system default browser in Model Manager links, fixed **Voice & Speech Preferences** header truncation, removed Automatic Chat Backup (keeping manual Export/Restore), and hardened `ToolCallingLoop` per-round budgets, Local API server guards, encrypted pref storage, and crash secret redaction (`docs/releases/v7.2.0.md`).
+*Changes since v7.2.0:*
 
-<sub>Previous release notes are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
+- **Multi-Select Chat Deletion:** Select multiple text or vision chats in the Chat History sidebar (with **All / None** toggle, Back-to-exit selection mode, and glass confirmation dialog) for one-tap batch deletion.
+- **Persistent Collapsible Repository Files & Full-Screen Viewer:** Extra Hugging Face companion/files-only downloads persist across app restarts inside a collapsible **Repository Files** drawer right below **Specialized AI Models** (matching `SolusExpandableSection` bouncy motion, auto-expanding during active downloads, with live progress/speed/ETA, per-file **Cancel**, **Open HF repo**, and **Delete**). Supported text/config/code (`.txt`, `.json`, `.md`, `.jinja`, `.yaml`, `.csv`, `.log`, etc.) and image files open instantaneously in a full-screen Aurora Glass viewer with virtualized `LazyColumn` line scrolling, **long-tap multi-line selection** (200-line `SelectionContainer` window with **Prev / Next** navigation), **Copy**, **HF Repo** link, and **Open with**.
+- **Security Checks on Local & HF Imports:** `ModelSecurityPrecheck` now scans local imports (`.gguf`, `.task`, `.litertlm`, `.zip`/`.solusmodel`) and Hugging Face selections before registering or downloading, displaying verdict findings and requiring glass confirmation before continuing on flagged files.
+- **Smoothed Average ETA & Friendly Network Errors:** Added `DownloadSpeedSmoother` (EWMA + session-average blend with deadband hysteresis and rounded ETA formatting) and routed offline, DNS, timeout, TLS, and socket errors through `NetworkUtils.friendlyErrorMessage` across Model Advisor, Hub Browse, HF Resolver, and downloads.
+- **Model Compatibility & Inference Fixes:** Reserved multimodal token budgets and added auto-reset retry on LiteRT-LM token overflow (Issue #100), fixed silent/stalled output on `qwen35` / `DeepSeek-V4-Pro-Qwen3.5-4B` models (with raw-stream fallback when structured parsing produces no output), and updated `PortableModelBundle` errors to report the exact `model_type` and `architectures` from `config.json`.
+- **UI, Crash-Recovery & Stability Polish:** Scrubbed transient `"Loading model…"` placeholders from interrupted/reloaded chats (`SessionCodec`, `ChatScreen`, `ImageGenScreen`), played the opening splash only on cold start, swapped Privacy Policy dialog buttons, added the real Telegram paper-plane icon in **About Solus**, fixed `ContextBudget.summarize` to count all visible messages, and landed a 68-file Kotlin, Rust, and C++ stability & speed hardening pass.
+
+<sub>Previous release notes (including `v7.2.0`) are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
 
 ---
 
@@ -87,7 +89,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## How Solus compares
 
-| Feature | **Solus v7.2.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
+| Feature | **Solus v7.26.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |

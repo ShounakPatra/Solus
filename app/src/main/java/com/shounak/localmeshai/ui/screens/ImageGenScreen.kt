@@ -2555,7 +2555,8 @@ fun VisionChatBubble(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 } else {
-                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && displayText.isBlank()) {
+                    val isStalePlaceholder = !isUser && !isStreaming && progress == null && displayText.isStreamingPlaceholderText()
+                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && (displayText.isBlank() || isStalePlaceholder)) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -2579,7 +2580,7 @@ fun VisionChatBubble(
                                 )
                             }
                         }
-                    } else {
+                    } else if (!isStalePlaceholder) {
                         val segmentRanges = remember(displayText, segments) {
                             com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
                         }
