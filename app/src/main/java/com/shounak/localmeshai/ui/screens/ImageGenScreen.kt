@@ -1669,61 +1669,18 @@ private data class VisionAttachmentMenuSpec(
     val onClick: () -> Unit
 )
 
-private fun String.toAsteriskEmphasisText() = buildAnnotatedString {
-    val source = this@toAsteriskEmphasisText
-    var index = 0
-    while (index < source.length) {
-        val asteriskIndex = source.indexOf('*', startIndex = index)
-        val codeIndex = source.indexOf('`', startIndex = index)
-        val markerIndex = when {
-            asteriskIndex < 0 -> codeIndex
-            codeIndex < 0 -> asteriskIndex
-            else -> minOf(asteriskIndex, codeIndex)
-        }
-        if (markerIndex == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        if (source[markerIndex] == '`') {
-            val end = source.indexOf('`', startIndex = markerIndex + 1)
-            if (end == -1) {
-                append(source.substring(index))
-                break
-            }
-            append(source.substring(index, markerIndex))
-            val code = source.substring(markerIndex + 1, end)
-            if (code.isBlank()) append("``") else withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-            ) {
-                append(code)
-            }
-            index = end + 1
-            continue
-        }
-
-        val marker = when {
-            source.startsWith("***", markerIndex) -> "***"
-            source.startsWith("**", markerIndex) -> "**"
-            else -> "*"
-        }
-        val contentStart = markerIndex + marker.length
-        val end = source.indexOf(marker, startIndex = contentStart)
-        if (end == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        val emphasized = source.substring(contentStart, end)
-        if (emphasized.isBlank()) {
-            append(source.substring(index, markerIndex))
-        } else {
-            append(source.substring(index, markerIndex))
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                append(emphasized)
-            }
-        }
-        index = end + marker.length
+@Composable
+private fun String.toAsteriskEmphasisText(): androidx.compose.ui.text.AnnotatedString {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return remember(this, primary, onSurface) {
+        com.shounak.localmeshai.ui.components.formatInlineMarkdown(
+            raw = this,
+            primaryColor = primary,
+            defaultColor = onSurface,
+            onOpenUrl = { url -> com.shounak.localmeshai.ui.components.openReleaseNotesUrl(context, url) }
+        )
     }
 }
 

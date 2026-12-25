@@ -275,8 +275,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT, false)) {
             // Do not trust unverified incoming intent extras for download URLs or version data.
             // Trigger independent verification against the official repository release API.
-            mainViewModel.checkForUpdates(silent = false)
-            mainViewModel.openSettings(scrollToAbout = true)
+            mainViewModel.checkForUpdates(silent = false, openDialog = true)
             intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT)
         }
         val action = intent.action
@@ -374,6 +373,9 @@ fun MainNavigation(mainViewModel: MainViewModel) {
 
     val pendingCrashReport by mainViewModel.pendingCrashPrompt.collectAsState()
     val pendingRamWarning by mainViewModel.pendingRamWarning.collectAsState()
+    val updateState by mainViewModel.updateState.collectAsState()
+    val showUpdateDialog by mainViewModel.showUpdateDialog.collectAsState()
+    val updateDownloadStatus by mainViewModel.updateDownloadStatus.collectAsState()
     val settingsDialogVisible by mainViewModel.settingsDialogVisible.collectAsState()
     val pendingSharedChat by mainViewModel.pendingSharedChat.collectAsState()
     val pendingWorkflowLaunch by mainViewModel.pendingWorkflowLaunch.collectAsState()
@@ -464,6 +466,23 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                     autoHideTurnedOnInSettings = enabled
                 }
             )
+        } else if (showUpdateDialog) {
+            val available = updateState as? com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable
+            available?.updateInfo?.let { info ->
+                com.shounak.localmeshai.ui.components.UpdateAvailableDialog(
+                    updateInfo = info,
+                    downloadStatus = updateDownloadStatus,
+                    hazeState = hazeState,
+                    onDownloadAndInstall = {
+                        val url = info.downloadUrl
+                        if (!url.isNullOrBlank()) {
+                            mainViewModel.downloadAndInstallUpdate(info.latestVersion, url)
+                        }
+                    },
+                    onCancelDownload = { mainViewModel.cancelUpdateDownload() },
+                    onLater = { mainViewModel.dismissUpdateDialog(rememberForVersion = true) }
+                )
+            }
         }
 
         LiquidGlassBackdrop(hazeState = hazeState) {

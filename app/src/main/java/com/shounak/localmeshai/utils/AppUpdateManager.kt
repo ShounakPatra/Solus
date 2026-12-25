@@ -448,6 +448,7 @@ object AppUpdateManager {
     fun onPackageReplaced(context: Context) {
         cleanupUpdateArtifacts(context)
         cancelUpdateNotification(context)
+        clearUpdateNotificationState(context)
         val appSettings = AppSettings.getInstance(context)
         if (appSettings.settings.value.autoCheckUpdates) {
             scheduleBackgroundUpdateCheck(context, force = true)
@@ -457,6 +458,7 @@ object AppUpdateManager {
     fun onAppUpToDate(context: Context) {
         cleanupUpdateArtifacts(context)
         cancelUpdateNotification(context)
+        clearUpdateNotificationState(context)
     }
 
     internal fun deleteApksInDirectory(dir: File, updateFilesOnly: Boolean = false) {
@@ -481,12 +483,59 @@ object AppUpdateManager {
     const val BACKGROUND_UPDATE_JOB_ID = 9002
     const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 hours
     const val UPDATE_CHECK_FLEX_MS = 30 * 60 * 1000L // 30 minutes flex
+    const val UPDATE_NOTIFICATION_INTERVAL_MS = 3L * 24L * 60L * 60L * 1000L // 3 days
+    private const val PREFS_NAME = "app_update_prefs"
+    private const val KEY_LAST_NOTIFIED_AT_MS = "last_notified_at_ms"
+    private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version"
+    private const val KEY_LAST_DISMISSED_DIALOG_VERSION = "last_dismissed_dialog_version"
     const val EXTRA_OPEN_SETTINGS_ABOUT = "extra_open_settings_about"
     const val EXTRA_OPEN_GITHUB_RELEASES = "extra_open_github_releases"
     const val EXTRA_UPDATE_VERSION = "extra_update_version"
     const val EXTRA_UPDATE_NOTES = "extra_update_notes"
     const val EXTRA_UPDATE_HTML_URL = "extra_update_html_url"
     const val EXTRA_UPDATE_DOWNLOAD_URL = "extra_update_download_url"
+
+    internal fun shouldSendUpdateNotification(
+        lastNotifiedAtMs: Long,
+        nowMs: Long,
+        intervalMs: Long = UPDATE_NOTIFICATION_INTERVAL_MS
+    ): Boolean {
+        if (lastNotifiedAtMs <= 0L) return true
+        if (nowMs < lastNotifiedAtMs) return false
+        return (nowMs - lastNotifiedAtMs) >= intervalMs
+    }
+
+    private fun updatePrefs(context: Context) =
+        (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun clearUpdateNotificationState(context: Context) {
+        try {
+            updatePrefs(context).edit()
+                .remove(KEY_LAST_NOTIFIED_AT_MS)
+                .remove(KEY_LAST_NOTIFIED_VERSION)
+                .remove(KEY_LAST_DISMISSED_DIALOG_VERSION)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun shouldAutoShowUpdateDialog(context: Context, latestVersion: String): Boolean {
+        val clean = latestVersion.trim().removePrefix("v").removePrefix("V")
+        if (clean.isBlank()) return false
+        val dismissed = runCatching {
+            updatePrefs(context).getString(KEY_LAST_DISMISSED_DIALOG_VERSION, null)
+        }.getOrNull()
+        return dismissed != clean
+    }
+
+    fun markUpdateDialogDismissed(context: Context, latestVersion: String) {
+        val clean = latestVersion.trim().removePrefix("v").removePrefix("V")
+        if (clean.isBlank()) return
+        try {
+            updatePrefs(context).edit()
+                .putString(KEY_LAST_DISMISSED_DIALOG_VERSION, clean)
+                .apply()
+        } catch (_: Exception) {}
+    }
 
     /**
      * Ensures the notification channel for high-priority app updates exists.
@@ -499,7 +548,7 @@ object AppUpdateManager {
                 "App Updates",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "High priority notifications when new Solus releases are available."
+                description = "Reminder notifications every 3 days when a new Solus release is available."
                 enableLights(true)
                 enableVibration(true)
             }
@@ -573,12 +622,35 @@ object AppUpdateManager {
         return runCatching { jobScheduler.getPendingJob(BACKGROUND_UPDATE_JOB_ID) != null }.getOrDefault(false)
     }
 
+    private fun isAppInForeground(): Boolean = runCatching {
+        val info = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(info)
+        info.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }.getOrDefault(false)
+
     /**
-     * Sends a high-priority heads-up notification alerting the user that a new release is available.
-     * Tapping the notification brings the user directly to the About Solus & App Updates section in Settings.
+     * Sends a high-priority notification alerting the user that a new release is available,
+     * only when the app is not in the foreground and throttled to at most once every 3 days
+     * while the user has not updated.
+     * Tapping the notification opens the in-app Update Available release-notes menu.
      */
-    fun sendUpdateAvailableNotification(context: Context, updateInfo: UpdateInfo) {
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    fun sendUpdateAvailableNotification(
+        context: Context,
+        updateInfo: UpdateInfo,
+        force: Boolean = false
+    ): Boolean {
+        if (!force && isAppInForeground()) {
+            Log.d("AppUpdateManager", "Skipping update notification because Solus is currently open in the foreground.")
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val prefs = updatePrefs(context)
+        val lastNotifiedAtMs = prefs.getLong(KEY_LAST_NOTIFIED_AT_MS, 0L)
+        if (!force && !shouldSendUpdateNotification(lastNotifiedAtMs, nowMs)) {
+            Log.d("AppUpdateManager", "Skipping update notification; last sent ${(nowMs - lastNotifiedAtMs) / 3600000L}h ago (3-day throttle).")
+            return false
+        }
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureNotificationChannel(context)
 
         val appIntent = Intent(context, com.shounak.localmeshai.MainActivity::class.java).apply {
@@ -609,7 +681,7 @@ object AppUpdateManager {
         )
 
         val title = "Update Available: Solus v${updateInfo.latestVersion}"
-        val content = "A new release is available. Tap to view and install in Settings."
+        val content = "Tap to view full release notes and update."
         val notificationSummary = UpdateNotesFormatter.formatForNotification(updateInfo.releaseNotes)
         val bigText = "A new release (v${updateInfo.latestVersion}) is available.\n\n$notificationSummary"
 
@@ -619,19 +691,26 @@ object AppUpdateManager {
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setContentIntent(appPendingIntent)
-            .addAction(android.R.drawable.ic_menu_preferences, "Open Settings", appPendingIntent)
-            .addAction(android.R.drawable.ic_menu_view, "View on GitHub", viewPendingIntent)
+            .addAction(android.R.drawable.ic_menu_view, "Release Notes", appPendingIntent)
+            .addAction(android.R.drawable.ic_menu_share, "View on GitHub", viewPendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .build()
 
-        try {
+        return try {
             notificationManager.notify(UPDATE_NOTIFICATION_ID, notification)
+            prefs.edit()
+                .putLong(KEY_LAST_NOTIFIED_AT_MS, nowMs)
+                .putString(KEY_LAST_NOTIFIED_VERSION, updateInfo.latestVersion)
+                .apply()
+            true
         } catch (e: SecurityException) {
             Log.w("AppUpdateManager", "Failed to post update notification: missing permission", e)
+            false
         } catch (e: Exception) {
             Log.w("AppUpdateManager", "Failed to post update notification", e)
+            false
         }
     }
 

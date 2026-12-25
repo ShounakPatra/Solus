@@ -866,6 +866,41 @@ private fun HuggingFaceImportSection(
                             com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(true) }, enabled = !isSubmittingVariant) { Text("Select all files") }
                             com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(false) }, enabled = !isSubmittingVariant) { Text("Clear selection") }
                         }
+                        val downloadedModels = mainViewModel.availableModels.filter {
+                            it.status == com.shounak.localmeshai.models.ModelStatus.Available &&
+                                !it.localPath.isNullOrBlank()
+                        }
+                        val modelByFile = remember(repoInfo.repoId, downloadedModels.toList(), state.browseFiles) {
+                            buildMap<String, com.shounak.localmeshai.models.ModelInfo> {
+                                state.browseFiles.forEach { rf ->
+                                    val baseName = rf.path.substringAfterLast('/')
+                                    val rfSha = rf.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                    val matched = downloadedModels.firstOrNull { m ->
+                                        val localFile = m.localPath?.let { java.io.File(it) }
+                                        if (localFile == null || !localFile.isFile) return@firstOrNull false
+                                        val modelSha = m.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                        if (rfSha.isNotBlank() && modelSha.isNotBlank() && rfSha == modelSha) {
+                                            return@firstOrNull true
+                                        }
+                                        val bundleMatch = m.bundle?.allArtifacts?.any { art ->
+                                            art.displayName.equals(baseName, ignoreCase = true) ||
+                                                art.displayName.equals(rf.path, ignoreCase = true)
+                                        } == true
+                                        val nameMatches = m.fileName.equals(baseName, ignoreCase = true) ||
+                                            localFile.name.equals(baseName, ignoreCase = true) ||
+                                            bundleMatch
+                                        if (!nameMatches) return@firstOrNull false
+                                        val repoReferenced = m.url?.contains(repoInfo.repoId, ignoreCase = true) == true ||
+                                            m.modelPageUrl?.contains(repoInfo.repoId, ignoreCase = true) == true ||
+                                            m.description.contains(repoInfo.repoId, ignoreCase = true)
+                                        val sizeMatches = rf.sizeBytes <= 0L || localFile.length() == rf.sizeBytes ||
+                                            (m.expectedFileSizeBytes > 0L && m.expectedFileSizeBytes == rf.sizeBytes)
+                                        repoReferenced || sizeMatches
+                                    }
+                                    if (matched != null) put(rf.path, matched)
+                                }
+                            }
+                        }
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             filtered.forEach { file ->
                                 val checked = file.path in selectedPaths
@@ -873,18 +908,40 @@ private fun HuggingFaceImportSection(
                                 val key = remember(repoInfo.repoId, repoInfo.commitSha, file.path) {
                                     com.shounak.localmeshai.utils.RepositoryFileTransfer.key(repoInfo.repoId, repoInfo.commitSha, file.path)
                                 }
-                                val download = repositoryDownloadStates[key]
+                                val download = repositoryDownloadStates[key] ?: repositoryDownloadStates.values.firstOrNull { st ->
+                                    st.repoId.equals(repoInfo.repoId, ignoreCase = true) &&
+                                        st.filePath.equals(file.path, ignoreCase = true) &&
+                                        (st.isActive || st.isCompleted)
+                                }
+                                val downloadedModel = modelByFile[file.path]
+                                val isAlreadyDownloaded = downloadedModel != null || download?.isCompleted == true
+                                val downloadedColor = Color(0xFF22C55E)
                                 Row(modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
-                                    .background(if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                    .background(
+                                        when {
+                                            checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            isAlreadyDownloaded -> downloadedColor.copy(alpha = 0.08f)
+                                            else -> Color.Transparent
+                                        },
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .border(
+                                        0.7.dp,
+                                        when {
+                                            checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                            isAlreadyDownloaded -> downloadedColor.copy(alpha = 0.45f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                        RoundedCornerShape(8.dp)
+                                    )
                                     .toggleable(value = checked, enabled = !isSubmittingVariant, role = Role.Checkbox,
                                         onValueChange = { mainViewModel.toggleHfFile(file.path) })
                                     .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     TickFileSelector(checked)
                                     Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(file.path, style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal)
+                                            fontWeight = if (checked || isAlreadyDownloaded) FontWeight.Bold else FontWeight.Normal)
                                         val variant = variantByMainPath[file.path]
                                         val category = when {
                                             automatic -> "Included automatically"
@@ -894,7 +951,33 @@ private fun HuggingFaceImportSection(
                                         }
                                         Text("${repositoryFileSize(file.sizeBytes)} • $category", style = MaterialTheme.typography.labelSmall,
                                             color = if (automatic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        download?.let { Text(it.description, style = MaterialTheme.typography.labelSmall) }
+                                        if (isAlreadyDownloaded && download?.isActive != true) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = downloadedColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.6.dp, downloadedColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = AppIcons.Check,
+                                                        contentDescription = null,
+                                                        tint = downloadedColor,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (downloadedModel != null) "Downloaded" else "Saved in Repository Files",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
+                                                        color = downloadedColor
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            download?.let { Text(it.description, style = MaterialTheme.typography.labelSmall) }
+                                        }
                                     }
                                     if (download?.isActive == true) {
                                         com.shounak.localmeshai.utils.SolusGlassTextButton(

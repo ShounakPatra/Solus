@@ -2555,7 +2555,7 @@ fun SettingsDialog(
                                             ) {
                                                 SettingsSwitchRow(
                                                     title = "Automatic Check for Updates",
-                                                    subtitle = "Periodically check for newer GitHub releases in background and send notifications",
+                                                    subtitle = "Check for newer GitHub releases in background and remind once every 3 days if not updated",
                                                     checked = settingsData.autoCheckUpdates,
                                                     onCheckedChange = { isEnabled ->
                                                         appSettings.updateSettings { it.copy(autoCheckUpdates = isEnabled) }
@@ -2570,7 +2570,7 @@ fun SettingsDialog(
                                                 )
 
                                                 LiquidGlassButton(
-                                                    onClick = { mainViewModel.checkForUpdates(silent = false) },
+                                                    onClick = { mainViewModel.checkForUpdates(silent = false, openDialog = true) },
                                                     enabled = !isCheckingForUpdates,
                                                     hazeState = hazeState,
                                                     modifier = Modifier
@@ -2609,7 +2609,7 @@ fun SettingsDialog(
                                                                     Box(
                                                                         modifier = Modifier
                                                                             .fillMaxWidth()
-                                                                            .heightIn(min = 60.dp, max = 220.dp)
+                                                                            .heightIn(min = 48.dp, max = 140.dp)
                                                                             .verticalScroll(rememberScrollState())
                                                                     ) {
                                                                         Text(
@@ -2618,6 +2618,18 @@ fun SettingsDialog(
                                                                             color = colors.onSurfaceVariant
                                                                         )
                                                                     }
+                                                                }
+                                                                LiquidGlassButton(
+                                                                    onClick = { mainViewModel.openUpdateDialog() },
+                                                                    hazeState = hazeState,
+                                                                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 42.dp),
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    tintColor = colors.primary.copy(alpha = 0.24f),
+                                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                                                ) {
+                                                                    Icon(AppIcons.Article, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                                    Text("View Release Notes", color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                 }
                                                                 Row(
                                                                     modifier = Modifier.fillMaxWidth(),
@@ -2675,6 +2687,27 @@ fun SettingsDialog(
                     }
                 }
             }
+        }
+    }
+    val showUpdateDialogInSettings by mainViewModel.showUpdateDialog.collectAsState()
+    val updateStateInSettings by mainViewModel.updateState.collectAsState()
+    val updateDownloadStatusInSettings by mainViewModel.updateDownloadStatus.collectAsState()
+    if (showUpdateDialogInSettings) {
+        val available = updateStateInSettings as? AppUpdateManager.UpdateCheckResult.UpdateAvailable
+        available?.updateInfo?.let { info ->
+            com.shounak.localmeshai.ui.components.UpdateAvailableDialog(
+                updateInfo = info,
+                downloadStatus = updateDownloadStatusInSettings,
+                hazeState = hazeState,
+                onDownloadAndInstall = {
+                    val url = info.downloadUrl
+                    if (!url.isNullOrBlank()) {
+                        mainViewModel.downloadAndInstallUpdate(info.latestVersion, url)
+                    }
+                },
+                onCancelDownload = { mainViewModel.cancelUpdateDownload() },
+                onLater = { mainViewModel.dismissUpdateDialog(rememberForVersion = true) }
+            )
         }
     }
 }

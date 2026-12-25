@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -99,6 +100,8 @@ fun InferenceTelemetryBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val showSpinner = runtimeStatus == "Loading…" || runtimeStatus == "Preparing…" || runtimeStatus == "Stopping"
+            val prioritizeStatus = showSpinner || runtimeStatus == "Load failed"
             if (isNoModel) {
                 Text(
                     text = "No model",
@@ -112,14 +115,22 @@ fun InferenceTelemetryBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = AppIcons.Speed,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(13.dp)
-                    )
+                    if (showSpinner) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.5.dp,
+                            color = accentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = AppIcons.Speed,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                     Text(
-                        text = if (tokensPerSecond > 0f) String.format(Locale.US, "%.1f t/s", tokensPerSecond) else runtimeStatus,
+                        text = if (!prioritizeStatus && tokensPerSecond > 0f) String.format(Locale.US, "%.1f t/s", tokensPerSecond) else runtimeStatus,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accentColor,
@@ -133,7 +144,7 @@ fun InferenceTelemetryBar(
                 contextIndicator()
             }
 
-            if (!isNoModel && lastInferenceMs > 0L) {
+            if (!isNoModel && !prioritizeStatus && lastInferenceMs > 0L) {
                 Text(text = "·", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569), maxLines = 1)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

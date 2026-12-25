@@ -107,6 +107,59 @@ internal object InAppFileViewer {
     fun isImagePreviewable(file: File): Boolean =
         file.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
 
+    fun isMarkdownPreviewable(file: File): Boolean {
+        val ext = file.extension.lowercase(Locale.ROOT)
+        val name = file.name.lowercase(Locale.ROOT)
+        return ext == "md" || ext == "markdown" || name == "readme"
+    }
+
+    internal data class MarkdownDocument(
+        val frontMatter: List<Pair<String, List<String>>>,
+        val body: String
+    )
+
+    internal fun splitMarkdownFrontMatter(raw: String): MarkdownDocument {
+        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.lines()
+        if (lines.size < 3 || lines[0].trim() != "---") {
+            return MarkdownDocument(emptyList(), normalized)
+        }
+        val closingIdx = (1 until lines.size).firstOrNull { lines[it].trim() == "---" }
+            ?: return MarkdownDocument(emptyList(), normalized)
+        val entries = mutableListOf<Pair<String, List<String>>>()
+        var currentKey: String? = null
+        val currentValues = mutableListOf<String>()
+        fun flush() {
+            val k = currentKey
+            if (k != null && currentValues.isNotEmpty()) {
+                entries.add(k to currentValues.toList())
+            }
+            currentKey = null
+            currentValues.clear()
+        }
+        for (i in 1 until closingIdx) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            if (trimmed.startsWith("- ") && currentKey != null) {
+                currentValues.add(trimmed.removePrefix("- ").trim().trim('"', '\''))
+            } else {
+                val colon = line.indexOf(':')
+                if (colon > 0 && !line.startsWith(" ") && !line.startsWith("\t")) {
+                    flush()
+                    currentKey = line.substring(0, colon).trim()
+                    val v = line.substring(colon + 1).trim().trim('"', '\'')
+                    if (v.isNotEmpty() && !v.equals("|", ignoreCase = true) && !v.equals(">", ignoreCase = true)) {
+                        currentValues.add(v)
+                    }
+                }
+            }
+        }
+        flush()
+        val body = lines.subList(closingIdx + 1, lines.size).joinToString("\n").trimStart('\n')
+        return MarkdownDocument(entries, body)
+    }
+
     fun isMonospace(file: File): Boolean =
         file.extension.lowercase(Locale.ROOT) in MONOSPACE_EXTENSIONS
 
@@ -222,6 +275,8 @@ internal fun InAppFileViewerDialog(
     val textContent = preview as? InAppFileViewer.PreviewContent.TextContent
     val hfUrl = RepositoryFileDownloads.huggingFaceRepoUrl(repoId)
     val mono = InAppFileViewer.isMonospace(file)
+    val isMarkdown = remember(file.absolutePath) { InAppFileViewer.isMarkdownPreviewable(file) }
+    var renderMarkdown by remember(file.absolutePath) { mutableStateOf(isMarkdown) }
     val listState = rememberLazyListState()
     // Non-null start index enters smooth bounded multi-line SelectionContainer mode.
     var selectionStartLine by remember(file.absolutePath) { mutableStateOf<Int?>(null) }
@@ -252,7 +307,7 @@ internal fun InAppFileViewerDialog(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -288,6 +343,8 @@ internal fun InAppFileViewerDialog(
                                 val end = (start + InAppFileViewer.SELECTION_WINDOW_LINES).coerceAtMost(textContent.lines.size)
                                 "Select mode • Lines ${start + 1}–$end of ${textContent.lines.size}"
                             }
+                            isMarkdown && renderMarkdown && textContent != null ->
+                                "Markdown preview • $sizeText"
                             textContent != null && textContent.truncated ->
                                 "${textContent.lines.size} lines shown • $sizeText (truncated)"
                             textContent != null ->
@@ -300,6 +357,18 @@ internal fun InAppFileViewerDialog(
                             color = if (selectionStartLine != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isMarkdown && textContent != null) {
+                        ViewerPillButton(
+                            label = if (renderMarkdown) "Raw" else "Preview",
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            filled = renderMarkdown,
+                            compact = true,
+                            onClick = {
+                                selectionStartLine = null
+                                renderMarkdown = !renderMarkdown
+                            }
                         )
                     }
                     if (hfUrl != null) {
@@ -373,6 +442,43 @@ internal fun InAppFileViewerDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
+                            } else if (isMarkdown && renderMarkdown && activeSelStart == null) {
+                                val doc = remember(content.lines) {
+                                    InAppFileViewer.splitMarkdownFrontMatter(content.lines.joinToString("\n"))
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (doc.frontMatter.isNotEmpty()) {
+                                        MarkdownFrontMatterCard(
+                                            entries = doc.frontMatter,
+                                            onOpenUrl = { url -> openReleaseNotesUrl(context, url) }
+                                        )
+                                    }
+                                    ReleaseNotesMarkdownView(
+                                        rawMarkdown = doc.body.ifBlank { content.lines.joinToString("\n") },
+                                        hazeState = hazeState
+                                    )
+                                    if (content.truncated) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Preview limited to first ${content.lines.size} lines (${InAppFileViewer.formatSize(content.totalBytes)} total).",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             } else if (activeSelStart != null) {
                                 val start = activeSelStart.coerceIn(0, (content.lines.size - 1).coerceAtLeast(0))
                                 val end = (start + InAppFileViewer.SELECTION_WINDOW_LINES).coerceAtMost(content.lines.size)
@@ -532,7 +638,12 @@ internal fun InAppFileViewerDialog(
                             filled = selectionStartLine != null,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                selectionStartLine = if (selectionStartLine != null) null else listState.firstVisibleItemIndex
+                                if (selectionStartLine != null) {
+                                    selectionStartLine = null
+                                } else {
+                                    renderMarkdown = false
+                                    selectionStartLine = listState.firstVisibleItemIndex
+                                }
                             }
                         )
                         ViewerPillButton(
@@ -566,6 +677,131 @@ internal fun InAppFileViewerDialog(
                             modifier = Modifier.weight(1f),
                             onClick = onDismiss
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MarkdownFrontMatterCard(
+    entries: List<Pair<String, List<String>>>,
+    onOpenUrl: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember(entries) { mutableStateOf(false) }
+    val summaryParts = remember(entries) {
+        buildList {
+            entries.firstOrNull { it.first.equals("library_name", true) }?.second?.firstOrNull()?.let(::add)
+            entries.firstOrNull { it.first.equals("license_name", true) || it.first.equals("license", true) }?.second?.firstOrNull()?.let(::add)
+            val tagCount = entries.firstOrNull { it.first.equals("tags", true) }?.second?.size ?: 0
+            if (tagCount > 0) add("$tagCount tags")
+        }.joinToString(" · ")
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainerHigh.copy(alpha = 0.50f),
+        border = BorderStroke(0.8.dp, colors.primary.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Model Card Metadata",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.primary
+                )
+                if (summaryParts.isNotBlank() && !expanded) {
+                    Text(
+                        text = summaryParts,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Icon(
+                    imageVector = AppIcons.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = colors.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(thickness = 0.6.dp, color = colors.outlineVariant.copy(alpha = 0.30f))
+                    entries.forEach { (key, values) ->
+                        val prettyKey = key.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                        val isTags = key.equals("tags", true)
+                        val isBaseModels = key.equals("base_model", true)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = prettyKey,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onSurfaceVariant
+                            )
+                            if (isTags || values.size > 1) {
+                                androidx.compose.foundation.layout.FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    values.forEach { value ->
+                                        val hfRepoUrl = if (isBaseModels && value.count { it == '/' } == 1 && !value.contains(' ')) {
+                                            "https://huggingface.co/$value"
+                                        } else null
+                                        val url = hfRepoUrl ?: value.takeIf { com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isSafeLinkUrl(it) }
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (url != null) colors.primary.copy(alpha = 0.14f) else colors.surfaceContainerHighest.copy(alpha = 0.55f),
+                                            border = BorderStroke(0.6.dp, if (url != null) colors.primary.copy(alpha = 0.40f) else colors.outlineVariant.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .then(if (url != null) Modifier.clickable { onOpenUrl(url) } else Modifier)
+                                        ) {
+                                            Text(
+                                                text = value,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                color = if (url != null) colors.primary else colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                val value = values.firstOrNull().orEmpty()
+                                val isLink = com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isSafeLinkUrl(value)
+                                Text(
+                                    text = value,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        textDecoration = if (isLink) androidx.compose.ui.text.style.TextDecoration.Underline else null
+                                    ),
+                                    color = if (isLink) colors.primary else colors.onSurface,
+                                    modifier = if (isLink) Modifier.clickable { onOpenUrl(value) } else Modifier
+                                )
+                            }
+                        }
                     }
                 }
             }

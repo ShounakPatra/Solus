@@ -215,7 +215,11 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                     val annEnd = outLen
                     map[end] = outLen
                     builder.addStyle(
-                        SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            background = linkColor.copy(alpha = 0.11f)
+                        ),
                         annStart,
                         annEnd
                     )
@@ -231,6 +235,11 @@ internal fun formatMarkdownSegmentWithOffsetMap(
             if (closeBracket > i && closeBracket + 1 < n && source[closeBracket + 1] == '(') {
                 val closeParen = findClosingCharOnLine(source, closeBracket + 2, ')')
                 if (closeParen > closeBracket + 1) {
+                    val rawUrl = source.substring(closeBracket + 2, closeParen).trim().substringBefore(' ')
+                    val linkStyle = SpanStyle(
+                        color = linkColor,
+                        textDecoration = TextDecoration.Underline
+                    )
                     map[i] = outLen
                     val annStart = outLen
                     var k = i + 1
@@ -241,14 +250,14 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                     val annEnd = outLen
                     skipRange(closeBracket, closeParen + 1)
                     if (annEnd > annStart) {
-                        builder.addStyle(
-                            SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline
-                            ),
-                            annStart,
-                            annEnd
-                        )
+                        builder.addStyle(linkStyle, annStart, annEnd)
+                        if (com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isSafeLinkUrl(rawUrl)) {
+                            builder.addLink(
+                                androidx.compose.ui.text.LinkAnnotation.Url(rawUrl),
+                                annStart,
+                                annEnd
+                            )
+                        }
                     }
                     i = closeParen + 1
                     continue
@@ -256,20 +265,55 @@ internal fun formatMarkdownSegmentWithOffsetMap(
             }
         }
 
-        // Bold / Italic emphasis: ***, **, *, _
-        if (ch == '*' || (ch == '_' && isUnderscoreEmphasisEdge(source, i))) {
+        // Strikethrough: ~~text~~
+        if (ch == '~' && source.startsWith("~~", i)) {
+            val contentStart = i + 2
+            val end = source.indexOf("~~", startIndex = contentStart)
+            if (end > contentStart && !source.substring(contentStart, end).contains('\n')) {
+                skipRange(i, contentStart)
+                val annStart = outLen
+                var k = contentStart
+                while (k < end) {
+                    emitChar(k, source[k])
+                    k++
+                }
+                val annEnd = outLen
+                skipRange(end, end + 2)
+                if (annEnd > annStart) {
+                    builder.addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), annStart, annEnd)
+                }
+                i = end + 2
+                continue
+            }
+        }
+
+        // Bold / Italic emphasis: ***, **, __, *, _ (strict word-boundary edges for underscores)
+        val isUnderscoreOpen = ch == '_' &&
+            com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreOpeningEdge(source, i)
+        if (ch == '*' || isUnderscoreOpen) {
             val marker = when {
                 ch == '*' && source.startsWith("***", i) -> "***"
                 ch == '*' && source.startsWith("**", i) -> "**"
                 ch == '*' -> "*"
+                source.startsWith("__", i) -> "__"
                 else -> "_"
             }
             val contentStart = i + marker.length
-            val end = source.indexOf(marker, startIndex = contentStart)
-            if (end > contentStart &&
-                !source.substring(contentStart, end).contains('\n') &&
-                (marker != "_" || isUnderscoreEmphasisEdge(source, end))
-            ) {
+            var searchFrom = contentStart
+            var end = -1
+            while (searchFrom < n) {
+                val candidate = source.indexOf(marker, startIndex = searchFrom)
+                if (candidate < 0) break
+                if (source.substring(contentStart, candidate).contains('\n')) break
+                if (candidate > contentStart && (ch != '_' ||
+                        com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreClosingEdge(source, candidate + marker.length - 1))
+                ) {
+                    end = candidate
+                    break
+                }
+                searchFrom = candidate + 1
+            }
+            if (end > contentStart && !source.substring(contentStart, end).startsWith(' ')) {
                 skipRange(i, contentStart)
                 val annStart = outLen
                 var k = contentStart
@@ -282,7 +326,7 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                 if (annEnd > annStart) {
                     val style = when (marker) {
                         "***" -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                        "**" -> SpanStyle(fontWeight = FontWeight.Bold)
+                        "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
                         else -> SpanStyle(fontStyle = FontStyle.Italic)
                     }
                     builder.addStyle(style, annStart, annEnd)
@@ -514,10 +558,4 @@ private fun findApproximateEnd(
     } else {
         (approxStart + trimmed.length).coerceIn(approxStart, bound)
     }
-}
-
-private fun isUnderscoreEmphasisEdge(text: String, index: Int): Boolean {
-    val prev = if (index > 0) text[index - 1] else ' '
-    val next = if (index + 1 < text.length) text[index + 1] else ' '
-    return !prev.isLetterOrDigit() || !next.isLetterOrDigit()
 }

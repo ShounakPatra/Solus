@@ -1016,6 +1016,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult?>(null)
     val updateState = _updateState.asStateFlow()
 
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog = _showUpdateDialog.asStateFlow()
+
     private val _updateDownloadStatus = MutableStateFlow<UpdateDownloadStatus>(UpdateDownloadStatus.Idle)
     val updateDownloadStatus = _updateDownloadStatus.asStateFlow()
 
@@ -1175,7 +1178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var updateDownloadJob: kotlinx.coroutines.Job? = null
     private var updateCheckJob: kotlinx.coroutines.Job? = null
 
-    fun checkForUpdates(silent: Boolean = false) {
+    fun checkForUpdates(silent: Boolean = false, openDialog: Boolean = false) {
         if (_isCheckingForUpdates.value) return
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
@@ -1190,15 +1193,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (result is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpToDate) {
-                com.shounak.localmeshai.utils.AppUpdateManager.deleteDownloadedApks(getApplication())
-                com.shounak.localmeshai.utils.AppUpdateManager.cancelUpdateNotification(getApplication())
+                com.shounak.localmeshai.utils.AppUpdateManager.onAppUpToDate(getApplication())
+                _showUpdateDialog.value = false
             } else if (result is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable) {
-                if (appSettingsData.value.autoCheckUpdates) {
-                    com.shounak.localmeshai.utils.AppUpdateManager.sendUpdateAvailableNotification(
-                        context = getApplication(),
-                        updateInfo = result.updateInfo
+                // Never fire notifications when opening the app; background JobScheduler handles 3-day reminders.
+                val shouldOpen = openDialog || !silent ||
+                    com.shounak.localmeshai.utils.AppUpdateManager.shouldAutoShowUpdateDialog(
+                        getApplication(),
+                        result.updateInfo.latestVersion
                     )
+                if (shouldOpen) {
+                    _showUpdateDialog.value = true
                 }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_updateState.value is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable) {
+            _showUpdateDialog.value = true
+        }
+    }
+
+    fun dismissUpdateDialog(rememberForVersion: Boolean = true) {
+        _showUpdateDialog.value = false
+        if (rememberForVersion) {
+            val available = _updateState.value as? com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable
+            if (available != null) {
+                com.shounak.localmeshai.utils.AppUpdateManager.markUpdateDialogDismissed(
+                    getApplication(),
+                    available.updateInfo.latestVersion
+                )
             }
         }
     }
@@ -1241,6 +1266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdateState() {
         cancelUpdateDownload()
+        dismissUpdateDialog(rememberForVersion = true)
         _updateState.value = null
         _updateDownloadStatus.value = UpdateDownloadStatus.Idle
     }

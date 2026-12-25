@@ -694,7 +694,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     val path = currentModelPath
-                    if (path != null && _isModelReady.value) {
+                    if (path != null && (_isModelReady.value || _isInitializing.value)) {
                         Log.i("VisionViewModel", "Backend preference changed to $newPref, reloading vision model: $path")
                         initModel(
                             path = path,

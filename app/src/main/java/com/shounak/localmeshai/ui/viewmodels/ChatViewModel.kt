@@ -787,7 +787,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     val path = currentModelPath
-                    if (path != null && _isModelReady.value) {
+                    if (path != null && (_isModelReady.value || _isInitializing.value)) {
                         Log.i("ChatViewModel", "Backend preference changed to $newPref, reloading active model: $path")
                         initModel(
                             path = path,
@@ -1232,6 +1232,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _isInitializing.value = false
             return
         }
+        _sessionState.value = InferenceSessionState.Preparing(modelId = currentModelId)
 
         initJob = viewModelScope.launch(Dispatchers.IO) {
             try {
