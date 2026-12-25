@@ -1046,9 +1046,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DownloadStateStore.initialize(application)
         com.shounak.localmeshai.ai.SharedRequestCoordinator.initApplicationContext(application)
         viewModelScope.launch {
+            var lastSearchIndexSignature: List<List<String>>? = null
             androidx.compose.runtime.snapshotFlow { availableModels.toList() }.collect { models ->
                 com.shounak.localmeshai.ai.SharedRequestCoordinator.updateAvailableModels(models)
-                com.shounak.localmeshai.ui.screens.SettingsSearchIndex.syncAvailableModels(models)
+                val sig = models.map { listOf(it.id, it.name, it.fileName, it.type.name, it.localPath.orEmpty()) }
+                if (sig != lastSearchIndexSignature) {
+                    lastSearchIndexSignature = sig
+                    com.shounak.localmeshai.ui.screens.SettingsSearchIndex.syncAvailableModels(models)
+                }
             }
         }
         applySavedModelNamesToList()
@@ -2503,7 +2508,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        val msg = e.message ?: "Failed to resolve repository"
+                        val msg = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            e,
+                            target = "Hugging Face",
+                            fallback = "Failed to resolve repository."
+                        )
                         val isAuth = msg.contains("token", ignoreCase = true) || msg.contains("401") || msg.contains("403") || msg.contains("access denied", ignoreCase = true)
                         _hfResolutionState.value = HfResolutionUiState.Error(msg, isAuthError = isAuth)
                     }
@@ -2538,22 +2547,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         queuedModels++
                         accepted += variant.downloadFiles.map { file -> file.path }
                         projector?.let { accepted += it.path }
-                    }.onFailure { failures += "${variant.name}: ${it.message ?: "Could not start download"}" }
+                    }.onFailure {
+                        val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            it,
+                            target = "Hugging Face",
+                            fallback = "Could not start download"
+                        )
+                        failures += "${variant.name}: $friendly"
+                    }
                 }
                 if (storedFiles.isNotEmpty()) {
                     try {
                         com.shounak.localmeshai.utils.RepositoryFileDownloads.enqueue(getApplication(), state.repoInfo, storedFiles)
                         accepted += storedFiles.map { it.path }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (failure: Exception) { failures += failure.message ?: "Could not start repository-file downloads" }
+                    catch (failure: Exception) {
+                        failures += com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            failure,
+                            target = "Hugging Face",
+                            fallback = "Could not start repository-file downloads"
+                        )
+                    }
                 }
                 if (_hfResolutionState.value === state) {
+                    val queuedFilesCount = storedFiles.count { it.path in accepted }
                     _hfSelectedPaths.value = selected - accepted
-                    _hfSubmissionSummary.value = "Queued $queuedModels model bundle(s) and ${storedFiles.count { it.path in accepted }} separate file(s). Required companions are included automatically."
+                    _hfSubmissionSummary.value = if (queuedModels > 0 || queuedFilesCount > 0) {
+                        "Queued $queuedModels model bundle(s) and $queuedFilesCount separate file(s). Required companions are included automatically."
+                    } else {
+                        null
+                    }
                     _variantSubmissionError.value = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { _variantSubmissionError.value = failure.message ?: "Could not start downloads" }
+            catch (failure: Exception) {
+                _variantSubmissionError.value = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    failure,
+                    target = "Hugging Face",
+                    fallback = "Could not start downloads"
+                )
+            }
             finally { _isSubmittingVariantDownload.value = false }
         }
     }
@@ -3035,7 +3068,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 localPath = snapshot.localPath ?: current.localPath, bundle = bundle,
                                 backend = updatedBackend,
                                 downloadedBytes = snapshot.downloadedBytes, totalBytes = snapshot.totalBytes,
-                                downloadedAt = snapshot.downloadedAt, bytesPerSecond = 0L, errorMessage = null)
+                                downloadedAt = snapshot.downloadedAt, bytesPerSecond = 0L, etaSeconds = -1L, errorMessage = null)
                             val accepted = withContext(Dispatchers.Main.immediate) {
                                 if (latestSnapshotGenerations[current.id] != gen || availableModels.none { it.id == current.id }) false
                                 else {
@@ -3055,6 +3088,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             downloadStartedAt = snapshot.startedAt,
                             downloadedBytes = snapshot.downloadedBytes, totalBytes = snapshot.totalBytes,
                             bytesPerSecond = snapshot.bytesPerSecond,
+                            etaSeconds = snapshot.etaSeconds,
                             localPath = if (snapshot.status == ModelStatus.NotDownloaded) null else snapshot.localPath ?: model.localPath,
                             errorMessage = snapshot.errorMessage, loadRestriction = null,
                             downloadedAt = if (snapshot.status == ModelStatus.NotDownloaded) 0L else snapshot.downloadedAt.takeIf { it > 0 } ?: model.downloadedAt
@@ -3312,6 +3346,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         ModelRuntimeCoordinator.setReleasedCallback(ModelRuntimeOwner.Chat, null)
         ModelRuntimeCoordinator.setReleasedCallback(ModelRuntimeOwner.Vision, null)
+        DownloadController.getInstance(getApplication()).inferenceShutdownAwaiter = null
         val inspJob = importInspectionJob
         importInspectionJob = null
         val regJob = registrationJob

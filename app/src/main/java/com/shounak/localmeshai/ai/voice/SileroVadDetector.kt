@@ -62,12 +62,14 @@ class SileroVadDetector(
     }
 
     fun resetStates() {
-        stateBuffer.fill(0f)
-        hBuffer.fill(0f)
-        cBuffer.fill(0f)
-        contextTail.fill(0f)
-        if (vadBreadcrumbRecorded.compareAndSet(true, false)) {
-            com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
+        synchronized(sessionLock) {
+            stateBuffer.fill(0f)
+            hBuffer.fill(0f)
+            cBuffer.fill(0f)
+            contextTail.fill(0f)
+            if (vadBreadcrumbRecorded.compareAndSet(true, false)) {
+                com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
+            }
         }
     }
 

@@ -82,6 +82,11 @@ object ErrorClassifier {
             text.contains("exceeds context") ||
             text.contains("exceed the model context") ||
             text.contains("prompt is too long") ||
+            text.contains("input token ids are too long") ||
+            text.contains("token ids are too long") ||
+            text.contains("exceeding the maximum number of tokens") ||
+            text.contains("maximum number of tokens allowed") ||
+            (text.contains("status code: 3") && text.contains("token")) ||
             text.contains("kv cache")
 
         val isCancellation = text.contains("cancelled") ||
@@ -145,26 +150,61 @@ object ErrorClassifier {
                 )
             }
 
+            // 0c. Context window limit (including LiteRT-LM Status Code 3)
+            lower.contains("input token ids are too long") ||
+                lower.contains("token ids are too long") ||
+                lower.contains("exceeding the maximum number of tokens") ||
+                lower.contains("maximum number of tokens allowed") ||
+                lower.contains("too long for the model") ||
+                lower.contains("context capacity exceeded") ||
+                (lower.contains("status code: 3") && lower.contains("token")) -> {
+                ClassifiedError(
+                    category = ErrorCategory.InvalidFormat,
+                    headline = "Context Limit Reached",
+                    message = "This conversation or attachment is too long for the model's current context window.",
+                    suggestion = "Start a new chat, shorten your message, or increase Context Length in model settings."
+                )
+            }
+
             // 1. Offline / No internet connection
             lower.contains("no internet connection") ||
                 lower.contains("unable to resolve host") ||
                 lower.contains("no address associated with hostname") ||
                 lower.contains("network is unreachable") ||
                 lower.contains("unknownhostexception") ||
-                lower.contains("connectexception") -> {
+                lower.contains("noroutetohostexception") ||
+                lower.contains("connectexception") ||
+                lower.contains("failed to connect") ||
+                lower.contains("connection refused") ||
+                lower.contains("eai_nodata") ||
+                lower.contains("eai_again") -> {
                 ClassifiedError(
                     category = ErrorCategory.NoInternet,
                     headline = "No Internet Connection",
-                    message = "Your device is not connected to the internet. Downloads require an active network.",
-                    suggestion = "Check your Wi-Fi or mobile data connection and try again.",
+                    message = "Couldn't reach the server. Check your Wi-Fi or mobile data connection.",
+                    suggestion = "Verify your internet connection and try again.",
                     isRetryAction = true
                 )
             }
 
-            // 2. Timeout / interrupted network
+            // 2. Timeout / TLS / interrupted network
+            lower.contains("sslexception") ||
+                lower.contains("sslhandshake") ||
+                lower.contains("certpathvalidatorexception") ||
+                lower.contains("trust anchor") -> {
+                ClassifiedError(
+                    category = ErrorCategory.ConnectionTimeout,
+                    headline = "Secure Connection Failed",
+                    message = "Could not establish a secure HTTPS connection to the server.",
+                    suggestion = "Check your device date/time or network proxy and try again.",
+                    isRetryAction = true
+                )
+            }
+
             lower.contains("timed out") ||
                 lower.contains("timeout") ||
                 lower.contains("connection reset") ||
+                lower.contains("software caused connection abort") ||
                 lower.contains("broken pipe") ||
                 lower.contains("unexpected end of stream") ||
                 lower.contains("download interrupted") -> {
@@ -261,7 +301,9 @@ object ErrorClassifier {
                 lower.contains("reason_low_memory") ||
                 lower.contains("critically low") ||
                 lower.contains("not enough free ram") ||
+                lower.contains("not enough memory") ||
                 lower.contains("out of memory") ||
+                Regex("\\boom\\b").containsMatchIn(lower) ||
                 lower.contains("lmk") -> {
                 ClassifiedError(
                     category = ErrorCategory.HardwareIncompatible,
@@ -319,7 +361,10 @@ object ErrorClassifier {
         if (isRecoverableInlineError(message = rawError)) return false
         val lower = rawError.lowercase(Locale.US)
         if (lower.contains("low memory") ||
+            lower.contains("not enough memory") ||
+            lower.contains("out of memory") ||
             lower.contains("outofmemory") ||
+            Regex("\\boom\\b").containsMatchIn(lower) ||
             lower.contains("std::bad_alloc") ||
             lower.contains("enospc") ||
             lower.contains("sigkill") ||
@@ -430,20 +475,36 @@ object ErrorClassifier {
             )
         }
 
+        val isContextLimit = lower.contains("contextcapacityexception") ||
+            lower.contains("exceeds context") ||
+            lower.contains("input token ids are too long") ||
+            lower.contains("token ids are too long") ||
+            lower.contains("exceeding the maximum number of tokens") ||
+            lower.contains("maximum number of tokens allowed") ||
+            lower.contains("too long for the model") ||
+            (lower.contains("status code: 3") && lower.contains("token"))
+        if (isContextLimit) {
+            return CrashExplanation(
+                headline = "Context Limit Reached",
+                summary = "The conversation and attached images/audio exceeded the model's active context window${modelClause}.",
+                recommendation = "Start a new chat, shorten your message, send fewer attachments at once, or raise Context Length in model settings.",
+                categoryBadge = "CONTEXT LIMIT",
+                isReportableBug = false
+            )
+        }
+
         val isStorageOrMissingModel = lower.contains("enospc") ||
             lower.contains("no space left on device") ||
             lower.contains("insufficient storage") ||
             lower.contains("disk full") ||
             lower.contains("filenotfoundexception") ||
             lower.contains("model file not found") ||
-            lower.contains("no accessible file found") ||
-            lower.contains("contextcapacityexception") ||
-            lower.contains("exceeds context")
+            lower.contains("no accessible file found")
         if (isStorageOrMissingModel) {
             return CrashExplanation(
                 headline = "Device Storage or Model File Limit",
-                summary = "The operation stopped due to limited device storage, a missing model file, or a context-window limit${modelClause}.",
-                recommendation = "Free internal storage, verify the model files are downloaded intact, or reduce Context Length before retrying.",
+                summary = "The operation stopped due to limited device storage or a missing model file${modelClause}.",
+                recommendation = "Free internal storage or verify the model files are downloaded intact before retrying.",
                 categoryBadge = "ENVIRONMENT",
                 isReportableBug = false
             )

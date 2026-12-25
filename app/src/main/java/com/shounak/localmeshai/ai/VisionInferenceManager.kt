@@ -727,6 +727,13 @@ class VisionInferenceManager(context: Context) {
             }
         } else if (runtime == RuntimeKind.LiteRtLm) {
             val kvBefore = runCatching { liteRtConversation?.getTokenCount() ?: 0 }.getOrDefault(0).coerceAtLeast(0)
+            val hasImage = effectiveBitmap != null || preparedImageFile != null
+            val imageCount = (if (hasImage) 1 else 0) + extraImageFiles
+                .distinctBy { it.absolutePath }
+                .take(2)
+                .count { it.isFile && it.absolutePath != preparedImageFile?.absolutePath }
+            val hasAudio = audioFile != null || audioBytes?.isNotEmpty() == true
+            val mediaReserve = imageCount * 512 + if (hasAudio) 512 else 0
             val requestedOut = com.shounak.localmeshai.utils.AppSettings.getInstance(context).settings.value.defaultMaxLength
                 .takeIf { it > 0 } ?: 1024
             var budget = PortableHistoryBudget.enforce(
@@ -734,7 +741,7 @@ class VisionInferenceManager(context: Context) {
                 requestedOutputTokens = requestedOut,
                 messages = null,
                 prompt = prompt,
-                priorSessionTokens = kvBefore
+                priorSessionTokens = kvBefore + mediaReserve
             )
             if (budget is PortableHistoryBudget.BudgetResult.ExceedsContextLimit && kvBefore > 0) {
                 val freshBudget = PortableHistoryBudget.enforce(
@@ -742,7 +749,7 @@ class VisionInferenceManager(context: Context) {
                     requestedOutputTokens = requestedOut,
                     messages = null,
                     prompt = prompt,
-                    priorSessionTokens = 0
+                    priorSessionTokens = mediaReserve
                 )
                 if (freshBudget is PortableHistoryBudget.BudgetResult.Fit) {
                     resetConversation(thinkingMode = thinkingMode, initialMessages = null)
@@ -882,7 +889,6 @@ class VisionInferenceManager(context: Context) {
                         activeBackend = activeBackendDisplayName.ifBlank { if (isVulkan) "Vulkan GPU" else "CPU" },
                         contextWindow = effectiveContextWindow
                     )
-                    responseController.isStructuredMode = true
                     streamLlamaCppVision(
                         bitmap = effectiveBitmap,
                         prompt = budgetedPrompt,
@@ -975,8 +981,16 @@ class VisionInferenceManager(context: Context) {
             val acceptedAnswer = responseController.getFinalAnswer()
             val rawReasoning = responseController.getReasoningText()
             timing?.endGeneration()
+            val lowerErr = t.message.orEmpty().lowercase(java.util.Locale.US)
             val isContextLimit = t is ContextCapacityException ||
-                (t is LlamaExecutionException && t.category == LlamaFailureCategory.ContextCapacityExceeded)
+                (t is LlamaExecutionException && t.category == LlamaFailureCategory.ContextCapacityExceeded) ||
+                lowerErr.contains("input token ids are too long") ||
+                lowerErr.contains("exceeding the maximum number of tokens") ||
+                lowerErr.contains("maximum number of tokens allowed") ||
+                (lowerErr.contains("status code: 3") && lowerErr.contains("token"))
+            if (isContextLimit && runtime == RuntimeKind.LiteRtLm && !stopRequested) {
+                runCatching { resetConversation(thinkingMode = thinkingMode, initialMessages = null) }
+            }
             val isRecoverable = isContextLimit || ErrorClassifier.isRecoverableInlineError(t, t.message)
             val effectiveError = if (isContextLimit) {
                 ContextCapacityException(
@@ -1640,14 +1654,30 @@ class VisionInferenceManager(context: Context) {
         toolRecorder.clear()
         lastToolsRequestId = requestId
         val textSeen = java.util.concurrent.atomic.AtomicBoolean(false)
-        suspend fun attempt() = streamLiteRtLmVisionAttempt(bitmap, prompt, audioFile, audioBytes,
-            thinkingMode, preparedImageFile, extraImageFiles, requestId, timing, onProgress, onTokensGenerated,
+        suspend fun attempt(attemptId: Int) = streamLiteRtLmVisionAttempt(bitmap, prompt, audioFile, audioBytes,
+            thinkingMode, preparedImageFile, extraImageFiles, requestId, attemptId, timing, onProgress, onTokensGenerated,
             responseSnapshot, publisher, responseController, textSeen, onUpdate)
         try {
-            return attempt().also { completedLiteRtTurns++ }
+            return attempt(1).also { completedLiteRtTurns++ }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            val lowerMsg = failure.message.orEmpty().lowercase(java.util.Locale.US)
+            val isTokenOverflow = lowerMsg.contains("input token ids are too long") ||
+                lowerMsg.contains("exceeding the maximum number of tokens") ||
+                lowerMsg.contains("maximum number of tokens allowed") ||
+                (lowerMsg.contains("status code: 3") && lowerMsg.contains("token"))
+            if (isTokenOverflow && (completedLiteRtTurns > 0 || liteRtConversationUsed) &&
+                !textSeen.get() && !stopRequested && !isBeingClosed) {
+                Log.w(TAG, "LiteRT-LM vision conversation exceeded context limit; resetting and retrying current turn", failure)
+                onAttemptChanged?.invoke(2)
+                responseController?.beginAttempt(2)
+                publisher?.beginAttempt(2)
+                resetConversation(thinkingMode = thinkingMode, initialMessages = null)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
+                return attempt(2).also { completedLiteRtTurns++ }
+            }
             if (!conversationHasTools || completedLiteRtTurns != 0 || textSeen.get() ||
                 stopRequested || isBeingClosed || toolRecorder.snapshot().isNotEmpty()) throw failure
             Log.w(TAG, "First vision tool turn failed before text; retrying without tools", failure)
@@ -1667,7 +1697,7 @@ class VisionInferenceManager(context: Context) {
             used.forEach(toolRecorder::add)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
-            return attempt().also { completedLiteRtTurns++ }
+            return attempt(2).also { completedLiteRtTurns++ }
         }
     }
 
@@ -1680,6 +1710,7 @@ class VisionInferenceManager(context: Context) {
         preparedImageFile: File?,
         extraImageFiles: List<File> = emptyList(),
         requestId: String = "",
+        attemptId: Int = 1,
         timing: InferenceTiming? = null,
         onProgress: ((RequestProgress) -> Unit)? = null,
         onTokensGenerated: ((Int) -> Unit)? = null,
@@ -1741,7 +1772,7 @@ class VisionInferenceManager(context: Context) {
             val sendStartNanos = java.util.concurrent.atomic.AtomicLong(0L)
             val adapter = LiteRtStreamAdapter(
                 requestId = requestId,
-                attemptId = 1,
+                attemptId = attemptId,
                 thinkingMode = thinkingMode,
                 reasoningChannelKeys = configuredCapabilities?.capabilities?.reasoningChannels.orEmpty(),
                 onFirstToken = {
@@ -1773,7 +1804,7 @@ class VisionInferenceManager(context: Context) {
                         reasoning = snap.reasoningText,
                         isThinkingActive = snap.isThinkingActive,
                         reqId = requestId,
-                        attemptId = 1,
+                        attemptId = attemptId,
                         replaceSnapshot = true
                     )
                     publisher?.notifyStructuredUpdate()
@@ -1866,10 +1897,18 @@ class VisionInferenceManager(context: Context) {
             throw IllegalArgumentException("Failed to process image", t)
         }
         val mediaPipeAudioBytes = try {
-            if (hasAudioBytes) audioBytes else audioFile?.readBytes()
+            if (hasAudioBytes) {
+                audioBytes
+            } else if (audioFile != null) {
+                val maxAudioBytes = 50L * 1024L * 1024L
+                require(audioFile.length() <= maxAudioBytes) { "Audio attachment is too large (max 50 MB)." }
+                audioFile.readBytes()
+            } else {
+                null
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to read audio attachment", t)
-            throw IllegalArgumentException("Failed to read audio", t)
+            throw IllegalArgumentException(t.message ?: "Failed to read audio", t)
         }
         return try {
             val graphOptions = GraphOptions.builder()
@@ -2079,25 +2118,40 @@ class VisionInferenceManager(context: Context) {
         val targetMessageIndex = conversationMessages.lastIndex.coerceAtLeast(0)
         val mediaInputs = mutableListOf<MultimodalMediaInput>()
 
+        fun appendImageFile(file: File, msgIdx: Int) {
+            if (!file.exists() || !file.isFile) return
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
+            var sample = 1
+            val maxDim = 1536
+            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull() ?: return
+            try {
+                val width = decoded.width
+                val height = decoded.height
+                val pixels = IntArray(width * height)
+                decoded.getPixels(pixels, 0, width, 0, 0, width, height)
+                val rgb = ByteArray(width * height * 3)
+                var outIdx = 0
+                for (pixel in pixels) {
+                    rgb[outIdx++] = ((pixel shr 16) and 0xFF).toByte()
+                    rgb[outIdx++] = ((pixel shr 8) and 0xFF).toByte()
+                    rgb[outIdx++] = (pixel and 0xFF).toByte()
+                }
+                mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = msgIdx))
+            } finally {
+                decoded.recycle()
+            }
+        }
+
         // Multi-turn prior images
         for ((msgIdx, file) in multiTurnImageFiles) {
-            if (msgIdx != targetMessageIndex && file.exists() && file.isFile) {
-                val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                if (decoded != null) {
-                    val width = decoded.width
-                    val height = decoded.height
-                    val pixels = IntArray(width * height)
-                    decoded.getPixels(pixels, 0, width, 0, 0, width, height)
-                    val rgb = ByteArray(width * height * 3)
-                    var outIdx = 0
-                    for (pixel in pixels) {
-                        rgb[outIdx++] = ((pixel shr 16) and 0xFF).toByte()
-                        rgb[outIdx++] = ((pixel shr 8) and 0xFF).toByte()
-                        rgb[outIdx++] = (pixel and 0xFF).toByte()
-                    }
-                    mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = msgIdx))
-                    decoded.recycle()
-                }
+            if (msgIdx != targetMessageIndex) {
+                appendImageFile(file, msgIdx)
             }
         }
 
@@ -2119,26 +2173,7 @@ class VisionInferenceManager(context: Context) {
         extraImageFiles
             .distinctBy { it.absolutePath }
             .take(2)
-            .forEach { file ->
-                if (file.exists() && file.isFile) {
-                    val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                    if (decoded != null) {
-                        val width = decoded.width
-                        val height = decoded.height
-                        val pixels = IntArray(width * height)
-                        decoded.getPixels(pixels, 0, width, 0, 0, width, height)
-                        val rgb = ByteArray(width * height * 3)
-                        var outIdx = 0
-                        for (pixel in pixels) {
-                            rgb[outIdx++] = ((pixel shr 16) and 0xFF).toByte()
-                            rgb[outIdx++] = ((pixel shr 8) and 0xFF).toByte()
-                            rgb[outIdx++] = (pixel and 0xFF).toByte()
-                        }
-                        mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = targetMessageIndex))
-                        decoded.recycle()
-                    }
-                }
-            }
+            .forEach { file -> appendImageFile(file, targetMessageIndex) }
 
         val targetSampleRate = engine.getMetadata()?.audioSampleRate?.takeIf { it > 0 } ?: AudioUtils.TARGET_SAMPLE_RATE
 
@@ -2180,14 +2215,16 @@ class VisionInferenceManager(context: Context) {
                     onProgress?.invoke(RequestProgress.Generating)
                 },
                 onStructuredToken = { answer, reasoning, isThinkingActive ->
-                    responseController?.appendStructured(
-                        answer = answer,
-                        reasoning = reasoning,
-                        isThinkingActive = isThinkingActive,
-                        reqId = requestId,
-                        attemptId = 1
-                    )
-                    publisher?.notifyStructuredUpdate()
+                    if (answer.isNotEmpty() || reasoning.isNotEmpty() || isThinkingActive) {
+                        responseController?.appendStructured(
+                            answer = answer,
+                            reasoning = reasoning,
+                            isThinkingActive = isThinkingActive,
+                            reqId = requestId,
+                            attemptId = 1
+                        )
+                        publisher?.notifyStructuredUpdate()
+                    }
                 }
             ) { token ->
                 if (stopRequested) return@generateMultimodalStream
@@ -2284,14 +2321,16 @@ class VisionInferenceManager(context: Context) {
                         onProgress?.invoke(RequestProgress.Generating)
                     },
                     onStructuredToken = { answer, reasoning, isThinkingActive ->
-                        responseController?.appendStructured(
-                            answer = answer,
-                            reasoning = reasoning,
-                            isThinkingActive = isThinkingActive,
-                            reqId = requestId,
-                            attemptId = 2
-                        )
-                        publisher?.notifyStructuredUpdate()
+                        if (answer.isNotEmpty() || reasoning.isNotEmpty() || isThinkingActive) {
+                            responseController?.appendStructured(
+                                answer = answer,
+                                reasoning = reasoning,
+                                isThinkingActive = isThinkingActive,
+                                reqId = requestId,
+                                attemptId = 2
+                            )
+                            publisher?.notifyStructuredUpdate()
+                        }
                     }
                 ) { token ->
                     if (stopRequested) return@generateMultimodalStream

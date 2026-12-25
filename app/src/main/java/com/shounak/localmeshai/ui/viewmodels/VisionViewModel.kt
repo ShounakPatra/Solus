@@ -1523,7 +1523,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     val uIndex = messages.indexOfFirst { it.id == userMessageId }
                     if (uIndex >= 0 && uIndex < messages.size) {
                         messages[uIndex] = messages[uIndex].copy(
-                            bitmap = effectiveBitmap,
+                            bitmap = if (persistentImageFile != null) null else effectiveBitmap,
                             imagePath = persistentImageFile?.absolutePath,
                             audioPath = persistentAudioFile?.absolutePath,
                             audioDurationMs = resolvedAudioDurationMs,
@@ -2406,6 +2406,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         deleteSessions(listOf(sessionId))
     }
 
+    fun deleteChatSessions(sessionIds: List<String>) {
+        if (sessionIds.isEmpty()) return
+        deleteSessions(sessionIds.distinct())
+    }
+
     fun clearHistory() {
         deleteSessions(imageChatSessions.map { it.id })
     }
@@ -2499,7 +2504,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     audioDurationMs = if (audioDurationMs > 0L) audioDurationMs else previous.audioDurationMs,
                     documentName = documentName ?: previous.documentName,
                     documentId = sessionDocId,
-                    messages = messages.toList()
+                    messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it }
                 )
                 if (currentSessionDocumentId == null && sessionDocId != null) {
                     currentSessionDocumentId = sessionDocId
@@ -2533,7 +2538,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = audioDurationMs,
             documentName = documentName,
             documentId = sessionDocId,
-            messages = messages.toList(),
+            messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it },
             backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
                 activeBackendLabel = _activeBackend.value,
                 configuredPreference = appSettings.settings.value.llamaBackendPreference
@@ -2618,7 +2623,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = if (audioDurationMs > 0L) audioDurationMs else (anyUserWithAudio?.audioDurationMs ?: previous?.audioDurationMs ?: 0L),
             documentName = documentName ?: anyUserWithDoc?.documentName ?: previous?.documentName,
             documentId = sessionDocId,
-            messages = messages.toList(),
+            messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it },
             backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
                 activeBackendLabel = _activeBackend.value,
                 configuredPreference = appSettings.settings.value.llamaBackendPreference,
@@ -3019,7 +3024,6 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 message.text.trim() !in PLACEHOLDER_ANSWERS
         }
         if (assistantIndex == -1) {
-            persistSessions()
             return
         }
         val userMessage = messages.take(assistantIndex).lastOrNull { it.isUser } ?: return

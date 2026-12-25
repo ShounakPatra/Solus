@@ -78,7 +78,8 @@ data class ModelInfo(
     val downloadSpec: ModelDownloadSpec? = null,
     val supportsVisionInput: Boolean = false,
     val loadRestriction: LoadRestriction? = null,
-    val downloadStartedAt: Long = 0L
+    val downloadStartedAt: Long = 0L,
+    val etaSeconds: Long = -1L
 ) {
     /** Old persisted descriptions counted only selected weights, before companion discovery. */
     val displayDescription: String
@@ -183,19 +184,17 @@ data class ModelInfo(
 
     val etaString: String
         get() {
-            if (status != ModelStatus.Downloading || bytesPerSecond <= 0L || totalBytes <= 0L || downloadedBytes >= totalBytes) {
+            if (status != ModelStatus.Downloading || totalBytes <= 0L || downloadedBytes >= totalBytes) {
                 return ""
             }
-            val remainingBytes = totalBytes - downloadedBytes
-            val secondsLeft = (remainingBytes / bytesPerSecond).coerceAtLeast(1L)
-            val hours = secondsLeft / 3600L
-            val minutes = (secondsLeft % 3600L) / 60L
-            val seconds = secondsLeft % 60L
-            return when {
-                hours > 0L -> String.format(java.util.Locale.US, "%dh %dm", hours, minutes)
-                minutes > 0L -> String.format(java.util.Locale.US, "%dm %ds", minutes, seconds)
-                else -> String.format(java.util.Locale.US, "%ds", seconds)
+            val secondsLeft = if (etaSeconds > 0L) {
+                etaSeconds
+            } else if (bytesPerSecond > 0L) {
+                ((totalBytes - downloadedBytes) / bytesPerSecond).coerceAtLeast(1L)
+            } else {
+                return ""
             }
+            return com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(secondsLeft)
         }
 
     val cleanDisplayName: String

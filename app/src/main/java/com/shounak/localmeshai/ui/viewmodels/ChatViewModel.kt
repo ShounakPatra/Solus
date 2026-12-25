@@ -1027,6 +1027,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     saveCurrentSession()
                 }
                 onComplete?.invoke(true, "Chat compacted successfully.")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 onComplete?.invoke(false, "Failed to compact chat: ${e.message}")
             }
@@ -3022,9 +3024,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         if (!isCurrentRequest()) return@withContext
                         if (activeRequestId == requestId && _currentSessionId.value == targetSessionId) {
                             val userIdx = assistantIndex - 1
-                            messages[userIdx] = messages[userIdx].copy(
-                                documentName = resolvedDocName,
-                                documentPath = resolvedDocPath)
+                            if (userIdx in messages.indices && messages[userIdx].isUser) {
+                                messages[userIdx] = messages[userIdx].copy(
+                                    documentName = resolvedDocName,
+                                    documentPath = resolvedDocPath
+                                )
+                            }
                         }
                     }
                     require(prepared.extractionError == null && !prepared.extractedText.isNullOrBlank()) {
@@ -3742,6 +3747,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteChatSession(sessionId: String) {
         deleteSessions(listOf(sessionId))
+    }
+
+    fun deleteChatSessions(sessionIds: List<String>) {
+        if (sessionIds.isEmpty()) return
+        deleteSessions(sessionIds.distinct())
     }
 
     /**

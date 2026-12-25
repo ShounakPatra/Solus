@@ -1,10 +1,16 @@
-use crate::{cosine_similarity_f32, modality_boost_for_score, score_relevance};
+use crate::{
+    cosine_similarity_f32, modality_boost_for_words, pretokenize_query, score_relevance_with_words,
+    significant_query_words,
+};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAGIC: &[u8; 4] = b"SLWS";
 const FORMAT_VERSION: u8 = 2;
@@ -328,20 +334,27 @@ impl WorkspaceStore {
         }
         let encoded = self.encode_binary();
         let tmp_path = temp_sibling_path(path);
-        {
+        let write_res = (|| -> Result<(), String> {
             let mut f = fs::File::create(&tmp_path)
                 .map_err(|e| format!("Failed to create temp workspace file: {e}"))?;
             f.write_all(&encoded)
                 .and_then(|_| f.sync_all())
-                .map_err(|e| format!("Failed to write temp workspace file: {e}"))?;
+                .map_err(|e| format!("Failed to write temp workspace file: {e}"))
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
         if path.exists() {
             // Atomic replacement across platforms (Windows rename requires target removed or replace).
             #[cfg(windows)]
             let _ = fs::remove_file(path);
         }
-        fs::rename(&tmp_path, path)
-            .map_err(|e| format!("Failed to commit workspace file: {e}"))
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to commit workspace file: {err}"));
+        }
+        Ok(())
     }
 
     pub fn check_compatibility(
@@ -394,6 +407,16 @@ impl WorkspaceStore {
         };
         let w_lex = 1.0 - w_vec;
         let trim_query = query.trim();
+        let query_words = if trim_query.is_empty() {
+            Vec::new()
+        } else {
+            pretokenize_query(trim_query)
+        };
+        let modality_words = if trim_query.is_empty() {
+            Vec::new()
+        } else {
+            significant_query_words(trim_query)
+        };
 
         let mut scored: Vec<HybridSearchHit> = self
             .chunks
@@ -404,13 +427,13 @@ impl WorkspaceStore {
                 } else {
                     0.0
                 };
-                let lexical = if !trim_query.is_empty() {
-                    score_relevance(trim_query, &chunk.text).clamp(0.0, 1.0)
+                let lexical = if !query_words.is_empty() {
+                    score_relevance_with_words(&query_words, &chunk.text).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
                 let base_hybrid = (w_vec * dense + w_lex * lexical).clamp(0.0, 1.0);
-                let boost = modality_boost_for_score(trim_query, &chunk.block_type, base_hybrid);
+                let boost = modality_boost_for_words(&modality_words, &chunk.block_type, base_hybrid);
                 let hybrid = (base_hybrid + boost).clamp(0.0, 1.0);
                 if hybrid >= min_score {
                     Some(HybridSearchHit {
@@ -449,7 +472,8 @@ fn temp_sibling_path(path: &Path) -> PathBuf {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("workspace.slws");
-    path.with_file_name(format!("{name}.tmp"))
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 pub fn dispatch_workspace_call(fn_name: &str, arr: &[Value]) -> Result<Option<Value>, String> {

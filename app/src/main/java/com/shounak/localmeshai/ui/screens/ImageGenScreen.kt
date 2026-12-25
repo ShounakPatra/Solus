@@ -590,9 +590,14 @@ fun ImageGenScreen(
                             } ?: true,
                             hazeState = hazeState,
                             onCameraSelect = {
-                                val request = createCameraCaptureRequest(context)
-                                cameraTempFilePath = request.file.absolutePath
-                                cameraLauncher.launch(request.uri)
+                                try {
+                                    val request = createCameraCaptureRequest(context)
+                                    cameraTempFilePath = request.file.absolutePath
+                                    cameraLauncher.launch(request.uri)
+                                } catch (t: Throwable) {
+                                    cameraTempFilePath = null
+                                    android.widget.Toast.makeText(context, "Could not open camera: ${t.message ?: "unavailable"}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onPhotosSelect = { imagePicker.launch("image/*") },
                             onFilesSelect = { filePicker.launch(arrayOf("*/*")) },
@@ -760,20 +765,32 @@ fun VisionFullscreenAnswerPanel(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (message.isUser && (message.bitmap != null || !message.imagePath.isNullOrBlank())) {
-                            val context = LocalContext.current
-                            val imageBmp = message.bitmap ?: message.imagePath?.let { path ->
-                                if (File(path).exists()) {
-                                    try { BitmapFactory.decodeFile(path) } catch (_: Throwable) { null }
-                                } else null
+                            val imageBmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+                                initialValue = message.bitmap?.takeUnless { it.isRecycled },
+                                key1 = message.bitmap,
+                                key2 = message.imagePath
+                            ) {
+                                val existing = message.bitmap?.takeUnless { it.isRecycled }
+                                if (existing != null) {
+                                    value = existing
+                                } else {
+                                    val path = message.imagePath
+                                    value = if (!path.isNullOrBlank()) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.shounak.localmeshai.utils.ImagePreviewDecoder.decode(File(path))
+                                        }
+                                    } else null
+                                }
                             }
-                            if (imageBmp != null) {
+                            val currentBmp = imageBmp
+                            if (currentBmp != null) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                 ) {
                                     Image(
-                                        bitmap = imageBmp.asImageBitmap(),
+                                        bitmap = currentBmp.asImageBitmap(),
                                         contentDescription = "Query image",
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -2687,11 +2704,7 @@ fun VisionChatBubble(
                                         if (showRepoReportAction) {
                                             com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                                 onClick = {
-                                                    val reports = CrashReportManager.getAllReports(context)
-                                                    val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
-                                                    if (matching != null) {
-                                                        CrashReportManager.sendToGitHub(context, matching.details, matching.title)
-                                                    } else {
+                                                    if (com.shounak.localmeshai.utils.ErrorClassifier.shouldAllowRepoReportForInlineError(effectiveError)) {
                                                         CrashReportManager.openNewIssue(
                                                             context = context,
                                                             title = "[Vision Model Inference Error] ${effectiveError.take(60)}",

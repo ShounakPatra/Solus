@@ -31,7 +31,8 @@ object LocalModelImporter {
         val newlyAcquiredGrants: List<Uri>,
         val stagedArtifactItem: StagedArtifactItem? = null,
         val draftStagingDir: File? = null,
-        val stagedArtifactItems: List<StagedArtifactItem> = emptyList()
+        val stagedArtifactItems: List<StagedArtifactItem> = emptyList(),
+        val securityReport: com.shounak.localmeshai.security.SecurityReport? = null
     )
 
     data class GgufMetadataHeader(
@@ -77,10 +78,18 @@ object LocalModelImporter {
             val names = PortableModelImporter.names(context, uris)
             names.firstNotNullOfOrNull(PortableCompanionFiles::unsupported)?.let { throw IllegalArgumentException(it) }
             if (uris.size == 1 && names.single().substringAfterLast('.').lowercase() in setOf("zip", "solusmodel")) {
-                return@withContext Result.success(PortableModelArchive.import(context, uris.single(), onProgress))
+                val imported = PortableModelArchive.import(context, uris.single(), onProgress)
+                val secReport = runCatching {
+                    com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, imported.bundle)
+                }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+                return@withContext Result.success(imported.copy(securityReport = secReport))
             }
             if (names.any { PortableModelBundle.format(it) != null }) {
-                return@withContext Result.success(PortableModelImporter.import(context, uris, names, onProgress))
+                val imported = PortableModelImporter.import(context, uris, names, onProgress)
+                val secReport = runCatching {
+                    com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, imported.bundle)
+                }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+                return@withContext Result.success(imported.copy(securityReport = secReport))
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
@@ -561,7 +570,11 @@ object LocalModelImporter {
                     rollbackPermissions(context, unusedGrants)
                 }
             }
-            Result.success(ImportResult(bundle = bundle, newlyAcquiredGrants = newlyAcquiredGrants.filter { it in referencedUris }))
+            val localBundleResult = ImportResult(bundle = bundle, newlyAcquiredGrants = newlyAcquiredGrants.filter { it in referencedUris })
+            val secReport = runCatching {
+                com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, bundle)
+            }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+            Result.success(localBundleResult.copy(securityReport = secReport))
         } catch (t: Throwable) {
             if (onGrantAcquired == null) {
                 withContext(NonCancellable) {

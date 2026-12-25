@@ -28,35 +28,40 @@ internal class OnnxLogitsBuffer : AutoCloseable {
             else OnnxTensor.createTensor(environment, view.asShortBuffer(), shape, type)
     }
 
-    fun lastRow(shape: LongArray, type: OnnxJavaType): FloatArray {
-        val vocabulary = shape.last().toInt()
-        val count = shape.fold(1L) { size, dimension -> size * dimension }.toInt()
-        val view = requireNotNull(buffer).duplicate().order(ByteOrder.nativeOrder())
-        return if (type == OnnxJavaType.FLOAT) {
-            val floats = view.asFloatBuffer().apply { position(count - vocabulary) }
-            FloatArray(vocabulary).also(floats::get)
-        } else {
-            val shorts = view.asShortBuffer().apply { position(count - vocabulary) }
-            FloatArray(vocabulary) {
-                val bits = shorts.get().toInt() and 0xffff
-                if (type == OnnxJavaType.BFLOAT16) Float.fromBits(bits shl 16) else halfToFloat(bits)
-            }
-        }
-    }
+    fun lastRow(shape: LongArray, type: OnnxJavaType): FloatArray =
+        readLastRow(requireNotNull(buffer), shape, type)
 
     override fun close() {
         buffer?.let { if (androidRuntime) LlamaCppEngine.nativeFreeTensorBuffer(it) }
         buffer = null
     }
 
-    private fun halfToFloat(bits: Int): Float {
-        val sign = (bits and 0x8000) shl 16
-        val exponent = (bits ushr 10) and 31
-        val mantissa = bits and 1023
-        return when (exponent) {
-            0 -> (if (bits and 0x8000 != 0) -1f else 1f) * mantissa * (1f / 16777216f)
-            31 -> Float.fromBits(sign or 0x7f800000 or (mantissa shl 13))
-            else -> Float.fromBits(sign or ((exponent + 112) shl 23) or (mantissa shl 13))
+    companion object {
+        fun readLastRow(source: ByteBuffer, shape: LongArray, type: OnnxJavaType): FloatArray {
+            val vocabulary = shape.last().toInt()
+            val count = shape.fold(1L) { size, dimension -> size * dimension }.toInt()
+            val view = source.duplicate().order(ByteOrder.nativeOrder())
+            return if (type == OnnxJavaType.FLOAT) {
+                val floats = view.asFloatBuffer().apply { position(count - vocabulary) }
+                FloatArray(vocabulary).also(floats::get)
+            } else {
+                val shorts = view.asShortBuffer().apply { position(count - vocabulary) }
+                FloatArray(vocabulary) {
+                    val bits = shorts.get().toInt() and 0xffff
+                    if (type == OnnxJavaType.BFLOAT16) Float.fromBits(bits shl 16) else halfToFloat(bits)
+                }
+            }
+        }
+
+        private fun halfToFloat(bits: Int): Float {
+            val sign = (bits and 0x8000) shl 16
+            val exponent = (bits ushr 10) and 31
+            val mantissa = bits and 1023
+            return when (exponent) {
+                0 -> (if (bits and 0x8000 != 0) -1f else 1f) * mantissa * (1f / 16777216f)
+                31 -> Float.fromBits(sign or 0x7f800000 or (mantissa shl 13))
+                else -> Float.fromBits(sign or ((exponent + 112) shl 23) or (mantissa shl 13))
+            }
         }
     }
 }

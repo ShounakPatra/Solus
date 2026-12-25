@@ -138,6 +138,7 @@ fun HistoryEntryActions(
     hazeState: HazeState,
     details: ChatDetailsMetadata? = null,
     onShare: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val preferences = WorkspacePreferences.get(LocalContext.current)
@@ -170,6 +171,13 @@ fun HistoryEntryActions(
                     rename = true
                 }
             )
+            onSelect?.let { selectAction ->
+                DropdownMenuItem(
+                    leadingIcon = { Icon(AppIcons.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    text = { Text("Select multiple") },
+                    onClick = { onDismissMenu(); selectAction() }
+                )
+            }
             DropdownMenuItem(
                 leadingIcon = { Icon(AppIcons.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                 text = { Text("Chat Details") },

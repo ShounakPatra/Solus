@@ -257,7 +257,9 @@ object HuggingFaceModelResolver {
         val modelResponse = try {
             client.newCall(modelRequest).execute()
         } catch (e: IOException) {
-            return@withContext Result.failure(IOException("Failed to connect to Hugging Face API: ${e.message}", e))
+            return@withContext Result.failure(
+                IOException(NetworkUtils.friendlyErrorMessage(e, target = "Hugging Face"), e)
+            )
         }
 
         val modelCode = modelResponse.code
@@ -338,7 +340,9 @@ object HuggingFaceModelResolver {
             val treeResp = try {
                 client.newCall(treeReq).execute()
             } catch (e: IOException) {
-                return@withContext Result.failure(IOException("Failed to fetch repository tree from Hugging Face: ${e.message}", e))
+                return@withContext Result.failure(
+                    IOException(NetworkUtils.friendlyErrorMessage(e, target = "Hugging Face"), e)
+                )
             }
 
             if (!treeResp.isSuccessful) {

@@ -621,11 +621,21 @@ private fun HubSection(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        is HubPanelState.Error -> Text(
-            "Couldn't reach Hugging Face: ${panel.reason}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error
-        )
+        is HubPanelState.Error -> {
+            val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                panel.reason,
+                target = "Hugging Face"
+            )
+            val displayText = if (
+                friendly.contains("Hugging Face", ignoreCase = true) ||
+                friendly.contains("No internet", ignoreCase = true)
+            ) friendly else "Couldn't reach Hugging Face: $friendly"
+            Text(
+                displayText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         is HubPanelState.Ready -> {
             var showAll by remember(panel) { mutableStateOf(false) }
             val shown = if (showAll) panel.picks else panel.picks.take(HUB_ROWS_COLLAPSED)

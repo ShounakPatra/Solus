@@ -62,6 +62,7 @@ class LocalOpenAiHttpServer(
 
     @Volatile
     private var acceptJob: Job? = null
+    private val activeSockets: MutableSet<Socket> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
     val boundPort: Int
         get() = serverSocket?.localPort ?: requestedPort
@@ -97,6 +98,10 @@ class LocalOpenAiHttpServer(
     fun stop() {
         try { serverSocket?.close() } catch (_: Throwable) {}
         serverSocket = null
+        activeSockets.toList().forEach { socket ->
+            try { socket.close() } catch (_: Throwable) {}
+        }
+        activeSockets.clear()
         acceptJob?.cancel()
         acceptJob = null
         serverScope.cancel()
@@ -113,6 +118,7 @@ class LocalOpenAiHttpServer(
     }
 
     private suspend fun handleConnectionSafely(client: Socket) {
+        activeSockets.add(client)
         val startedMs = System.currentTimeMillis()
         val concurrent = activeRequests.incrementAndGet()
         publishMetrics()
@@ -230,6 +236,7 @@ class LocalOpenAiHttpServer(
                 )
             } catch (_: Throwable) {}
         } finally {
+            activeSockets.remove(client)
             lastLatencyMs.set((System.currentTimeMillis() - startedMs).coerceAtLeast(0L))
             activeRequests.decrementAndGet()
             publishMetrics()
@@ -271,7 +278,7 @@ class LocalOpenAiHttpServer(
         val requestedModel = json.optString("model", "").trim().ifBlank { null }
         val stream = json.optBoolean("stream", false)
         val temperature = if (json.has("temperature") && !json.isNull("temperature")) {
-            json.optDouble("temperature").toFloat()
+            json.optDouble("temperature").takeIf { it.isFinite() }?.toFloat()
         } else null
         val maxTokens = if (json.has("max_tokens") && !json.isNull("max_tokens")) {
             json.optInt("max_tokens").takeIf { it > 0 }
@@ -519,11 +526,18 @@ class LocalOpenAiHttpServer(
             }
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0) throw BadRequestException("Negative Content-Length")
-        if (contentLength > MAX_REQUEST_BYTES) {
+        if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+            throw BadRequestException("Chunked Transfer-Encoding is not supported")
+        }
+        val contentLengthHeader = headers["content-length"]
+        val contentLengthLong = if (contentLengthHeader != null) {
+            contentLengthHeader.toLongOrNull() ?: throw BadRequestException("Invalid Content-Length")
+        } else 0L
+        if (contentLengthLong < 0L) throw BadRequestException("Negative Content-Length")
+        if (contentLengthLong > MAX_REQUEST_BYTES.toLong()) {
             throw PayloadTooLargeException("Request exceeds $MAX_REQUEST_BYTES bytes")
         }
+        val contentLength = contentLengthLong.toInt()
 
         val bodyBytes = if (contentLength > 0) {
             val buf = ByteArray(contentLength)
@@ -545,19 +559,19 @@ class LocalOpenAiHttpServer(
     }
 
     private fun readLineCrlf(input: BufferedInputStream): String? {
-        val bytes = ArrayList<Byte>(128)
+        val out = java.io.ByteArrayOutputStream(128)
         while (true) {
             val b = input.read()
             if (b == -1) {
-                return if (bytes.isEmpty()) null else String(bytes.toByteArray(), StandardCharsets.US_ASCII)
+                return if (out.size() == 0) null else out.toString(StandardCharsets.US_ASCII.name())
             }
             if (b == '\n'.code) {
-                val len = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
-                val arr = ByteArray(len) { idx -> bytes[idx] }
-                return String(arr, StandardCharsets.US_ASCII)
+                val arr = out.toByteArray()
+                val len = if (arr.isNotEmpty() && arr[arr.size - 1] == '\r'.code.toByte()) arr.size - 1 else arr.size
+                return String(arr, 0, len, StandardCharsets.US_ASCII)
             }
-            bytes.add(b.toByte())
-            if (bytes.size > MAX_HEADER_LINE_BYTES) {
+            out.write(b)
+            if (out.size() > MAX_HEADER_LINE_BYTES) {
                 throw BadRequestException("HTTP header line too long")
             }
         }

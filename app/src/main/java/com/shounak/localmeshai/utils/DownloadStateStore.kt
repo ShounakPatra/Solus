@@ -17,7 +17,8 @@ data class DownloadSnapshot(
     val localPath: String? = null,
     val errorMessage: String? = null,
     val downloadedAt: Long = 0L,
-    val startedAt: Long = 0L
+    val startedAt: Long = 0L,
+    val etaSeconds: Long = -1L
 )
 
 object DownloadStateStore {
@@ -114,6 +115,7 @@ object DownloadStateStore {
         put("errorMessage", snapshot.errorMessage ?: JSONObject.NULL)
         put("downloadedAt", snapshot.downloadedAt)
         put("startedAt", snapshot.startedAt)
+        put("etaSeconds", snapshot.etaSeconds)
     }.toString()
 
     private fun decode(value: String): DownloadSnapshot {
@@ -131,7 +133,8 @@ object DownloadStateStore {
             localPath = if (json.isNull("localPath")) null else json.optString("localPath"),
             errorMessage = null,
             downloadedAt = json.optLong("downloadedAt", 0L),
-            startedAt = json.optLong("startedAt", 0L)
+            startedAt = json.optLong("startedAt", 0L),
+            etaSeconds = json.optLong("etaSeconds", -1L)
         )
     }
 }

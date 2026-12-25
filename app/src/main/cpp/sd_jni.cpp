@@ -31,6 +31,7 @@ struct SolusSdContext {
     bool vae_tiling = true;
     std::mutex op_mutex;
     std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> is_released{false};
 
     ~SolusSdContext() {
         if (ctx != nullptr) {
@@ -368,6 +369,12 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeGenerate(
     }
 
     std::lock_guard<std::mutex> op_lock(wrapper->op_mutex);
+    if (wrapper->is_released.load(std::memory_order_acquire) || wrapper->ctx == nullptr) {
+        const std::string err = "Stable Diffusion engine was released.";
+        SD_LOGW("%s", err.c_str());
+        set_last_error(err);
+        return nullptr;
+    }
     wrapper->cancel_requested.store(false, std::memory_order_release);
     sd_cancel_generation(wrapper->ctx, SD_CANCEL_RESET);
 
@@ -561,11 +568,14 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeRelease(
     }
     if (removed) {
         // Cancel any in-flight call if released out-of-band, then wait for op_mutex before freeing.
+        removed->is_released.store(true, std::memory_order_release);
         removed->cancel_requested.store(true, std::memory_order_release);
         if (removed->ctx != nullptr) {
             sd_cancel_generation(removed->ctx, SD_CANCEL_ALL);
         }
-        std::lock_guard<std::mutex> op_lock(removed->op_mutex);
+        {
+            std::lock_guard<std::mutex> op_lock(removed->op_mutex);
+        }
         removed.reset();
         SD_LOGI("Released stable-diffusion.cpp context handle=%lld", static_cast<long long>(ctx_ptr));
     }

@@ -412,7 +412,12 @@ object HfModelRecommender {
             httpCall.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isActive) {
-                        continuation.resumeWithException(IOException(e.message ?: "network error", e))
+                        val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            e,
+                            target = "Hugging Face",
+                            fallback = "Couldn't reach Hugging Face. Please try again."
+                        )
+                        continuation.resumeWithException(IOException(friendly, e))
                     }
                 }
 

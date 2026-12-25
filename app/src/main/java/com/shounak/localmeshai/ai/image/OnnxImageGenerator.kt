@@ -53,6 +53,7 @@ data class OnnxImageGenerationResult(
  */
 class OnnxImageGenerator private constructor(private val appContext: Context) {
     private val sessionMutex = Mutex()
+    private val runOptionsLock = Any()
     private val activeRunOptions = AtomicReference<OrtSession.RunOptions?>(null)
     private val activeCancelFlag = AtomicReference<java.util.concurrent.atomic.AtomicBoolean?>(null)
     private val trimScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,8 +70,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
 
     fun cancelActive() {
         activeCancelFlag.get()?.set(true)
-        activeRunOptions.get()?.let { runOpts ->
-            try { runOpts.setTerminate(true) } catch (_: Throwable) {}
+        synchronized(runOptionsLock) {
+            activeRunOptions.get()?.let { runOpts ->
+                try { runOpts.setTerminate(true) } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -256,8 +259,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     }
                 } finally {
                     activeCancelFlag.compareAndSet(cancelFlag, null)
-                    activeRunOptions.compareAndSet(runOptions, null)
-                    closeQuietly(runOptions)
+                    synchronized(runOptionsLock) {
+                        activeRunOptions.compareAndSet(runOptions, null)
+                        closeQuietly(runOptions)
+                    }
                     inputs.values.forEach { tensor -> closeQuietly(tensor) }
                 }
             } catch (t: Throwable) {

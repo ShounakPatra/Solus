@@ -70,6 +70,60 @@ object DuckDuckGoSearchEngine {
             .build()
     }
 
+    private val noRedirectClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private const val MAX_SEARCH_RESPONSE_BYTES = 1024 * 1024
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody): String {
+        val len = body.contentLength()
+        if (len > MAX_SEARCH_RESPONSE_BYTES) return ""
+        val buffer = ByteArray(16 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > MAX_SEARCH_RESPONSE_BYTES) return ""
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private suspend fun <T> executeCancellable(
+        httpClient: OkHttpClient,
+        request: Request,
+        block: (okhttp3.Response) -> T?
+    ): T? {
+        val call = httpClient.newCall(request)
+        val handle = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.let { job ->
+            with(com.shounak.localmeshai.utils.CancellableHttpTransfer) {
+                val signal = kotlinx.coroutines.Job(job)
+                val h = signal.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        try { call.cancel() } catch (_: Throwable) {}
+                    }
+                }
+                kotlinx.coroutines.DisposableHandle {
+                    h.dispose()
+                    signal.complete()
+                }
+            }
+        }
+        return try {
+            call.execute().use { response ->
+                block(response)
+            }
+        } finally {
+            handle?.dispose()
+        }
+    }
+
     private val LINK_PATTERN = Pattern.compile(
         """<a[^>]+href=['"]([^'"]+)['"][^>]*class=['"]result-link['"][^>]*>(.*?)</a>|<a[^>]+class=['"]result-link['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>|<a rel=['"]nofollow['"][^>]*href=['"]([^'"]+)['"][^>]*>(.*?)</a>""",
         Pattern.DOTALL or Pattern.CASE_INSENSITIVE
@@ -176,7 +230,7 @@ object DuckDuckGoSearchEngine {
         )
     }
 
-    private fun trySearchLite(query: String, maxResults: Int): SearchResult? {
+    private suspend fun trySearchLite(query: String, maxResults: Int): SearchResult? {
         return try {
             val formBody = FormBody.Builder()
                 .add("q", query)
@@ -193,9 +247,10 @@ object DuckDuckGoSearchEngine {
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val html = response.body.string()
+            executeCancellable(client, request) { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val html = readBoundedBody(response.body)
+                if (html.isEmpty()) return@executeCancellable null
 
                 val linkMatcher = LINK_PATTERN.matcher(html)
                 val snippetMatcher = SNIPPET_PATTERN.matcher(html)
@@ -204,8 +259,9 @@ object DuckDuckGoSearchEngine {
                 while (linkMatcher.find()) {
                     val rawUrl = linkMatcher.group(1) ?: linkMatcher.group(3) ?: linkMatcher.group(5) ?: ""
                     val rawTitle = linkMatcher.group(2) ?: linkMatcher.group(4) ?: linkMatcher.group(6) ?: ""
-                    if (rawUrl.isNotBlank() && !rawUrl.startsWith("/")) {
-                        links.add(rawUrl to stripHtml(rawTitle))
+                    val normalizedUrl = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
+                    if (normalizedUrl.isNotBlank() && !normalizedUrl.startsWith("/")) {
+                        links.add(normalizedUrl to stripHtml(rawTitle))
                     }
                 }
 
@@ -228,12 +284,14 @@ object DuckDuckGoSearchEngine {
                     SearchResult(query, "DuckDuckGo", items)
                 } else null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun trySearchInstantAnswer(query: String, maxResults: Int): SearchResult? {
+    private suspend fun trySearchInstantAnswer(query: String, maxResults: Int): SearchResult? {
         return try {
             val url = "https://api.duckduckgo.com/".toHttpUrlOrNull()?.newBuilder()
                 ?.addQueryParameter("q", query)
@@ -247,9 +305,10 @@ object DuckDuckGoSearchEngine {
                 .header("User-Agent", "SolusAndroid/1.0 (https://github.com/ShounakPatra/Solus)")
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bodyStr = response.body.string()
+            executeCancellable(client, request) { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val bodyStr = readBoundedBody(response.body)
+                if (bodyStr.isEmpty()) return@executeCancellable null
                 val json = JSONObject(bodyStr)
 
                 val items = mutableListOf<SearchItem>()
@@ -283,6 +342,8 @@ object DuckDuckGoSearchEngine {
                     SearchResult(query, "DuckDuckGo Instant Answer", items)
                 } else null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -312,12 +373,14 @@ object DuckDuckGoSearchEngine {
                     note = "DuckDuckGo automated search was limited; Wikipedia search answers instead."
                 )
             } else null
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun trySearchBrave(query: String, apiKey: String, maxResults: Int): SearchResult? {
+    private suspend fun trySearchBrave(query: String, apiKey: String, maxResults: Int): SearchResult? {
         return try {
             val url = "https://api.search.brave.com/res/v1/web/search".toHttpUrlOrNull()?.newBuilder()
                 ?.addQueryParameter("q", query)
@@ -330,12 +393,13 @@ object DuckDuckGoSearchEngine {
                 .header("X-Subscription-Token", apiKey.trim())
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body.string()
+            executeCancellable(noRedirectClient, request) { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val body = readBoundedBody(response.body)
+                if (body.isEmpty()) return@executeCancellable null
                 val json = JSONObject(body)
-                val web = json.optJSONObject("web") ?: return null
-                val results = web.optJSONArray("results") ?: return null
+                val web = json.optJSONObject("web") ?: return@executeCancellable null
+                val results = web.optJSONArray("results") ?: return@executeCancellable null
                 val items = mutableListOf<SearchItem>()
                 for (i in 0 until minOf(results.length(), maxResults)) {
                     val obj = results.optJSONObject(i) ?: continue
@@ -348,12 +412,14 @@ object DuckDuckGoSearchEngine {
                 }
                 if (items.isNotEmpty()) SearchResult(query, "Brave", items) else null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun trySearchTavily(query: String, apiKey: String, maxResults: Int): SearchResult? {
+    private suspend fun trySearchTavily(query: String, apiKey: String, maxResults: Int): SearchResult? {
         return try {
             val jsonBody = JSONObject().apply {
                 put("api_key", apiKey.trim())
@@ -367,11 +433,12 @@ object DuckDuckGoSearchEngine {
                 .header("Content-Type", "application/json")
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body.string()
+            executeCancellable(noRedirectClient, request) { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val body = readBoundedBody(response.body)
+                if (body.isEmpty()) return@executeCancellable null
                 val json = JSONObject(body)
-                val results = json.optJSONArray("results") ?: return null
+                val results = json.optJSONArray("results") ?: return@executeCancellable null
                 val items = mutableListOf<SearchItem>()
                 for (i in 0 until minOf(results.length(), maxResults)) {
                     val obj = results.optJSONObject(i) ?: continue
@@ -384,6 +451,8 @@ object DuckDuckGoSearchEngine {
                 }
                 if (items.isNotEmpty()) SearchResult(query, "Tavily", items) else null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }

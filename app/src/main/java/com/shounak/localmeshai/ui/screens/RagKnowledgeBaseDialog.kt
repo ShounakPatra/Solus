@@ -523,14 +523,21 @@ fun RagKnowledgeBaseDialog(
                             scope.launch {
                                 isIngesting = true
                                 ingestingDocName = name
-                                val res = ragManager.ingestText(name, content)
-                                isIngesting = false
-                                ingestingDocName = ""
-                                refresh()
-                                if (res.success) {
-                                    Toast.makeText(context, "Indexed ${res.chunkCount} chunks", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Failed: ${res.message}", Toast.LENGTH_SHORT).show()
+                                try {
+                                    val res = ragManager.ingestText(name, content)
+                                    refresh()
+                                    if (res.success) {
+                                        Toast.makeText(context, "Indexed ${res.chunkCount} chunks", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Failed: ${res.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    Toast.makeText(context, "Failed: ${t.message ?: "unexpected error"}", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    isIngesting = false
+                                    ingestingDocName = ""
                                 }
                             }
                         }
@@ -790,12 +797,13 @@ private fun RagDocumentRow(
 
 private fun getFileNameFromUri(context: android.content.Context, uri: Uri): String? {
     var name: String? = null
-    val cursor = context.contentResolver.query(uri, null, null, null, null)
-    cursor?.use {
-        if (it.moveToFirst()) {
-            val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            if (nameIndex != -1) {
-                name = it.getString(nameIndex)
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use {
+            if (it.moveToFirst()) {
+                val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1) {
+                    name = it.getString(nameIndex)
+                }
             }
         }
     }

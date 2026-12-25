@@ -53,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -506,11 +507,57 @@ private fun PhoneImportSection(
                         Text("• [${artifact.role.name}] ${artifact.displayName}", style = MaterialTheme.typography.labelSmall)
                     }
 
+                    val securityReport = result.securityReport
+                    var confirmBlockedImport by remember(bundle.id) { mutableStateOf(false) }
+                    if (securityReport != null) {
+                        val isBlocked = securityReport.verdict == com.shounak.localmeshai.security.Verdict.Block
+                        val isReview = securityReport.verdict == com.shounak.localmeshai.security.Verdict.Review
+                        val badgeColor = when (securityReport.verdict) {
+                            com.shounak.localmeshai.security.Verdict.Block -> MaterialTheme.colorScheme.error
+                            com.shounak.localmeshai.security.Verdict.Review -> Color(0xFFF59E0B)
+                            com.shounak.localmeshai.security.Verdict.Safe -> Color(0xFF10B981)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = badgeColor.copy(alpha = 0.12f),
+                            border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        isBlocked -> "Security check: Blocked — unsafe file detected"
+                                        isReview -> "Security check: Review before registering"
+                                        else -> "Security check: No known risks found"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor
+                                )
+                                securityReport.findings
+                                    .sortedByDescending { it.severity.ordinal }
+                                    .forEach { finding ->
+                                        Text(
+                                            text = "• ${finding.message}${finding.file?.let { " ($it)" } ?: ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    val isBlocked = securityReport?.verdict == com.shounak.localmeshai.security.Verdict.Block
                     LiquidGlassButton(
                         onClick = {
-                            mainViewModel.registerPendingDraft(sheetSessionId)
+                            if (isBlocked) confirmBlockedImport = true
+                            else mainViewModel.registerPendingDraft(sheetSessionId)
                         },
                         hazeState = hazeState,
                         enabled = !isRegistering && !isInspecting,
@@ -518,7 +565,8 @@ private fun PhoneImportSection(
                             .fillMaxWidth()
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
-                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        tintColor = if (isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
                     ) {
                         if (isRegistering) {
                             CircularProgressIndicator(
@@ -529,9 +577,33 @@ private fun PhoneImportSection(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Registering...")
                         } else {
-                            Icon(AppIcons.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                if (isBlocked) AppIcons.Warning else AppIcons.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isBlocked) MaterialTheme.colorScheme.error else LocalContentColor.current
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Register Model")
+                            Text(
+                                if (isBlocked) "Register anyway" else "Register Model",
+                                color = if (isBlocked) MaterialTheme.colorScheme.error else Color.Unspecified
+                            )
+                        }
+                    }
+
+                    if (confirmBlockedImport) {
+                        com.shounak.localmeshai.features.GlassActionDialog(
+                            hazeState = hazeState,
+                            onDismiss = { confirmBlockedImport = false },
+                            title = "Security warning",
+                            confirmLabel = "Register anyway",
+                            destructive = true,
+                            onConfirm = {
+                                confirmBlockedImport = false
+                                mainViewModel.registerPendingDraft(sheetSessionId)
+                            }
+                        ) {
+                            Text("The security check flagged issues with this imported model. Only continue if you fully trust the source file.")
                         }
                     }
                 }
@@ -566,9 +638,12 @@ private fun HuggingFaceImportSection(
     var actionError by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (repositoryDownloadStates.values.any { it.description == "Queued" || it.description.startsWith("Downloading") }) {
-            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) }) {
-                Text("Cancel repository downloads")
+        if (repositoryDownloadStates.values.any { it.isActive }) {
+            com.shounak.localmeshai.utils.SolusGlassTextButton(
+                onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) },
+                accentColor = MaterialTheme.colorScheme.error
+            ) {
+                Text("Cancel all repository downloads", color = MaterialTheme.colorScheme.error)
             }
         }
         Text(
@@ -673,7 +748,7 @@ private fun HuggingFaceImportSection(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = state.message,
+                            text = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(state.message, target = "Hugging Face"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -697,6 +772,15 @@ private fun HuggingFaceImportSection(
                 val plan = remember(repoInfo, state.variants, selectedPaths) {
                     com.shounak.localmeshai.utils.RepositoryFileSelection.plan(repoInfo, state.variants,
                         selectedPaths.intersect(repoInfo.files.map { it.path }.toSet()))
+                }
+                val selectionSecurityReport = remember(repoInfo, plan.downloadFiles) {
+                    if (plan.downloadFiles.isEmpty()) null
+                    else com.shounak.localmeshai.security.ModelSecurityScanner.scan(
+                        com.shounak.localmeshai.security.ScanInput(
+                            repoFiles = repoInfo.files.map { com.shounak.localmeshai.security.ScanFile(it.path, it.sizeBytes, it.sha256) },
+                            selectedPaths = plan.downloadFiles.map { it.path }.toSet()
+                        )
+                    )
                 }
                 val variantByMainPath = remember(state.variants) {
                     state.variants.flatMap { variant -> variant.mainFiles.map { it.path to variant } }.toMap()
@@ -755,8 +839,17 @@ private fun HuggingFaceImportSection(
                                             color = if (automatic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                                         download?.let { Text(it.description, style = MaterialTheme.typography.labelSmall) }
                                     }
-                                    download?.localPath?.let { path ->
-                                        com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.AttachmentViewerUtils.openFileInExternalViewer(context, java.io.File(path)) }) { Text("Open") }
+                                    if (download?.isActive == true) {
+                                        com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                            onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancelOne(context, key) },
+                                            accentColor = MaterialTheme.colorScheme.error
+                                        ) {
+                                            Text("Cancel", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    } else {
+                                        download?.localPath?.let { path ->
+                                            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { com.shounak.localmeshai.utils.AttachmentViewerUtils.openFileInExternalViewer(context, java.io.File(path)) }) { Text("Open") }
+                                        }
                                     }
                                 }
                             }
@@ -769,19 +862,77 @@ private fun HuggingFaceImportSection(
                                 automaticFiles.forEach { Text("• ${it.path} (${repositoryFileSize(it.sizeBytes)})", style = MaterialTheme.typography.labelSmall) }
                             }
                         }
+                        if (selectionSecurityReport != null && selectionSecurityReport.findings.isNotEmpty()) {
+                            val secBlocked = selectionSecurityReport.verdict == com.shounak.localmeshai.security.Verdict.Block
+                            val secColor = if (secBlocked) MaterialTheme.colorScheme.error else Color(0xFFF59E0B)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = secColor.copy(alpha = 0.12f),
+                                border = BorderStroke(0.8.dp, secColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = if (secBlocked) "Security check: unsafe file(s) selected"
+                                               else "Security check: review before downloading",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = secColor
+                                    )
+                                    selectionSecurityReport.findings
+                                        .sortedByDescending { it.severity.ordinal }
+                                        .take(5)
+                                        .forEach { finding ->
+                                            Text(
+                                                text = "• ${finding.message}${finding.file?.let { " ($it)" } ?: ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                }
+                            }
+                        }
                         if (plan.models.isNotEmpty()) Text("${plan.models.size} model bundle(s); ${plan.extraFiles.size} other file(s). Additional export-declared assets are fetched when needed.", style = MaterialTheme.typography.bodySmall)
-                        if (plan.extraFiles.isNotEmpty()) Text("Other files are saved in Solus repository storage. Reopen this repository to view or open completed downloads.", style = MaterialTheme.typography.bodySmall)
+                        if (plan.extraFiles.isNotEmpty()) Text("Other files are saved in Solus repository storage. Active downloads appear in Model Manager where you can cancel them anytime.", style = MaterialTheme.typography.bodySmall)
                         submissionSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                         (variantSubmissionError ?: actionError)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                        LiquidGlassButton(onClick = { actionError = null; mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId) },
+                        val hfBlocked = selectionSecurityReport?.verdict == com.shounak.localmeshai.security.Verdict.Block
+                        var confirmBlockedHfDownload by remember(repoInfo.repoId, selectedPaths) { mutableStateOf(false) }
+                        LiquidGlassButton(
+                            onClick = {
+                                actionError = null
+                                if (hfBlocked) confirmBlockedHfDownload = true
+                                else mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId)
+                            },
                             enabled = selectedPaths.isNotEmpty() && !isSubmittingVariant, hazeState = hazeState,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp),
-                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)) {
+                            tintColor = if (hfBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        ) {
                             if (isSubmittingVariant) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            else Icon(if (hfBlocked) AppIcons.Warning else AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(if (isSubmittingVariant) "Checking and queuing files…"
+                                else if (hfBlocked) "Download anyway (${plan.downloadFiles.size} files)"
                                 else "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}")
+                        }
+                        if (confirmBlockedHfDownload) {
+                            com.shounak.localmeshai.features.GlassActionDialog(
+                                hazeState = hazeState,
+                                onDismiss = { confirmBlockedHfDownload = false },
+                                title = "Security warning",
+                                confirmLabel = "Download anyway",
+                                destructive = true,
+                                onConfirm = {
+                                    confirmBlockedHfDownload = false
+                                    mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId)
+                                }
+                            ) {
+                                Text("One or more selected files were flagged as unsafe (executable, pickle, or unsafe path). Solus never needs scripts or pickle files to run models.")
+                            }
                         }
                         if (plan.models.isNotEmpty()) {
                             com.shounak.localmeshai.utils.SolusGlassOutlinedButton(

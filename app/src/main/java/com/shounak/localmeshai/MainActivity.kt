@@ -948,8 +948,8 @@ private fun RamWarningGlassDialog(
                         ) {
                             Text(
                                 text = "Available RAM now: ${formatMemoryBytes(warning.availableRamBytes)}" +
-                                    if (warning.reclaimableRamBytes > 0L) " (+~${formatMemoryBytes(warning.reclaimableRamBytes)} reclaimable)" else "" +
-                                    if (warning.totalRamBytes > 0L) " of ${formatMemoryBytes(warning.totalRamBytes)} total" else "",
+                                    (if (warning.reclaimableRamBytes > 0L) " (+~${formatMemoryBytes(warning.reclaimableRamBytes)} reclaimable)" else "") +
+                                    (if (warning.totalRamBytes > 0L) " of ${formatMemoryBytes(warning.totalRamBytes)} total" else ""),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = warnAccent,
                                 fontWeight = FontWeight.SemiBold

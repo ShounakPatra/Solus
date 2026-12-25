@@ -676,17 +676,25 @@ pub fn has_lexical_evidence(query: &str, content: &str) -> bool {
     extract_words(content).iter().any(|w| terms.contains(w))
 }
 
-pub fn score_relevance(query: &str, content: &str) -> f64 {
+pub(crate) fn pretokenize_query(query: &str) -> Vec<String> {
     if is_conversation_only(query) {
-        return 0.0;
+        return Vec::new();
     }
-    let query_words = significant_query_words(query);
+    significant_query_words(query)
+}
+
+pub(crate) fn score_relevance_with_words(query_words: &[String], content: &str) -> f64 {
     if query_words.is_empty() {
         return 0.0;
     }
     let content_words: HashSet<String> = extract_words(content).into_iter().collect();
     let matches = query_words.iter().filter(|w| content_words.contains(w.as_str())).count();
     (matches as f64) / (query_words.len() as f64)
+}
+
+pub fn score_relevance(query: &str, content: &str) -> f64 {
+    let query_words = pretokenize_query(query);
+    score_relevance_with_words(&query_words, content)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -719,21 +727,17 @@ fn normalize_block_cue(block_type: &str) -> Option<ModalityCue> {
     }
 }
 
-/// Computes a gentle deterministic boost when a query asks for a visual, tabular, or math cue
-/// that aligns with [block_type]. Only boosts un-matched chunks when the query is purely a
-/// modality request (no non-cue topical keywords), preventing false positives on unrelated blocks.
-pub fn modality_boost_for_score(query: &str, block_type: &str, base_score: f64) -> f64 {
+pub(crate) fn modality_boost_for_words(words: &[String], block_type: &str, base_score: f64) -> f64 {
     let target_cue = match normalize_block_cue(block_type) {
         Some(c) => c,
         None => return 0.0,
     };
-    let words = significant_query_words(query);
     if words.is_empty() {
         return 0.0;
     }
     let mut has_matching_cue = false;
     let mut has_non_cue_topic = false;
-    for w in &words {
+    for w in words {
         match classify_word_cue(w) {
             Some(cue) if cue == target_cue => has_matching_cue = true,
             Some(_) => {}
@@ -748,6 +752,14 @@ pub fn modality_boost_for_score(query: &str, block_type: &str, base_score: f64) 
     } else {
         0.0
     }
+}
+
+/// Computes a gentle deterministic boost when a query asks for a visual, tabular, or math cue
+/// that aligns with [block_type]. Only boosts un-matched chunks when the query is purely a
+/// modality request (no non-cue topical keywords), preventing false positives on unrelated blocks.
+pub fn modality_boost_for_score(query: &str, block_type: &str, base_score: f64) -> f64 {
+    let words = significant_query_words(query);
+    modality_boost_for_words(&words, block_type, base_score)
 }
 
 struct BatchIndex {
@@ -854,10 +866,11 @@ fn read_string_array(env: &mut JNIEnv, items: &JObjectArray) -> Result<Vec<Strin
             out.push(String::new());
         } else {
             let js = JString::from(obj);
-            let s: String = env
+            let res: Result<String, _> = env
                 .get_string(&js)
-                .map(|v| v.into())
-                .map_err(|e| RustErr::runtime(format!("Array string error: {e}")))?;
+                .map(|v| v.into());
+            let _ = env.delete_local_ref(js);
+            let s = res.map_err(|e| RustErr::runtime(format!("Array string error: {e}")))?;
             out.push(s);
         }
     }

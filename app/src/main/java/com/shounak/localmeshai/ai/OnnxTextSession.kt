@@ -99,8 +99,8 @@ internal class OnnxTextSession(private val session: OrtSession, private val conf
                 learnedVocabulary = probeShape.last()
                 if ((tokens.size > 1 || singleTokenInput) && probeShape.size == 3) outputIsSingleRow = probeShape[1] == 1L
                 if (probeShape.size == 2 || probeShape[1] == 1L) {
-                    val buffer = requireNotNull(probe.floatBuffer)
-                    smallProbeValues = FloatArray(probeShape.last().toInt()).also(buffer::get)
+                    val buffer = requireNotNull(probe.byteBuffer) { "Missing logits buffer" }
+                    smallProbeValues = OnnxLogitsBuffer.readLastRow(buffer, probeShape, probe.info.type)
                 } else {
                     result.close()
                     result = null

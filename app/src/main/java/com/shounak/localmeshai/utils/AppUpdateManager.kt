@@ -432,7 +432,7 @@ object AppUpdateManager {
             if (legacyCacheUpdates.exists()) {
                 deleteApksInDirectory(legacyCacheUpdates)
             }
-            deleteApksInDirectory(context.cacheDir)
+            deleteApksInDirectory(context.cacheDir, updateFilesOnly = true)
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Error cleaning up update artifacts", e)
         }
@@ -459,12 +459,15 @@ object AppUpdateManager {
         cancelUpdateNotification(context)
     }
 
-    internal fun deleteApksInDirectory(dir: File) {
+    internal fun deleteApksInDirectory(dir: File, updateFilesOnly: Boolean = false) {
         if (dir.exists() && dir.isDirectory) {
             dir.listFiles()?.forEach { file ->
-                if (file.name.endsWith(".apk", ignoreCase = true) ||
+                val matchesExt = file.name.endsWith(".apk", ignoreCase = true) ||
                     file.name.endsWith(".tmp", ignoreCase = true)
-                ) {
+                val matchesPrefix = !updateFilesOnly ||
+                    file.name.startsWith("Solus-", ignoreCase = true) ||
+                    file.name.endsWith(".apk.tmp", ignoreCase = true)
+                if (matchesExt && matchesPrefix) {
                     try {
                         file.delete()
                     } catch (_: Exception) {}
@@ -518,7 +521,7 @@ object AppUpdateManager {
 
         ensureNotificationChannel(context)
 
-        if (!force && jobScheduler.getPendingJob(BACKGROUND_UPDATE_JOB_ID) != null) {
+        if (!force && runCatching { jobScheduler.getPendingJob(BACKGROUND_UPDATE_JOB_ID) != null }.getOrDefault(false)) {
             Log.d("AppUpdateManager", "Background update check job already scheduled.")
             return true
         }
@@ -534,7 +537,12 @@ object AppUpdateManager {
             Log.w("AppUpdateManager", "Could not set job persisted: ${e.message}")
         }
 
-        val result = jobScheduler.schedule(builder.build())
+        val result = try {
+            jobScheduler.schedule(builder.build())
+        } catch (e: Exception) {
+            Log.w("AppUpdateManager", "Failed to schedule background update check job: ${e.message}")
+            return false
+        }
         val success = (result == JobScheduler.RESULT_SUCCESS)
         if (success) {
             Log.d("AppUpdateManager", "Background update check job successfully scheduled.")
@@ -562,7 +570,7 @@ object AppUpdateManager {
      */
     fun isBackgroundUpdateCheckScheduled(context: Context): Boolean {
         val jobScheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
-        return jobScheduler.getPendingJob(BACKGROUND_UPDATE_JOB_ID) != null
+        return runCatching { jobScheduler.getPendingJob(BACKGROUND_UPDATE_JOB_ID) != null }.getOrDefault(false)
     }
 
     /**
@@ -577,7 +585,7 @@ object AppUpdateManager {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_SETTINGS_ABOUT, true)
             putExtra(EXTRA_UPDATE_VERSION, updateInfo.latestVersion)
-            putExtra(EXTRA_UPDATE_NOTES, updateInfo.releaseNotes)
+            putExtra(EXTRA_UPDATE_NOTES, updateInfo.releaseNotes.take(4_000))
             putExtra(EXTRA_UPDATE_HTML_URL, updateInfo.htmlUrl)
             putExtra(EXTRA_UPDATE_DOWNLOAD_URL, updateInfo.downloadUrl)
         }

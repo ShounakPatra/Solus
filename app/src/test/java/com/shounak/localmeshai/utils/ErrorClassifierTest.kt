@@ -231,4 +231,16 @@ class ErrorClassifierTest {
         assertTrue(fgGpuAnr.headline.contains("GPU", ignoreCase = true))
         assertTrue(fgGpuAnr.recommendation.contains("CPU", ignoreCase = true))
     }
+
+    @Test
+    fun classifiesLiteRtTokenOverflowAsRecoverableContextLimit() {
+        val raw = "Status Code: 3. Message: Input token ids are too long. Exceeding the maximum number of tokens allowed: 4874 >= 4096"
+        assertTrue(ErrorClassifier.isRecoverableInlineError(null, raw))
+        val explanation = ErrorClassifier.explainCrashReport(
+            title = "Vision Model Inference Error",
+            details = "Model: Gemma 4 E2B IT (LiteRT) | Backend: LiteRT-LM CPU | Ctx: 4096\n$raw"
+        )
+        assertEquals("CONTEXT LIMIT", explanation.categoryBadge)
+        assertFalse(explanation.isReportableBug)
+    }
 }

@@ -97,17 +97,27 @@ fun HandsFreeVoiceOverlay(
         label = "voice_phase_accent"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_orb_pulse")
-    val idleBreathRaw by infiniteTransition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "voice_orb_breath"
-    )
-    val idleBreath = if (state.phase == VoiceModePhase.Initializing || state.phase == VoiceModePhase.Idle) 1f else idleBreathRaw
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    val isActivelyAnimating = !reduceMotion && (
+        state.phase == VoiceModePhase.Listening ||
+            state.phase == VoiceModePhase.Transcribing ||
+            state.phase == VoiceModePhase.Thinking ||
+            state.phase == VoiceModePhase.Speaking
+        )
+    val idleBreath = if (!isActivelyAnimating) {
+        1f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "voice_orb_pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_orb_breath"
+        ).value
+    }
     val levelScale by animateFloatAsState(
         targetValue = if (state.phase == VoiceModePhase.Initializing) 1f else 1f + (state.micLevel * 0.48f).coerceIn(0f, 0.48f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -119,7 +129,8 @@ fun HandsFreeVoiceOverlay(
         label = "voice_smooth_mic_level"
     )
     var wavePhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(state.phase, state.isMuted) {
+    LaunchedEffect(state.phase, state.isMuted, isActivelyAnimating) {
+        if (!isActivelyAnimating) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->

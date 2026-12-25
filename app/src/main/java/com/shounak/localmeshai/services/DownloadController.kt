@@ -186,7 +186,8 @@ class DownloadController(
                                 progress = progress.progress,
                                 downloadedBytes = progress.downloadedBytes,
                                 totalBytes = progress.totalBytes,
-                                bytesPerSecond = progress.bytesPerSecond
+                                bytesPerSecond = progress.bytesPerSecond,
+                                etaSeconds = progress.etaSeconds
                             )
                             DownloadStateStore.update(snapshot)
                             eventListener?.onDownloadProgress(request, progress, snapshot)
@@ -208,7 +209,8 @@ class DownloadController(
                                 progress = progress.progress,
                                 downloadedBytes = progress.downloadedBytes,
                                 totalBytes = progress.totalBytes,
-                                bytesPerSecond = progress.bytesPerSecond
+                                bytesPerSecond = progress.bytesPerSecond,
+                                etaSeconds = progress.etaSeconds
                             )
                             DownloadStateStore.update(snapshot)
                             eventListener?.onDownloadProgress(request, progress, snapshot)
@@ -288,9 +290,11 @@ class DownloadController(
                     }
                 }
             } finally {
-                if (activeAttempts[request.modelId] == attemptId) {
-                    activeAttempts.remove(request.modelId)
-                    activeJobs.remove(request.modelId)
+                synchronized(this) {
+                    if (activeAttempts[request.modelId] == attemptId) {
+                        activeAttempts.remove(request.modelId)
+                        activeJobs.remove(request.modelId)
+                    }
                 }
                 pendingOperationsCount.decrementAndGet()
                 checkAllFinished()
@@ -316,9 +320,11 @@ class DownloadController(
     suspend fun pause(modelId: String) {
         pendingOperationsCount.incrementAndGet()
         try {
-            downloader.cancelTransport(modelId)
-            val job = activeJobs.remove(modelId)
-            activeAttempts.remove(modelId)
+            val job = synchronized(this) {
+                downloader.cancelTransport(modelId)
+                activeAttempts.remove(modelId)
+                activeJobs.remove(modelId)
+            }
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()
@@ -389,10 +395,12 @@ class DownloadController(
     suspend fun cancelDownload(modelId: String, retainStaging: Boolean = false) {
         pendingOperationsCount.incrementAndGet()
         try {
-            downloader.cancelTransport(modelId)
             val request = requests.remove(modelId)
-            activeAttempts.remove(modelId)
-            val job = activeJobs.remove(modelId)
+            val job = synchronized(this) {
+                downloader.cancelTransport(modelId)
+                activeAttempts.remove(modelId)
+                activeJobs.remove(modelId)
+            }
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()
@@ -471,8 +479,11 @@ class DownloadController(
         pendingOperationsCount.incrementAndGet()
         try {
             val request = requests.remove(modelId)
-            activeAttempts.remove(modelId)
-            val job = activeJobs.remove(modelId)
+            val job = synchronized(this) {
+                downloader.cancelTransport(modelId)
+                activeAttempts.remove(modelId)
+                activeJobs.remove(modelId)
+            }
             if (job != null && !job.isCompleted) {
                 cancellingJobs.add(job)
                 job.cancel()

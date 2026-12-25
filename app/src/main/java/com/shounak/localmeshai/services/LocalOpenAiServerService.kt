@@ -132,10 +132,17 @@ class LocalOpenAiServerService : Service() {
             port = settings.localApiPort,
             lanEnabled = settings.localApiAllowLan
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            AppSettings.getInstance(applicationContext).updateSettings { it.copy(localApiEnabled = false) }
+            LocalApiServerController.syncFromSettings(applicationContext)
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
 
         startHttpServer(

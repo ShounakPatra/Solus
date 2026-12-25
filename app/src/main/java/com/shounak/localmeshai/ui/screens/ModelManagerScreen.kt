@@ -758,6 +758,117 @@ fun ModelManagerScreen(
                         )
                     }
 
+                    item(key = "repository_file_downloads") {
+                        val repoStates by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
+                        val visibleRepoDownloads = remember(repoStates) {
+                            repoStates.entries.filter { (_, st) ->
+                                st.isActive || st.description.startsWith("Download failed") || st.description.startsWith("Interrupted")
+                            }
+                        }
+                        if (visibleRepoDownloads.isNotEmpty()) {
+                            val activeCount = visibleRepoDownloads.count { it.value.isActive }
+                            GlassDispersionCard(
+                                hazeState = hazeState,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Other Repository Downloads ($activeCount active)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (activeCount > 1) {
+                                            com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                                onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) },
+                                                accentColor = MaterialTheme.colorScheme.error
+                                            ) {
+                                                Text("Cancel all", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    visibleRepoDownloads.forEach { (key, st) ->
+                                        val progressFraction = if (st.totalBytes > 0L) {
+                                            (st.bytesDownloaded.toFloat() / st.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        } else -1f
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.25f))
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = st.filePath.ifBlank { "Repository file" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (st.repoId.isNotBlank()) {
+                                                        Text(
+                                                            text = st.repoId,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                if (st.isActive) {
+                                                    com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                                        onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancelOne(context, key) },
+                                                        accentColor = MaterialTheme.colorScheme.error
+                                                    ) {
+                                                        Text("Cancel", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                                    }
+                                                } else {
+                                                    com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                                        onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.dismiss(key) }
+                                                    ) {
+                                                        Text("Dismiss", maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                            if (st.isActive && progressFraction >= 0f) {
+                                                LiquidProgressBar(progress = progressFraction)
+                                            }
+                                            val speedPart = if (st.bytesPerSecond > 0L) " • ${formatBytes(st.bytesPerSecond)}/s" else ""
+                                            val etaText = if (st.isActive) com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(st.etaSeconds) else ""
+                                            val etaPart = if (etaText.isNotEmpty()) " • ~$etaText left" else ""
+                                            val sizePart = if (st.totalBytes > 0L && st.bytesDownloaded > 0L) {
+                                                " • ${formatBytes(st.bytesDownloaded)} / ${formatBytes(st.totalBytes)}"
+                                            } else ""
+                                            Text(
+                                                text = "${st.description}$sizePart$speedPart$etaPart",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (st.description.startsWith("Download failed")) MaterialTheme.colorScheme.error
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
         if (!isSearching && selectedCategoryFilter == ModelCategoryFilter.All) {
             item(key = "specialized_models_menu") {
                 com.shounak.localmeshai.ui.components.SpecializedModelsMenuCard(
@@ -1497,8 +1608,9 @@ fun ModelManagerScreen(
         }
     }
 
+    val fallbackAddModelSessionId = rememberSaveable { java.util.UUID.randomUUID().toString() }
     if (showAddModelSheet) {
-        val currentSessionId = addModelSheetSessionId ?: rememberSaveable { java.util.UUID.randomUUID().toString() }.also { addModelSheetSessionId = it }
+        val currentSessionId = addModelSheetSessionId ?: fallbackAddModelSessionId.also { addModelSheetSessionId = it }
         AddModelSheet(
             onDismiss = {
                 if (addModelSheetSessionId == currentSessionId) {
@@ -2266,7 +2378,10 @@ fun ModelItem(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     // The RAM estimate can read model headers from disk; keep it off the main thread.
-    val fit = produceState<ModelFit?>(null, device, model) {
+    val fit = produceState<ModelFit?>(
+        initialValue = null,
+        keys = arrayOf(device, model.id, model.localPath, model.bundle, model.size, model.fileName, model.status)
+    ) {
         value = device?.let { profile -> withContext(Dispatchers.IO) { assessModelFit(model, profile) } }
     }.value
     var showFitDialog by remember { mutableStateOf(false) }
@@ -2855,18 +2970,23 @@ fun ModelItem(
                             if (classified?.isSendCrashReportAction == true) {
                                 com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
-                                        val fullReport = CrashReportManager.recordModelCrash(
-                                            context = context,
-                                            modelId = model.id,
-                                            modelName = model.name,
-                                            errorMessage = error,
-                                            runtimeInfo = "Status: ${model.status} | File: ${model.fileName} | Size: ${model.size}"
-                                        )
-                                        CrashReportManager.sendToGitHub(
-                                            context = context,
-                                            reportText = fullReport.details,
-                                            titleHint = "[Model Crash] ${model.name}"
-                                        )
+                                        coroutineScope.launch {
+                                            val fullReport = withContext(Dispatchers.IO) {
+                                                CrashReportManager.recordModelCrash(
+                                                    context = context,
+                                                    modelId = model.id,
+                                                    modelName = model.name,
+                                                    errorMessage = error,
+                                                    runtimeInfo = "Status: ${model.status} | File: ${model.fileName} | Size: ${model.size}",
+                                                    promptUser = false
+                                                )
+                                            }
+                                            CrashReportManager.sendToGitHub(
+                                                context = context,
+                                                reportText = fullReport.details,
+                                                titleHint = "[Model Crash] ${model.name}"
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.height(34.dp),
                                     shape = RoundedCornerShape(10.dp),
@@ -3624,13 +3744,12 @@ fun ModelItem(
                                         GgufDiagnosticRunner.runDiagnostics(context, model.localPath!!)
                                     }
                                     ggufDiagReport = rep
+                                } catch (ce: CancellationException) {
+                                    ggufDiagError = "Diagnostics cancelled."
+                                    throw ce
                                 } catch (t: Throwable) {
-                                    if (t is CancellationException) {
-                                        ggufDiagError = "Diagnostics cancelled."
-                                    } else {
-                                        Log.e("ModelManagerScreen", "Diagnostics failed", t)
-                                        ggufDiagError = t.message ?: "Diagnostic failed: ${t.javaClass.simpleName}"
-                                    }
+                                    Log.e("ModelManagerScreen", "Diagnostics failed", t)
+                                    ggufDiagError = t.message ?: "Diagnostic failed: ${t.javaClass.simpleName}"
                                 } finally {
                                     isRunningGgufDiag = false
                                     isStoppingGgufDiag = false

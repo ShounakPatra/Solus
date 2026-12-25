@@ -43,4 +43,31 @@ class NetworkUtilsTest {
         assertFalse(NetworkUtils.isOfflineException(SocketTimeoutException("Read timed out")))
         assertFalse(NetworkUtils.isOfflineException(IOException("Checksum mismatch")))
     }
+
+    @Test
+    fun formatsFriendlyMessagesForCommonNetworkFailures() {
+        val dnsMsg = NetworkUtils.friendlyErrorMessage(
+            UnknownHostException("Unable to resolve host \"huggingface.co\": No address associated with hostname"),
+            target = "Hugging Face"
+        )
+        assertTrue(dnsMsg.contains("Hugging Face"))
+        assertFalse(dnsMsg.contains("No address associated with hostname"))
+
+        val rawDns = NetworkUtils.friendlyErrorMessage(
+            "Unable to resolve host \"huggingface.co\": No address associated with hostname",
+            target = "Hugging Face"
+        )
+        assertTrue(rawDns.contains("Wi-Fi or mobile data"))
+        assertFalse(rawDns.contains("Unable to resolve host"))
+
+        val timeoutMsg = NetworkUtils.friendlyErrorMessage(SocketTimeoutException("Read timed out"), target = "Hugging Face")
+        assertTrue(timeoutMsg.contains("timed out"))
+
+        val wrappedAbort = RuntimeException("Request failed", IOException("Software caused connection abort"))
+        val abortMsg = NetworkUtils.friendlyErrorMessage(wrappedAbort, target = "Hugging Face")
+        assertTrue(abortMsg.contains("interrupted"))
+
+        val connectMsg = NetworkUtils.friendlyErrorMessage(ConnectException("Connection refused"), target = "Hugging Face")
+        assertTrue(connectMsg.contains("Couldn't connect to Hugging Face"))
+    }
 }

@@ -1745,8 +1745,11 @@ fun SettingsDialog(
                                         ) {
                                             LiquidGlassButton(
                                                 onClick = {
-                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(HF_TOKEN_TUTORIAL_URL))
-                                                    context.startActivity(intent)
+                                                    try {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HF_TOKEN_TUTORIAL_URL)))
+                                                    } catch (_: Throwable) {
+                                                        Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 },
                                                 hazeState = hazeState,
                                                 modifier = Modifier.weight(1.2f).height(42.dp).border(0.8.dp, colors.outlineVariant.copy(alpha = 0.50f), RoundedCornerShape(12.dp)),
@@ -1943,28 +1946,32 @@ fun SettingsDialog(
                                                     thickness = 0.8.dp
                                                 )
 
+                                                val latestReportableCrash = crashReports.firstOrNull { report ->
+                                                    com.shounak.localmeshai.utils.ErrorClassifier.explainCrashReport(report.title, report.details).isReportableBug
+                                                }
                                                 if (crashReports.isNotEmpty()) {
-                                                    LiquidGlassButton(
-                                                        onClick = {
-                                                            val latest = crashReports.first()
-                                                            CrashReportManager.sendToGitHub(context, latest.details, latest.title)
-                                                        },
-                                                        hazeState = hazeState,
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(44.dp)
-                                                            .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        tintColor = colors.error.copy(alpha = 0.22f)
-                                                    ) {
-                                                        Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            "Send Latest Crash to Repo",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = colors.error
-                                                        )
+                                                    if (latestReportableCrash != null) {
+                                                        LiquidGlassButton(
+                                                            onClick = {
+                                                                CrashReportManager.sendToGitHub(context, latestReportableCrash.details, latestReportableCrash.title)
+                                                            },
+                                                            hazeState = hazeState,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(44.dp)
+                                                                .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            tintColor = colors.error.copy(alpha = 0.22f)
+                                                        ) {
+                                                            Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                "Send Latest Crash to Repo",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = colors.error
+                                                            )
+                                                        }
                                                     }
 
                                                     LiquidGlassButton(
@@ -2183,8 +2190,11 @@ fun SettingsDialog(
                                                     title = "Website",
                                                     subtitle = "Opens github.com/ShounakPatra/Solus in your browser",
                                                     onClick = {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL))
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL)))
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
@@ -2193,8 +2203,11 @@ fun SettingsDialog(
                                                     title = "Source code",
                                                     subtitle = "Opens github.com in your browser",
                                                     onClick = {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL))
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL)))
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                             }
@@ -2232,11 +2245,16 @@ fun SettingsDialog(
                                                     title = "Llama-3.1-8B-Refined-Codex-5.5",
                                                     subtitle = "Fine-tuned coding & reasoning LLM on Hugging Face",
                                                     onClick = {
-                                                        val intent = Intent(
-                                                            Intent.ACTION_VIEW,
-                                                            Uri.parse("https://huggingface.co/shounakpatra/Llama-3.1-8B-Refined-Codex-5.5")
-                                                        )
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse("https://huggingface.co/shounakpatra/Llama-3.1-8B-Refined-Codex-5.5")
+                                                                )
+                                                            )
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
@@ -2245,11 +2263,16 @@ fun SettingsDialog(
                                                     title = "Hugging Face Profile",
                                                     subtitle = "Explore models & datasets at huggingface.co/shounakpatra",
                                                     onClick = {
-                                                        val intent = Intent(
-                                                            Intent.ACTION_VIEW,
-                                                            Uri.parse("https://huggingface.co/shounakpatra")
-                                                        )
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse("https://huggingface.co/shounakpatra")
+                                                                )
+                                                            )
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                             }
@@ -2373,22 +2396,96 @@ fun SettingsDialog(
                                                     }
                                                 }
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
-                                                AboutRowAction(
-                                                    icon = AppIcons.Send,
-                                                    title = "Telegram",
-                                                    subtitle = "t.me/shounakpatra",
-                                                    showChevron = true,
-                                                    accentColor = Color(0xFF29B6F6),
-                                                    onClick = {
-                                                        try {
-                                                            context.startActivity(
-                                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/shounakpatra"))
+                                                val telegramInteraction = remember { MutableInteractionSource() }
+                                                Surface(
+                                                    color = Color.Transparent,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .defaultMinSize(minHeight = 64.dp)
+                                                            .liquidGlassTap(
+                                                                interactionSource = telegramInteraction,
+                                                                shape = RoundedCornerShape(14.dp),
+                                                                pressedScale = 0.97f,
+                                                                sheenAlpha = 0.09f
                                                             )
-                                                        } catch (_: Exception) {
-                                                            Toast.makeText(context, "No app found to open Telegram", Toast.LENGTH_SHORT).show()
+                                                            .clickable(
+                                                                interactionSource = telegramInteraction,
+                                                                indication = null,
+                                                                onClick = {
+                                                                    try {
+                                                                        context.startActivity(
+                                                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/shounakpatra"))
+                                                                        )
+                                                                    } catch (_: Exception) {
+                                                                        Toast.makeText(context, "No app found to open Telegram", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            )
+                                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(40.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(0xFF29B6F6).copy(alpha = 0.16f))
+                                                                .border(
+                                                                    0.9.dp,
+                                                                    Color(0xFF29B6F6).copy(alpha = 0.42f),
+                                                                    CircleShape
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Canvas(modifier = Modifier.size(21.dp)) {
+                                                                val sx = size.width / 24f
+                                                                val sy = size.height / 24f
+                                                                val tgPath = androidx.compose.ui.graphics.Path().apply {
+                                                                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                                                                    moveTo(21.93f * sx, 4.18f * sy)
+                                                                    cubicTo(22.15f * sx, 3.24f * sy, 21.25f * sx, 2.52f * sy, 20.36f * sx, 2.86f * sy)
+                                                                    lineTo(2.42f * sx, 9.77f * sy)
+                                                                    cubicTo(1.50f * sx, 10.12f * sy, 1.54f * sx, 11.44f * sy, 2.48f * sx, 11.73f * sy)
+                                                                    lineTo(7.10f * sx, 13.17f * sy)
+                                                                    lineTo(17.75f * sx, 6.46f * sy)
+                                                                    cubicTo(18.25f * sx, 6.14f * sy, 18.71f * sx, 6.31f * sy, 18.33f * sx, 6.65f * sy)
+                                                                    lineTo(9.71f * sx, 14.43f * sy)
+                                                                    lineTo(9.39f * sx, 19.11f * sy)
+                                                                    cubicTo(9.86f * sx, 19.11f * sy, 10.07f * sx, 18.90f * sy, 10.33f * sx, 18.64f * sy)
+                                                                    lineTo(12.58f * sx, 16.45f * sy)
+                                                                    lineTo(17.27f * sx, 19.91f * sy)
+                                                                    cubicTo(18.14f * sx, 20.39f * sy, 18.76f * sx, 20.14f * sy, 18.97f * sx, 19.11f * sy)
+                                                                    lineTo(21.93f * sx, 4.18f * sy)
+                                                                    close()
+                                                                }
+                                                                drawPath(path = tgPath, color = Color(0xFF29B6F6))
+                                                            }
                                                         }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Telegram",
+                                                                style = MaterialTheme.typography.bodyLarge,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = colors.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "t.me/shounakpatra",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = AppIcons.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
-                                                )
+                                                }
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
                                                     icon = AppIcons.Shield,
@@ -2529,8 +2626,11 @@ fun SettingsDialog(
                                                                     LiquidGlassButton(
                                                                         onClick = {
                                                                             val url = result.updateInfo.downloadUrl ?: result.updateInfo.htmlUrl
-                                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                                            context.startActivity(intent)
+                                                                            try {
+                                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                                            } catch (_: Throwable) {
+                                                                                Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                                            }
                                                                         },
                                                                         hazeState = hazeState,
                                                                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
@@ -3570,12 +3670,19 @@ private fun ChatBackgroundAppearanceCategory(
         isImporting = true
         statusMessage = null
         scope.launch {
-            val result = ChatBackgroundStorage.importFromUri(
-                context = context,
-                uri = uri,
-                requestedMode = pendingPickMode
-            )
-            isImporting = false
+            val result = try {
+                ChatBackgroundStorage.importFromUri(
+                    context = context,
+                    uri = uri,
+                    requestedMode = pendingPickMode
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                isImporting = false
+            }
             result.onSuccess { imported ->
                 appSettings.updateSettings {
                     it.copy(

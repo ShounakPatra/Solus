@@ -249,6 +249,10 @@ class ChatSessionRepository(
     private fun saveChatSessionsInternal(sessions: List<ChatSession>): Boolean {
         if (deletionRecoveryError() != null) return false
         if (!isChatStoreHealthy()) return false
+        val incomingIds = sessions.mapTo(HashSet(sessions.size)) { it.id }
+        if (restoredTextIds.isNotEmpty()) {
+            restoredTextIds.removeAll(incomingIds)
+        }
         var restored = emptyList<ChatSession>()
         if (!chatStoreVerifiedHealthy || restoredTextIds.isNotEmpty()) {
             when (val current = chatAtomicFile.read { SessionCodec.decodeChatSessions(it) }) {
@@ -257,10 +261,13 @@ class ChatSessionRepository(
                 is AtomicReadResult.Success -> {
                     chatStoreVerifiedHealthy = true
                     if (restoredTextIds.isNotEmpty()) {
-                        restored = current.data.filter { it.id in restoredTextIds && sessions.none { incoming -> incoming.id == it.id } }
+                        restored = current.data.filter { it.id in restoredTextIds && it.id !in incomingIds }
                     }
                 }
-                is AtomicReadResult.Missing -> chatStoreVerifiedHealthy = true
+                is AtomicReadResult.Missing -> {
+                    chatStoreVerifiedHealthy = true
+                    restoredTextIds.clear()
+                }
             }
         }
         val sanitized = (sessions + restored).filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
@@ -388,6 +395,10 @@ class ChatSessionRepository(
     private fun saveVisionSessionsInternal(sessions: List<VisionChatSession>): Boolean {
         if (deletionRecoveryError() != null) return false
         if (!isVisionStoreHealthy()) return false
+        val incomingIds = sessions.mapTo(HashSet(sessions.size)) { it.id }
+        if (restoredVisionIds.isNotEmpty()) {
+            restoredVisionIds.removeAll(incomingIds)
+        }
         var restored = emptyList<VisionChatSession>()
         if (!visionStoreVerifiedHealthy || restoredVisionIds.isNotEmpty()) {
             when (val current = visionAtomicFile.read { SessionCodec.decodeVisionSessions(it) }) {
@@ -396,10 +407,13 @@ class ChatSessionRepository(
                 is AtomicReadResult.Success -> {
                     visionStoreVerifiedHealthy = true
                     if (restoredVisionIds.isNotEmpty()) {
-                        restored = current.data.filter { it.id in restoredVisionIds && sessions.none { incoming -> incoming.id == it.id } }
+                        restored = current.data.filter { it.id in restoredVisionIds && it.id !in incomingIds }
                     }
                 }
-                is AtomicReadResult.Missing -> visionStoreVerifiedHealthy = true
+                is AtomicReadResult.Missing -> {
+                    visionStoreVerifiedHealthy = true
+                    restoredVisionIds.clear()
+                }
             }
         }
         val sanitized = (sessions + restored).filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
@@ -504,12 +518,14 @@ class ChatSessionRepository(
      * Reconciles any interrupted or failed deletions from the journal.
      */
     suspend fun reconcileDeletionsAsync(): Boolean = withContext(ioDispatcher) {
-        deletionJournal.reconcilePendingDeletions { path ->
-            val f = File(path)
-            if (f.exists()) {
-                if (f.isDirectory) f.deleteRecursively() else f.delete()
-            } else {
-                true
+        lock.withLock {
+            deletionJournal.reconcilePendingDeletions { path ->
+                val f = File(path)
+                if (f.exists()) {
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                } else {
+                    true
+                }
             }
         }
     }

@@ -27,7 +27,7 @@ class ModelDownloadService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var controller: DownloadController
     private lateinit var notificationManager: NotificationManager
-    private val downloadStartTimes = mutableMapOf<String, Long>()
+    private val downloadStartTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val downloadEventListener = object : DownloadEventListener {
         override fun onDownloadStarted(request: DownloadRequest, initialSnapshot: DownloadSnapshot) {
@@ -94,7 +94,12 @@ class ModelDownloadService : Service() {
                 )
             } else {
                 notificationManager.cancel(request.modelId.notificationId())
-                notifyEvent(request, "Download failed ✗", "${request.name}: ${error.message ?: "Download failed"}")
+                val friendlyError = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    error,
+                    target = "the download server",
+                    fallback = "Download failed"
+                )
+                notifyEvent(request, "Download failed ✗", "${request.name}: $friendlyError")
             }
         }
 
@@ -120,9 +125,10 @@ class ModelDownloadService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val request = intent.toDownloadRequest()
-                if (request != null) {
-                    promoteToForegroundImmediately(request)
+                if (request != null && promoteToForegroundImmediately(request)) {
                     controller.start(request)
+                } else if (controller.activeModelIds().isEmpty()) {
+                    stopSelf(startId)
                 }
             }
             ACTION_PAUSE -> serviceScope.launch {
@@ -139,9 +145,10 @@ class ModelDownloadService : Service() {
             ACTION_RESUME -> {
                 val modelId = intent.getStringExtra(EXTRA_MODEL_ID).orEmpty()
                 val request = controller.getRequest(modelId) ?: intent.toDownloadRequest()
-                if (request != null) {
-                    promoteToForegroundImmediately(request)
+                if (request != null && promoteToForegroundImmediately(request)) {
                     controller.resume(request)
+                } else if (controller.activeModelIds().isEmpty()) {
+                    stopSelf(startId)
                 }
             }
         }
@@ -169,7 +176,7 @@ class ModelDownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteToForegroundImmediately(request: DownloadRequest) {
+    private fun promoteToForegroundImmediately(request: DownloadRequest): Boolean {
         val snapshot = DownloadStateStore.get(request.modelId)
         val downloadedBytes = snapshot?.downloadedBytes ?: 0L
         val initialText = if (downloadedBytes > 0L) {
@@ -186,7 +193,7 @@ class ModelDownloadService : Service() {
             ongoing = true,
             showActions = true
         )
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     request.modelId.notificationId(),
@@ -199,8 +206,10 @@ class ModelDownloadService : Service() {
                     initialNotification
                 )
             }
+            true
         } catch (t: Throwable) {
             android.util.Log.e("ModelDownloadService", "Failed to startForeground: ${t.message}", t)
+            false
         }
     }
 
@@ -219,17 +228,12 @@ class ModelDownloadService : Service() {
             String.format(java.util.Locale.US, "%ds", elapsedSeconds)
         }
 
-        val etaStr = if (snapshot.bytesPerSecond > 0L && snapshot.totalBytes > snapshot.downloadedBytes) {
-            val remainingBytes = snapshot.totalBytes - snapshot.downloadedBytes
-            val etaSec = (remainingBytes / snapshot.bytesPerSecond).coerceAtLeast(1L)
-            val etaMin = etaSec / 60L
-            val etaSeconds = etaSec % 60L
-            if (etaMin > 0L) {
-                String.format(java.util.Locale.US, "%dm %ds", etaMin, etaSeconds)
-            } else {
-                String.format(java.util.Locale.US, "%ds", etaSeconds)
-            }
-        } else ""
+        val etaSec = if (snapshot.etaSeconds > 0L) {
+            snapshot.etaSeconds
+        } else if (snapshot.bytesPerSecond > 0L && snapshot.totalBytes > snapshot.downloadedBytes) {
+            ((snapshot.totalBytes - snapshot.downloadedBytes) / snapshot.bytesPerSecond).coerceAtLeast(1L)
+        } else -1L
+        val etaStr = com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(etaSec)
 
         val speed = "${formatBytes(snapshot.bytesPerSecond)}/s"
         val hasTotalBytes = snapshot.totalBytes > 0L
@@ -384,12 +388,14 @@ class ModelDownloadService : Service() {
         val effectiveToken = com.shounak.localmeshai.utils.AppSettings.getInstance(this@ModelDownloadService)
             .settings.value.huggingFaceToken.ifBlank { null }
 
+        val packageType = runCatching { ModelPackage.valueOf(packageTypeName) }.getOrNull() ?: return null
+
         return DownloadRequest(
             modelId = modelId,
             name = getStringExtra(EXTRA_NAME) ?: modelId,
             url = url,
             fileName = fileName,
-            packageType = ModelPackage.valueOf(packageTypeName),
+            packageType = packageType,
             bearerToken = effectiveToken,
             sha256 = getStringExtra(EXTRA_SHA256)?.ifBlank { null },
             downloadSpec = effectiveDownloadSpec,
@@ -456,11 +462,13 @@ class ModelDownloadService : Service() {
         }
 
         fun pause(context: Context, modelId: String) {
-            context.startService(
-                Intent(context, ModelDownloadService::class.java)
-                    .setAction(ACTION_PAUSE)
-                    .putExtra(EXTRA_MODEL_ID, modelId)
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, ModelDownloadService::class.java)
+                        .setAction(ACTION_PAUSE)
+                        .putExtra(EXTRA_MODEL_ID, modelId)
+                )
+            }
         }
 
         fun cancel(
@@ -474,17 +482,19 @@ class ModelDownloadService : Service() {
             sha256: String? = null,
             retainStaging: Boolean = false
         ) {
-            context.startService(
-                Intent(context, ModelDownloadService::class.java)
-                    .setAction(ACTION_CANCEL)
-                    .putExtra(EXTRA_MODEL_ID, modelId)
-                    .putExtra(EXTRA_NAME, name)
-                    .putExtra(EXTRA_URL, url)
-                    .putExtra(EXTRA_FILE_NAME, fileName)
-                    .putExtra(EXTRA_PACKAGE_TYPE, packageType.name)
-                    .putExtra(EXTRA_SHA256, sha256)
-                    .putExtra(EXTRA_RETAIN_STAGING, retainStaging)
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, ModelDownloadService::class.java)
+                        .setAction(ACTION_CANCEL)
+                        .putExtra(EXTRA_MODEL_ID, modelId)
+                        .putExtra(EXTRA_NAME, name)
+                        .putExtra(EXTRA_URL, url)
+                        .putExtra(EXTRA_FILE_NAME, fileName)
+                        .putExtra(EXTRA_PACKAGE_TYPE, packageType.name)
+                        .putExtra(EXTRA_SHA256, sha256)
+                        .putExtra(EXTRA_RETAIN_STAGING, retainStaging)
+                )
+            }
         }
 
         fun resume(

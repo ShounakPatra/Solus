@@ -7,13 +7,18 @@ import com.shounak.localmeshai.models.state.McpDiscoveredTool
 import com.shounak.localmeshai.models.state.McpEndpointConfig
 import com.shounak.localmeshai.models.state.McpTransport
 import com.shounak.localmeshai.utils.AppSettings
+import com.shounak.localmeshai.utils.abortTransportOnCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -67,7 +72,7 @@ class McpJsonRpcClient(
         formatToolResult(result, maxOutputChars)
     }
 
-    private fun executeRpc(
+    private suspend fun executeRpc(
         endpoint: McpEndpointConfig,
         method: String,
         params: JSONObject
@@ -99,22 +104,28 @@ class McpJsonRpcClient(
             reqBuilder.header("Authorization", "Bearer $token")
         }
 
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
-                sessionIds[endpoint.id] = sid
+        val call = httpClient.newCall(reqBuilder.build())
+        val cancelHandle = coroutineContext[Job]?.abortTransportOnCancellation { call.cancel() }
+        try {
+            call.execute().use { response ->
+                response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
+                    sessionIds[endpoint.id] = sid
+                }
+                val body = response.body
+                val rawBody = readBoundedUtf8(body, maxResponseBytes)
+                if (!response.isSuccessful) {
+                    val snippet = rawBody.take(240).replace('\n', ' ')
+                    throw IOException("MCP HTTP ${response.code}: $snippet")
+                }
+                val contentType = response.header("Content-Type").orEmpty()
+                return parseJsonRpcEnvelope(
+                    contentType = contentType,
+                    rawBody = rawBody,
+                    expectedId = rpcId
+                )
             }
-            val body = response.body
-            val rawBody = readBoundedUtf8(body, maxResponseBytes)
-            if (!response.isSuccessful) {
-                val snippet = rawBody.take(240).replace('\n', ' ')
-                throw IOException("MCP HTTP ${response.code}: $snippet")
-            }
-            val contentType = response.header("Content-Type").orEmpty()
-            return parseJsonRpcEnvelope(
-                contentType = contentType,
-                rawBody = rawBody,
-                expectedId = rpcId
-            )
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
@@ -129,6 +140,8 @@ class McpJsonRpcClient(
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
 
         internal fun readBoundedUtf8(body: okhttp3.ResponseBody, maxBytes: Int): String {
@@ -285,6 +298,8 @@ object McpToolRegistry {
     private val _state = MutableStateFlow(McpClientState())
     val state: StateFlow<McpClientState> = _state.asStateFlow()
 
+    private val refreshMutex = Mutex()
+    private val cacheLock = Any()
     @Volatile
     private var cacheLoaded = false
 
@@ -292,26 +307,34 @@ object McpToolRegistry {
         val appContext = context.applicationContext
         val settings = AppSettings.getInstance(appContext).settings.value
         val endpoints = runCatching { McpConfigCodec.decode(settings.mcpEndpointsJson) }.getOrDefault(emptyList())
-        val cachedTools = if (!cacheLoaded) {
-            cacheLoaded = true
-            readCachedTools(appContext)
-        } else {
-            _state.value.discoveredTools
+        val validEndpointIds = endpoints.mapTo(mutableSetOf()) { it.id }
+        val loadedTools = synchronized(cacheLock) {
+            if (!cacheLoaded) {
+                cacheLoaded = true
+                readCachedTools(appContext)
+            } else {
+                _state.value.discoveredTools
+            }
+        }
+        val filteredTools = loadedTools.filter { it.endpointId in validEndpointIds }
+        if (filteredTools.size != loadedTools.size) {
+            writeCachedTools(appContext, filteredTools)
         }
         _state.update { current ->
             current.copy(
                 enabled = settings.mcpEnabled,
                 endpoints = endpoints,
-                discoveredTools = cachedTools,
+                discoveredTools = filteredTools,
                 approvedToolKeys = settings.approvedMcpTools
             )
         }
     }
 
-    suspend fun refreshTools(context: Context): Result<List<McpDiscoveredTool>> {
+    suspend fun refreshTools(context: Context): Result<List<McpDiscoveredTool>> = refreshMutex.withLock {
         val appContext = context.applicationContext
         syncFromSettings(appContext)
         val endpoints = _state.value.endpoints.filter { it.enabled }
+        val previousToolsByEndpoint = _state.value.discoveredTools.groupBy { it.endpointId }
         _state.update { it.copy(isRefreshing = true, lastError = null) }
         val collected = mutableListOf<McpDiscoveredTool>()
         val errors = mutableListOf<String>()
@@ -323,6 +346,8 @@ object McpToolRegistry {
                 _state.update { it.copy(isRefreshing = false) }
                 throw cancelled
             } catch (failure: Exception) {
+                // Keep previously cached tools for this endpoint on transient failure.
+                collected.addAll(previousToolsByEndpoint[endpoint.id].orEmpty())
                 errors.add("${endpoint.name}: ${failure.message ?: "discovery failed"}")
             }
         }
@@ -336,7 +361,7 @@ object McpToolRegistry {
                 lastError = errorSummary
             )
         }
-        return if (errors.isEmpty()) Result.success(collected)
+        if (errors.isEmpty()) Result.success(collected)
         else Result.failure(IOException(errorSummary ?: "MCP discovery failed"))
     }
 

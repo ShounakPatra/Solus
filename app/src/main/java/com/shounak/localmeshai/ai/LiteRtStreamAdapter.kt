@@ -61,7 +61,7 @@ class LiteRtStreamAdapter(
     var terminalError: Throwable? = null
         private set
 
-    override fun onMessage(message: Message): Unit = synchronized(lock) {
+    override fun onMessage(message: Message) {
         if (isCompleted.get() || isCancelled.get()) {
             return
         }
@@ -69,6 +69,7 @@ class LiteRtStreamAdapter(
         var newAnswerDelta = ""
         var newReasoningDelta = ""
         var snapshot: StructuredResponseSnapshot? = null
+        var emitFirstToken = false
 
         synchronized(lock) {
             if (isCompleted.get() || isCancelled.get()) return
@@ -106,20 +107,21 @@ class LiteRtStreamAdapter(
             }
 
             val hasContent = newAnswerDelta.isNotEmpty() || newReasoningDelta.isNotEmpty()
+            val hadAnswerDelta = newAnswerDelta.isNotEmpty()
             if (newReasoningDelta.isNotEmpty()) isThinkingOpen = true
-            if (newAnswerDelta.isNotEmpty() && parseRawLocked().finalResponseText.isNotEmpty()) isThinkingOpen = false
             revisionCounter.incrementAndGet()
             val normalized = snapshotLocked()
+            if (hadAnswerDelta && normalized.answerText.isNotEmpty()) isThinkingOpen = false
             newAnswerDelta = if (normalized.answerText.startsWith(previous.answerText)) normalized.answerText.substring(previous.answerText.length) else ""
             newReasoningDelta = if (normalized.reasoningText.startsWith(previous.reasoningText)) normalized.reasoningText.substring(previous.reasoningText.length) else ""
             if (hasContent) {
                 callbackCounter.incrementAndGet()
-                if (firstTokenReported.compareAndSet(false, true)) onFirstToken?.invoke()
+                emitFirstToken = firstTokenReported.compareAndSet(false, true)
             }
             if (onSnapshot != null) snapshot = normalized
-
         }
 
+        if (emitFirstToken) onFirstToken?.invoke()
         publishDeltas(newAnswerDelta, newReasoningDelta)
         snapshot?.let { onSnapshot?.invoke(it) }
     }

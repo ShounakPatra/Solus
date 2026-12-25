@@ -165,19 +165,27 @@ class AppSettings internal constructor(
     @Synchronized fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
         val previous = _settings.value
         val updated = transform(previous).let {
-            val normalizedSkills = it.enabledToolSkills.toSet().takeIf { skills ->
-                skills.size <= 64 && skills.all { id -> id.matches(Regex("[a-z][a-z0-9_]{0,63}")) }
-            } ?: run {
-                runCatching { android.util.Log.w("AppSettings", "Rejected invalid enabledToolSkills; preserving previous value") }
+            val normalizedSkills = if (it.enabledToolSkills == previous.enabledToolSkills) {
                 previous.enabledToolSkills
+            } else {
+                it.enabledToolSkills.toSet().takeIf { skills ->
+                    skills.size <= 64 && skills.all { id -> SKILL_ID_REGEX.matches(id) }
+                } ?: run {
+                    runCatching { android.util.Log.w("AppSettings", "Rejected invalid enabledToolSkills; preserving previous value") }
+                    previous.enabledToolSkills
+                }
             }
-            val normalizedCustomSkills = if (runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it.customToolSkills) }.isSuccess) {
+            val normalizedCustomSkills = if (it.customToolSkills == previous.customToolSkills) {
+                previous.customToolSkills
+            } else if (runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it.customToolSkills) }.isSuccess) {
                 it.customToolSkills
             } else {
                 runCatching { android.util.Log.w("AppSettings", "Rejected malformed customToolSkills; preserving previous value") }
                 previous.customToolSkills
             }
-            val normalizedMcp = if (runCatching { com.shounak.localmeshai.models.state.McpConfigCodec.decode(it.mcpEndpointsJson) }.isSuccess) {
+            val normalizedMcp = if (it.mcpEndpointsJson == previous.mcpEndpointsJson) {
+                previous.mcpEndpointsJson
+            } else if (runCatching { com.shounak.localmeshai.models.state.McpConfigCodec.decode(it.mcpEndpointsJson) }.isSuccess) {
                 it.mcpEndpointsJson
             } else {
                 runCatching { android.util.Log.w("AppSettings", "Rejected malformed mcpEndpointsJson; preserving previous value") }
@@ -417,6 +425,7 @@ class AppSettings internal constructor(
         const val DEFAULT_TOP_K = 40
         const val DEFAULT_MAX_LENGTH = 0
         const val DEFAULT_AUTO_UNLOAD_MINUTES = 5
+        private val SKILL_ID_REGEX = Regex("[a-z][a-z0-9_]{0,63}")
 
         @Volatile
         private var INSTANCE: AppSettings? = null

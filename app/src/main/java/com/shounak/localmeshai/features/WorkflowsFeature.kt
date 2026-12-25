@@ -344,6 +344,7 @@ class WorkflowStore internal constructor(private val prefs: SharedPreferences) {
         _workflows.value = sorted
     }
 
+    @Synchronized
     fun addOrUpdate(workflow: WorkflowTemplate) {
         val current = _workflows.value
         val existingIdx = current.indexOfFirst { it.id == workflow.id }
@@ -355,12 +356,14 @@ class WorkflowStore internal constructor(private val prefs: SharedPreferences) {
         save(updated)
     }
 
+    @Synchronized
     fun delete(id: String) {
         val target = _workflows.value.firstOrNull { it.id == id } ?: return
         if (target.isBuiltIn) return
         save(_workflows.value.filterNot { it.id == id })
     }
 
+    @Synchronized
     fun togglePin(id: String) {
         save(_workflows.value.map { if (it.id == id) it.copy(isPinned = !it.isPinned) else it })
     }
@@ -379,6 +382,7 @@ class WorkflowStore internal constructor(private val prefs: SharedPreferences) {
         return copy
     }
 
+    @Synchronized
     fun recordRun(id: String) {
         val now = System.currentTimeMillis()
         save(_workflows.value.map {

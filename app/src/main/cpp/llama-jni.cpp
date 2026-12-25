@@ -593,14 +593,11 @@ struct NativeLeaseGuard {
 
     bool try_acquire() {
         if (!holder) return false;
-        holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
+        std::lock_guard<std::mutex> lock(holder->state_mutex);
         if (holder->is_closed.load(std::memory_order_acquire)) {
-            if (holder->active_leases.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lock(holder->state_mutex);
-                holder->gen_cv.notify_all();
-            }
             return false;
         }
+        holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
         lease_acquired = true;
         return true;
     }
@@ -2357,7 +2354,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     bool thinking_started = false;
     bool thinking_finished = false;
     std::string rolling_piece_window;
+    std::string raw_generated;
     int consecutive_parser_failures = 0;
+    int silent_structured_tokens = 0;
+    bool emitted_any_structured = false;
     std::string last_accepted_content;
     std::string last_accepted_reasoning;
     if (chat_session && !chat_session->thinking_start_tag().empty()) {
@@ -2421,6 +2421,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         }
 
         std::string piece_to_emit = extract_complete_utf8(utf8_stream_buf);
+        if (!piece_to_emit.empty() && raw_generated.size() < 65536) {
+            raw_generated.append(piece_to_emit);
+        }
         if (!piece_to_emit.empty() && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
             if (!call_jni_string_method_checked(env, callback_obj, on_token_method, piece_to_emit.c_str())) {
                 aborted = true;
@@ -2443,6 +2446,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 const auto & cmsg = chat_session->msg();
                 last_accepted_content = cmsg.content;
                 last_accepted_reasoning = cmsg.reasoning_content;
+                const bool has_visible_output = !cmsg.content.empty() || !cmsg.reasoning_content.empty();
+                if (has_visible_output) {
+                    emitted_any_structured = true;
+                    silent_structured_tokens = 0;
+                } else {
+                    silent_structured_tokens++;
+                }
                 if (!cmsg.reasoning_content.empty()) {
                     thinking_started = true;
                 }
@@ -2456,10 +2466,21 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                if (has_visible_output || (is_thinking_active && emitted_any_structured)) {
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
+                }
+                // Guard against templates whose PEG parser silently swallows tokens (e.g. Qwen3.5/DeepSeek distills
+                // after a pre-closed <think>\n\n</think>\n\n prompt). In plain chat, reset chat_session so Kotlin's
+                // rawBuffer (parsed by ThinkingTextUtils) handles the full stream in O(1) per token.
+                if (holder->tool_request_json.empty() && !emitted_any_structured &&
+                    silent_structured_tokens >= 16 && raw_generated.find("<tool_call>") == std::string::npos) {
+                    LOGW("SolusLlamaJNI: structured parser produced no output after %d tokens; falling back to raw token stream",
+                         silent_structured_tokens);
+                    chat_session.reset();
                 }
             } catch (const std::exception & e) {
                 consecutive_parser_failures++;
@@ -2471,10 +2492,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                if (!last_accepted_content.empty() || !last_accepted_reasoning.empty() || (is_thinking_active && emitted_any_structured)) {
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
                     LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive failures; falling back to raw token stream (%s)",
@@ -2484,10 +2507,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             } catch (...) {
                 consecutive_parser_failures++;
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                if (!last_accepted_content.empty() || !last_accepted_reasoning.empty() || (is_thinking_active && emitted_any_structured)) {
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
                     LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive unknown failures; falling back to raw token stream",
@@ -2517,29 +2542,34 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     if (!utf8_stream_buf.empty() && !aborted && !holder->stop_requested.load(std::memory_order_relaxed)) {
+        raw_generated.append(utf8_stream_buf);
         call_jni_string_method_checked(env, callback_obj, on_token_method, utf8_stream_buf.c_str());
     }
 
     if (chat_session) {
         try {
             chat_session->finish(); // common_chat_parse applies the template's native PEG parser.
+            const auto & msg = chat_session->msg();
             if (!holder->tool_request_json.empty() && !aborted) {
-                const auto & msg = chat_session->msg();
                 holder->tool_response_json = common_chat_msgs_to_json_oaicompat({msg}).at(0).dump();
             }
             if (on_structured_token_method && !aborted) {
-                const auto & cmsg = chat_session->msg();
-                call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                    cmsg.content.c_str(), cmsg.reasoning_content.c_str(), false);
+                const bool finish_has_visible = !msg.content.empty() || !msg.reasoning_content.empty();
+                if (finish_has_visible || emitted_any_structured || !holder->tool_request_json.empty()) {
+                    call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                        msg.content.c_str(), msg.reasoning_content.c_str(), false);
+                }
             }
         } catch (const std::exception & e) {
             LOGW("SolusLlamaJNI: chat_session finish error: %s", e.what());
-            if (on_structured_token_method && !aborted) {
+            if (on_structured_token_method && !aborted &&
+                (emitted_any_structured || !last_accepted_content.empty() || !last_accepted_reasoning.empty())) {
                 call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                     last_accepted_content.c_str(), last_accepted_reasoning.c_str(), false);
             }
         } catch (...) {
-            if (on_structured_token_method && !aborted) {
+            if (on_structured_token_method && !aborted &&
+                (emitted_any_structured || !last_accepted_content.empty() || !last_accepted_reasoning.empty())) {
                 call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                     last_accepted_content.c_str(), last_accepted_reasoning.c_str(), false);
             }
@@ -2594,13 +2624,28 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     if (on_complete_method) call_jni_void_method_checked(env, callback_obj, on_complete_method);
     return 0;
 } catch (const std::bad_alloc &) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Native generation ran out of memory");
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/OutOfMemoryError")) {
+            env->ThrowNew(cls, "Native generation ran out of memory");
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 } catch (const std::exception & error) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), error.what());
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, error.what());
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 } catch (...) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Native generation failed");
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, "Native generation failed");
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 }
 
@@ -2713,12 +2758,18 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeClearProbeReferences(JNIEnv
 JNIEXPORT jobject JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeAllocateTensorBuffer(JNIEnv * env, jclass, jlong bytes) {
     if (bytes <= 0 || bytes > 512LL * 1024 * 1024) {
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid tensor buffer size");
+        if (jclass cls = env->FindClass("java/lang/IllegalArgumentException")) {
+            env->ThrowNew(cls, "Invalid tensor buffer size");
+            env->DeleteLocalRef(cls);
+        }
         return nullptr;
     }
     void * memory = std::malloc(static_cast<size_t>(bytes));
     if (!memory) {
-        env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Not enough native memory for ONNX logits; shorten the conversation");
+        if (jclass cls = env->FindClass("java/lang/OutOfMemoryError")) {
+            env->ThrowNew(cls, "Not enough native memory for ONNX logits; shorten the conversation");
+            env->DeleteLocalRef(cls);
+        }
         return nullptr;
     }
     jobject buffer = env->NewDirectByteBuffer(memory, bytes);
@@ -3114,11 +3165,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFree(
     auto holder = unregister_holder(handle);
     if (!holder) return;
 
-    holder->is_closed.store(true, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
 
     {
         std::unique_lock<std::mutex> lock(holder->state_mutex);
+        holder->is_closed.store(true, std::memory_order_release);
         holder->gen_cv.wait(lock, [&holder]() {
             return holder->active_leases.load(std::memory_order_acquire) == 0 &&
                    !holder->is_generating.load(std::memory_order_acquire);

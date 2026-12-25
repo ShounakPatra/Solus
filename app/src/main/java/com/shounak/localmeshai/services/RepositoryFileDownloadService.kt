@@ -40,6 +40,7 @@ class RepositoryFileDownloadService : Service() {
     private val notificationLock = Any()
     @Volatile private var notificationAllowed = false
     @Volatile private var activeCall: Call? = null
+    @Volatile private var activeItemKey: String? = null
     private lateinit var notifications: NotificationManager
     private val notificationLifecycle = RepositoryDownloadNotificationLifecycle()
     private var failures = 0
@@ -56,12 +57,23 @@ class RepositoryFileDownloadService : Service() {
         latestStartId = startId
         if (intent?.action == ACTION_CANCEL) {
             wakeRequested = false
+            RepositoryFileDownloads.clearCancelledAll()
             drainJob?.cancel()
             activeCall?.cancel()
             RepositoryFileDownloads.queue(this).listFiles()?.filter { it.extension == "json" }?.forEach { it.delete() }
-            RepositoryFileDownloads.interruptPending()
+            RepositoryFileDownloads.interruptPending("Cancelled")
             removeNotification()
             stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_CANCEL_ITEM) {
+            val key = intent.getStringExtra(EXTRA_ITEM_KEY).orEmpty()
+            if (key.isNotBlank() && key == activeItemKey) {
+                activeCall?.cancel()
+            }
+            if (drainJob?.isActive != true) {
+                stopSelfResult(startId)
+            }
             return START_NOT_STICKY
         }
         try {
@@ -121,33 +133,156 @@ class RepositoryFileDownloadService : Service() {
                             val entry = files.getJSONObject(index)
                             val file = RepoFile(entry.getString("path"), entry.optLong("size"), entry.optString("sha256").takeIf { it.length == 64 })
                             val key = RepositoryFileTransfer.key(repo, revision, file.path)
+                            if (RepositoryFileDownloads.isCancelled(key)) {
+                                RepositoryFileDownloads.clearCancelled(key)
+                                continue
+                            }
+                            activeItemKey = key
+                            val smoother = com.shounak.localmeshai.utils.DownloadSpeedSmoother()
+                            smoother.reset(0L)
                             try {
-                                RepositoryFileDownloads.update(key, RepositoryFileDownloadState("Downloading"))
-                                val saved = transfer.download(repo, revision, file, checkActive = { ensureActive() },
-                                    onCall = { activeCall = it }, onProgress = { bytes, total ->
+                                RepositoryFileDownloads.update(
+                                    key,
+                                    RepositoryFileDownloadState(
+                                        description = "Downloading",
+                                        repoId = repo,
+                                        filePath = file.path,
+                                        totalBytes = file.sizeBytes.takeIf { it > 0 } ?: -1L,
+                                        canCancel = true
+                                    )
+                                )
+                                val saved = transfer.download(
+                                    repo,
+                                    revision,
+                                    file,
+                                    checkActive = {
                                         ensureActive()
+                                        if (RepositoryFileDownloads.isCancelled(key)) {
+                                            throw kotlinx.coroutines.CancellationException("Item cancelled")
+                                        }
+                                    },
+                                    onCall = {
+                                        activeCall = it
+                                        if (!isActive || RepositoryFileDownloads.isCancelled(key)) it?.cancel()
+                                    },
+                                    onProgress = { bytes, total ->
+                                        ensureActive()
+                                        if (RepositoryFileDownloads.isCancelled(key)) {
+                                            throw kotlinx.coroutines.CancellationException("Item cancelled")
+                                        }
                                         val now = android.os.SystemClock.elapsedRealtime()
                                         if (now - lastNotificationAt >= 500) {
                                             lastNotificationAt = now
+                                            val estimate = smoother.update(bytes, total, System.currentTimeMillis())
                                             val percent = if (total > 0) ((bytes.toDouble() / total) * 100).toInt().coerceIn(0, 100) else null
-                                            RepositoryFileDownloads.update(key, RepositoryFileDownloadState(if (percent == null) "Downloading" else "Downloading $percent%"))
+                                            val etaText = com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(estimate.etaSeconds)
+                                            val desc = buildString {
+                                                append(if (percent == null) "Downloading" else "Downloading $percent%")
+                                                if (etaText.isNotBlank()) append(" • ETA $etaText")
+                                            }
+                                            RepositoryFileDownloads.update(
+                                                key,
+                                                RepositoryFileDownloadState(
+                                                    description = desc,
+                                                    repoId = repo,
+                                                    filePath = file.path,
+                                                    bytesDownloaded = bytes,
+                                                    totalBytes = total,
+                                                    bytesPerSecond = estimate.bytesPerSecond,
+                                                    etaSeconds = estimate.etaSeconds,
+                                                    canCancel = true
+                                                )
+                                            )
                                             synchronized(notificationLock) {
                                                 ensureActive()
-                                                if (notificationAllowed) notifications.notify(NOTIFICATION_ID, notification(file.path, percent))
+                                                if (notificationAllowed) notifications.notify(NOTIFICATION_ID, notification(file.path + if (etaText.isNotBlank()) " • ETA $etaText" else "", percent))
                                             }
                                         }
-                                    })
+                                    }
+                                )
                                 ensureActive()
                                 completed++
-                                RepositoryFileDownloads.update(key, RepositoryFileDownloadState("Downloaded (files only)", saved.absolutePath))
+                                RepositoryFileDownloads.update(
+                                    key,
+                                    RepositoryFileDownloadState(
+                                        description = "Downloaded (files only)",
+                                        localPath = saved.absolutePath,
+                                        repoId = repo,
+                                        filePath = file.path,
+                                        bytesDownloaded = saved.length(),
+                                        totalBytes = file.sizeBytes.takeIf { it > 0 } ?: saved.length(),
+                                        canCancel = false
+                                    )
+                                )
                             } catch (cancelled: CancellationException) {
-                                RepositoryFileDownloads.update(key, RepositoryFileDownloadState("Interrupted; select again to retry"))
-                                throw cancelled
+                                if (RepositoryFileDownloads.isCancelled(key)) {
+                                    RepositoryFileDownloads.clearCancelled(key)
+                                    RepositoryFileDownloads.update(
+                                        key,
+                                        RepositoryFileDownloadState(
+                                            description = "Cancelled",
+                                            repoId = repo,
+                                            filePath = file.path,
+                                            canCancel = false
+                                        )
+                                    )
+                                    // Continue draining remaining files when only this file was cancelled.
+                                    if (!isActive) throw cancelled
+                                } else {
+                                    RepositoryFileDownloads.update(
+                                        key,
+                                        RepositoryFileDownloadState(
+                                            description = "Interrupted; select again to retry",
+                                            repoId = repo,
+                                            filePath = file.path,
+                                            canCancel = false
+                                        )
+                                    )
+                                    throw cancelled
+                                }
                             } catch (failure: Exception) {
-                                if (!isActive) RepositoryFileDownloads.update(key, RepositoryFileDownloadState("Interrupted; select again to retry"))
-                                ensureActive()
-                                failures++
-                                RepositoryFileDownloads.update(key, RepositoryFileDownloadState("Download failed: ${failure.message}"))
+                                if (RepositoryFileDownloads.isCancelled(key)) {
+                                    RepositoryFileDownloads.clearCancelled(key)
+                                    RepositoryFileDownloads.update(
+                                        key,
+                                        RepositoryFileDownloadState(
+                                            description = "Cancelled",
+                                            repoId = repo,
+                                            filePath = file.path,
+                                            canCancel = false
+                                        )
+                                    )
+                                } else {
+                                    if (!isActive) {
+                                        RepositoryFileDownloads.update(
+                                            key,
+                                            RepositoryFileDownloadState(
+                                                description = "Interrupted; select again to retry",
+                                                repoId = repo,
+                                                filePath = file.path,
+                                                canCancel = false
+                                            )
+                                        )
+                                    }
+                                    ensureActive()
+                                    failures++
+                                    val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                                        failure,
+                                        target = "Hugging Face",
+                                        fallback = "Download failed."
+                                    )
+                                    RepositoryFileDownloads.update(
+                                        key,
+                                        RepositoryFileDownloadState(
+                                            description = "Download failed: $friendly",
+                                            repoId = repo,
+                                            filePath = file.path,
+                                            canCancel = false
+                                        )
+                                    )
+                                }
+                            } finally {
+                                if (activeItemKey == key) activeItemKey = null
                             }
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
@@ -200,5 +335,7 @@ class RepositoryFileDownloadService : Service() {
         private const val CHANNEL = "repository_files"
         private const val NOTIFICATION_ID = 17031
         const val ACTION_CANCEL = "com.shounak.localmeshai.CANCEL_REPOSITORY_FILES"
+        const val ACTION_CANCEL_ITEM = "com.shounak.localmeshai.CANCEL_REPOSITORY_FILE_ITEM"
+        const val EXTRA_ITEM_KEY = "extra_item_key"
     }
 }

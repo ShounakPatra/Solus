@@ -28,7 +28,7 @@ internal fun Job.abortTransportOnCancellation(abort: () -> Unit): DisposableHand
  * cancellation checks and progress reporting.
  */
 object CancellableHttpTransfer {
-    const val BUFFER_SIZE = 8192
+    const val BUFFER_SIZE = 65536
 
     /**
      * Copies all bytes from [input] to [output] in bounded chunks, checking for

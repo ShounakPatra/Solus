@@ -92,6 +92,7 @@ class WhisperOnnxRecognizer(
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val runMutex = Mutex()
     private val closed = AtomicBoolean(false)
+    private val runOptionsLock = Any()
     private val activeRunOptions = AtomicReference<OrtSession.RunOptions?>(null)
     private val activeCancel = AtomicReference<AtomicBoolean?>(null)
 
@@ -166,8 +167,10 @@ class WhisperOnnxRecognizer(
 
     fun cancelActive() {
         activeCancel.get()?.set(true)
-        activeRunOptions.get()?.let {
-            try { it.setTerminate(true) } catch (_: Throwable) {}
+        synchronized(runOptionsLock) {
+            activeRunOptions.get()?.let {
+                try { it.setTerminate(true) } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -281,8 +284,10 @@ class WhisperOnnxRecognizer(
         } finally {
             com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
             activeCancel.compareAndSet(cancelFlag, null)
-            activeRunOptions.compareAndSet(runOptions, null)
-            closeQuietly(runOptions)
+            synchronized(runOptionsLock) {
+                activeRunOptions.compareAndSet(runOptions, null)
+                closeQuietly(runOptions)
+            }
         }
     }
 
