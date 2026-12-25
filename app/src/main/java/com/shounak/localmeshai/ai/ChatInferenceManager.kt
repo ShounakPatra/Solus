@@ -848,9 +848,7 @@ class ChatInferenceManager(context: Context) {
         // blacklists that backend for this model on next launch and lets GPU/CPU fallback run automatically.
         InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
         try {
-            Engine.setNativeMinLogSeverity(
-                if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
-            )
+            Engine.setNativeMinLogSeverity(LogSeverity.WARNING)
         } catch (_: Throwable) {
         }
 

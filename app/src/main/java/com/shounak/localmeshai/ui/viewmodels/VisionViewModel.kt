@@ -1379,11 +1379,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         _isAnalyzing.value = true
-        _sessionState.value = InferenceSessionState.Generating(
+        _sessionState.value = InferenceSessionState.Preparing(
             modelId = currentModelId,
-            requestId = requestId,
-            tokensPerSecond = _tokensPerSecond.value,
-            isThinking = _thinkingMode.value
+            stage = if (!_isModelReady.value) com.shounak.localmeshai.ai.ModelLoadStage.General
+            else com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
         )
         timing.recordAcknowledged()
         val thinkingModeForRequest = thinkingMode
@@ -1393,6 +1392,48 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         fun isCurrentRequest(): Boolean = activeRequestId == requestId && currentModelEpoch == reqModelEpoch &&
             _currentSessionId.value == activeSessionId &&
             assistantIndex < messages.size && messages[assistantIndex].id == assistantMessageId && myGen == analysisGeneration
+        fun syncSessionStateForProgress(progress: RequestProgress) {
+            if (_sessionState.value is InferenceSessionState.Stopping) return
+            when (progress) {
+                RequestProgress.LoadingModel,
+                RequestProgress.ValidatingBackend,
+                RequestProgress.RecoveringOnCpu -> {
+                    val cur = _sessionState.value
+                    if (cur !is InferenceSessionState.Preparing || cur.stage is com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation) {
+                        _sessionState.value = InferenceSessionState.Preparing(
+                            modelId = currentModelId,
+                            stage = com.shounak.localmeshai.ai.ModelLoadStage.General
+                        )
+                    }
+                }
+                RequestProgress.PreparingInput,
+                RequestProgress.ProcessingPrompt -> {
+                    _sessionState.value = InferenceSessionState.Preparing(
+                        modelId = currentModelId,
+                        stage = com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
+                    )
+                }
+                RequestProgress.Generating,
+                RequestProgress.UsingTools,
+                RequestProgress.RetryingWithoutTools -> {
+                    if (_sessionState.value !is InferenceSessionState.Generating) {
+                        _sessionState.value = InferenceSessionState.Generating(
+                            modelId = currentModelId,
+                            requestId = requestId,
+                            tokensPerSecond = _tokensPerSecond.value,
+                            isThinking = thinkingModeForRequest
+                        )
+                    }
+                }
+                RequestProgress.StoppingAfterTimeout -> {
+                    _sessionState.value = InferenceSessionState.Stopping(
+                        modelId = currentModelId,
+                        requestId = requestId,
+                        targetState = "ready"
+                    )
+                }
+            }
+        }
         val historySnapshot = messages.toList()
         val sessionSnapshot = imageChatSessions.firstOrNull { it.id == activeSessionId }
 
@@ -1712,6 +1753,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@withContext
                     if (_currentSessionId.value == activeSessionId && assistantIndex < messages.size) {
+                        syncSessionStateForProgress(RequestProgress.ProcessingPrompt)
                         messages[assistantIndex] = messages[assistantIndex].copy(
                             text = "Processing prompt…",
                             progress = RequestProgress.ProcessingPrompt
@@ -1726,7 +1768,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     if (!isCurrentRequest()) return@launch
                     liveUpdates.receiveAsFlow().collect { snap ->
                         if (activeRequestId == requestId && myGen == analysisGeneration && currentModelEpoch == reqModelEpoch && _currentSessionId.value == activeSessionId && assistantIndex < messages.size && messages[assistantIndex].terminalStatus == null) {
-                            if (snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()) timing.recordFirstVisibleText()
+                            val hasVisibleText = snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()
+                            if (hasVisibleText) {
+                                timing.recordFirstVisibleText()
+                                syncSessionStateForProgress(RequestProgress.Generating)
+                            }
                             _answer.value = snap.answerText
                             if (snap.answerText.isNotBlank()) {
                                 voiceStreamingObserver?.onStreamingAnswerSnapshot(requestId, snap.answerText)
@@ -1740,7 +1786,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 isThinkingActive = snap.isThinkingActive,
                                 revision = messages[assistantIndex].revision + 1,
                                 responseFormatVersion = 1,
-                                progress = if (snap.answerText.isBlank() && snap.reasoningText.isBlank()) messages[assistantIndex].progress else RequestProgress.Generating
+                                progress = if (!hasVisibleText) messages[assistantIndex].progress else RequestProgress.Generating
                             )
                         }
                     }
@@ -1764,6 +1810,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                             historySnapshot.any { it.audioPath != null }
                         if (inferenceManager.needsMediaEncoders(needsVision, needsAudio)) {
                             timing.startLoading()
+                            withContext(Dispatchers.Main.immediate) {
+                                if (isCurrentRequest()) syncSessionStateForProgress(RequestProgress.LoadingModel)
+                            }
                             try { inferenceManager.prepareMediaEncoders(needsVision, needsAudio, thinkingPreference = thinkingModeForRequest) }
                             finally {
                                 timing.endLoading()
@@ -1837,6 +1886,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                                     if (myGen == analysisGeneration && reqModelEpoch == currentModelEpoch && _currentSessionId.value == activeSessionId && assistantIndex < messages.size) {
+                                        if (messages[assistantIndex].terminalStatus == null) syncSessionStateForProgress(p)
                                         messages[assistantIndex] = messages[assistantIndex].copy(progress = if (messages[assistantIndex].terminalStatus == null) p else null)
                                     }
                                 }

@@ -5820,7 +5820,7 @@ private fun ChatTopControlsOverlay(
 
         val runtimeStatus = if (activeModelPath == null) "No model" else when (activeSessionState) {
             is InferenceSessionState.Idle -> "Not loaded"
-            is InferenceSessionState.Preparing -> "Preparing…"
+            is InferenceSessionState.Preparing -> if (activeSessionState.stage is com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation) "Preparing…" else "Loading…"
             is InferenceSessionState.Ready -> "Ready"
             is InferenceSessionState.Generating -> "Generating…"
             is InferenceSessionState.Stopping -> "Stopping"

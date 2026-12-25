@@ -46,7 +46,7 @@ internal object RepositoryFileDownloads {
     fun clearCancelled(key: String) { cancelledKeys.remove(key) }
     fun clearCancelledAll() { cancelledKeys.clear() }
 
-    private fun indexFile(context: Context): File = File(context.applicationContext.filesDir, INDEX_FILE_NAME)
+    private fun indexFile(context: Context): File = File((context.applicationContext ?: context).filesDir, INDEX_FILE_NAME)
 
     fun huggingFaceRepoUrl(repoId: String): String? {
         val clean = repoId.trim().trim('/')
@@ -141,7 +141,7 @@ internal object RepositoryFileDownloads {
     fun hydrate(context: Context, force: Boolean = false) {
         synchronized(indexLock) {
             if (hydrated && !force) return
-            val appCtx = context.applicationContext
+            val appCtx = context.applicationContext ?: context
             val merged = mutableMapOf<String, RepositoryFileDownloadState>()
             merged.putAll(mutableStates.value)
 
@@ -221,7 +221,7 @@ internal object RepositoryFileDownloads {
 
     private fun persistIndex(context: Context) {
         synchronized(indexLock) {
-            persistIndexLocked(context.applicationContext, mutableStates.value)
+            persistIndexLocked(context.applicationContext ?: context, mutableStates.value)
         }
     }
 

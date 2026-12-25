@@ -1329,9 +1329,7 @@ class VisionInferenceManager(context: Context) {
         }
         InitCrashGuard.markBackendInitStarted(context, modelId, guardBackend)
         try {
-            Engine.setNativeMinLogSeverity(
-                if (com.shounak.localmeshai.BuildConfig.DEBUG) LogSeverity.INFO else LogSeverity.WARNING
-            )
+            Engine.setNativeMinLogSeverity(LogSeverity.WARNING)
         } catch (_: Throwable) {
         }
         var engine: Engine? = null
@@ -1526,7 +1524,8 @@ class VisionInferenceManager(context: Context) {
             liteRtEngine = readyEngine
             TtftLog.d("vision engine.init ms=${TtftLog.elapsedMs(engineStart)} backend=${backend.name} threads=$runtimeThreads " +
                 "visionEncoder=$visionEncoderLoaded audioEncoder=$audioEncoderLoaded maxTokens=${runtimeContextCapacity.tokens}")
-            if (warmStart && RuntimeWarmup.enabled(context)) {
+            val warmupEnabled = warmStart && RuntimeWarmup.enabled(context)
+            if (warmupEnabled) {
                 warmupMs = RuntimeWarmup.liteRt(readyEngine) { liteRtConversation = it }.coerceAtLeast(1)
                 TtftLog.d("vision warmup ms=$warmupMs")
             }
@@ -1535,7 +1534,7 @@ class VisionInferenceManager(context: Context) {
             toolsDisabledForLoad = false
             retryToolsNextTurn = false
             liteRtConversationThinking = initialThinkingPreference
-            liteRtConversation = createLiteRtConversation(initialConfig, prefillPreface = warmStart)
+            liteRtConversation = createLiteRtConversation(initialConfig, prefillPreface = warmupEnabled)
             runtime = RuntimeKind.LiteRtLm
             if (stopRequested || isBeingClosed) throw CancellationException("Model initialization cancelled")
             InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)

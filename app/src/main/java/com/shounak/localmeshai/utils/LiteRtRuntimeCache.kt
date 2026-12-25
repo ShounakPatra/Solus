@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object LiteRtRuntimeCache {
     const val ROOT_DIR_NAME = "litert_runtime"
+    internal const val CACHE_SCHEMA_VERSION = 2
     private val leaseCounts = mutableMapOf<String, Int>()
     private val deletingPaths = mutableSetOf<String>()
     private val lock = Any()
@@ -36,8 +37,10 @@ object LiteRtRuntimeCache {
     fun prepare(context: Context, modelId: String, backend: InferenceBackend, modelPath: String): File {
         val root = runtimeRoot(context).apply { mkdirs() }
         val modelFile = File(modelPath)
-        val target = root.resolve(cacheKey(modelId, backend, modelFile, BuildConfig.VERSION_CODE,
-            "${BuildConfig.LITERT_RUNTIME_VERSION}|${BuildConfig.BUILD_TYPE}|${BuildConfig.NATIVE_BUILD_ID}|${Build.FINGERPRINT}|${Build.HARDWARE}"))
+        // LiteRT-LM executes via the prebuilt AAR and does not link app C++/Rust libs; keep caches valid across
+        // app version bumps and debug/release installs as long as the model, backend, LiteRT AAR, and device match.
+        val target = root.resolve(cacheKey(modelId, backend, modelFile, CACHE_SCHEMA_VERSION,
+            "${BuildConfig.LITERT_RUNTIME_VERSION}|${Build.FINGERPRINT}|${Build.HARDWARE}"))
         val path = target.canonicalPathOrNull() ?: target.absolutePath
         synchronized(lock) {
             if (deletingPaths.contains(path)) {

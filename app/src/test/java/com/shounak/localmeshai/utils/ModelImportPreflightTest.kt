@@ -34,7 +34,8 @@ class ModelImportPreflightTest {
                 ModelImportPreflight.check(spec, null)
                 fail("Unsupported BERT must not be admitted as a supported pipeline")
             } catch (failure: IllegalArgumentException) {
-                assertTrue(failure.message, failure.message.orEmpty().contains("supported task/architecture"))
+                val msg = failure.message.orEmpty()
+                assertTrue(msg, msg.contains("Unsupported model architecture") && msg.contains("bert"))
             }
             assertTrue(paths.contains("/config.json"))
             assertFalse("Do not probe graph bytes for an already unsupported architecture", paths.contains("/model.onnx"))

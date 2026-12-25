@@ -129,11 +129,15 @@ set(Vulkan_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include" CAC
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include")
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/spirv-headers/include")
 
-# Add optimizations and section dead-stripping for Release / RelWithDebInfo; keep assertions enabled in RelWithDebInfo (Debug)
+# Add optimizations and section dead-stripping for Release / RelWithDebInfo.
+# Default to -DNDEBUG in RelWithDebInfo so debug APKs do not run GGML/LLAMA assertions inside hot tensor loops;
+# pass -DSOLUS_ENABLE_NATIVE_ASSERTS=ON when debugging native invariants.
+option(SOLUS_ENABLE_NATIVE_ASSERTS "Enable C/C++ assertions in RelWithDebInfo native builds" OFF)
 add_compile_options(
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
     $<$<CONFIG:Release>:-DNDEBUG>
-    $<$<CONFIG:RelWithDebInfo>:-UNDEBUG>
+    $<$<AND:$<CONFIG:RelWithDebInfo>,$<NOT:$<BOOL:${SOLUS_ENABLE_NATIVE_ASSERTS}>>>:-DNDEBUG>
+    $<$<AND:$<CONFIG:RelWithDebInfo>,$<BOOL:${SOLUS_ENABLE_NATIVE_ASSERTS}>>:-UNDEBUG>
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-ffunction-sections>
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-fdata-sections>
 )

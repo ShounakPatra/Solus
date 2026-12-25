@@ -2928,11 +2928,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val timing = InferenceTiming()
         _isGenerating.value = true
-        _sessionState.value = InferenceSessionState.Generating(
+        _sessionState.value = InferenceSessionState.Preparing(
             modelId = currentModelId,
-            requestId = requestId,
-            tokensPerSecond = _tokensPerSecond.value,
-            isThinking = _thinkingMode.value
+            stage = if (!_isModelReady.value) ModelLoadStage.General else ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
         )
         autoUnloadJob?.cancel()
         val canRepair = !_temporaryChat.value && appSettings.settings.value.enableRag
@@ -2964,6 +2962,45 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         fun isCurrentRequest(): Boolean = activeRequestId == requestId && currentModelEpoch == reqModelEpoch &&
             _currentSessionId.value == targetSessionId &&
             assistantIndex < messages.size && messages[assistantIndex].id == assistantMessageId
+        fun syncSessionStateForProgress(progress: RequestProgress) {
+            if (_sessionState.value is InferenceSessionState.Stopping) return
+            when (progress) {
+                RequestProgress.LoadingModel,
+                RequestProgress.ValidatingBackend,
+                RequestProgress.RecoveringOnCpu -> {
+                    val cur = _sessionState.value
+                    if (cur !is InferenceSessionState.Preparing || cur.stage is ModelLoadStage.ContextPreparation) {
+                        _sessionState.value = InferenceSessionState.Preparing(modelId = currentModelId, stage = ModelLoadStage.General)
+                    }
+                }
+                RequestProgress.PreparingInput,
+                RequestProgress.ProcessingPrompt -> {
+                    _sessionState.value = InferenceSessionState.Preparing(
+                        modelId = currentModelId,
+                        stage = ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
+                    )
+                }
+                RequestProgress.Generating,
+                RequestProgress.UsingTools,
+                RequestProgress.RetryingWithoutTools -> {
+                    if (_sessionState.value !is InferenceSessionState.Generating) {
+                        _sessionState.value = InferenceSessionState.Generating(
+                            modelId = currentModelId,
+                            requestId = requestId,
+                            tokensPerSecond = _tokensPerSecond.value,
+                            isThinking = thinkingModeForRequest
+                        )
+                    }
+                }
+                RequestProgress.StoppingAfterTimeout -> {
+                    _sessionState.value = InferenceSessionState.Stopping(
+                        modelId = currentModelId,
+                        requestId = requestId,
+                        targetState = "ready"
+                    )
+                }
+            }
+        }
 
         generationJob = viewModelScope.launch {
             com.shounak.localmeshai.ai.tools.PendingImageQueue.open(targetSessionId.orEmpty())
@@ -2978,7 +3015,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (!isCurrentRequest()) return@launch
                 liveUpdates.receiveAsFlow().collect { snap ->
                     if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch && _currentSessionId.value == targetSessionId && assistantIndex < messages.size && messages[assistantIndex].terminalStatus == null) {
-                        if (snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()) timing.recordFirstVisibleText()
+                        val hasVisibleText = snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()
+                        if (hasVisibleText) {
+                            timing.recordFirstVisibleText()
+                            syncSessionStateForProgress(RequestProgress.Generating)
+                        }
                         if (snap.answerText.isNotBlank()) {
                             voiceStreamingObserver?.onStreamingAnswerSnapshot(requestId, snap.answerText)
                         }
@@ -2991,7 +3032,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             isThinkingActive = snap.isThinkingActive,
                             revision = messages[assistantIndex].revision + 1,
                             responseFormatVersion = 1,
-                            progress = if (snap.answerText.isBlank() && snap.reasoningText.isBlank()) messages[assistantIndex].progress else RequestProgress.Generating
+                            progress = if (!hasVisibleText) messages[assistantIndex].progress else RequestProgress.Generating
                         )
                     }
                 }
@@ -3207,6 +3248,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                        syncSessionStateForProgress(RequestProgress.ProcessingPrompt)
                         messages[assistantIndex] = messages[assistantIndex].copy(
                             text = "Processing prompt…",
                             progress = RequestProgress.ProcessingPrompt
@@ -3256,6 +3298,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                                        syncSessionStateForProgress(progress)
                                         messages[assistantIndex] = messages[assistantIndex].copy(progress = progress)
                                     }
                                 }

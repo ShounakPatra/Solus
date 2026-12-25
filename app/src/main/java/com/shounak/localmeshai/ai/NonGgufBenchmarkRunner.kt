@@ -85,10 +85,7 @@ object NonGgufBenchmarkRunner {
         val runtimeCacheDir = LiteRtRuntimeCache.prepare(context, modelId, InferenceBackend.LITERT_CPU, file.absolutePath)
         val cpuThreads = RuntimeExecutionPolicy.liteRtCpuThreads(context, modelId)
         try {
-            Engine.setNativeMinLogSeverity(
-                if (com.shounak.localmeshai.BuildConfig.DEBUG) com.google.ai.edge.litertlm.LogSeverity.INFO
-                else com.google.ai.edge.litertlm.LogSeverity.WARNING
-            )
+            Engine.setNativeMinLogSeverity(com.google.ai.edge.litertlm.LogSeverity.WARNING)
         } catch (_: Throwable) {}
         var coldLoadFtMs = 0.0
         val warmTtftList = mutableListOf<Double>()
