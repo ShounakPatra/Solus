@@ -176,5 +176,13 @@ class ModelOutputSanitizerTest {
             "What is a [current date and time] placeholder?",
             ModelOutputSanitizer.clean("What is a [current date and time] placeholder?")
         )
+        assertEquals(
+            "Hi! How can I help you today?",
+            ModelOutputSanitizer.holdIncompleteDateTimePlaceholder("Hi! How can I help you today? It is currently [current date")
+        )
+        assertEquals(
+            "It is currently [raining] outside.",
+            ModelOutputSanitizer.holdIncompleteDateTimePlaceholder("It is currently [raining] outside.")
+        )
     }
 }
