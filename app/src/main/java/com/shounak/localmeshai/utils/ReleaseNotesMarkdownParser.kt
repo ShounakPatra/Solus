@@ -241,6 +241,10 @@ internal object ReleaseNotesMarkdownParser {
         text = HTML_HR.replace(text, "\n---\n")
         text = HTML_BR.replace(text, "\n")
         text = Regex("""</?(?:thead|tbody|tfoot|section|header|footer|article|main)\b[^>]*>""", RegexOption.IGNORE_CASE).replace(text, "\n")
+        // Collapse multiline <a><img ...></a> blocks so per-line extractStandaloneMedia preserves href.
+        text = HTML_LINKED_IMG.replace(text) { m ->
+            "\n" + m.value.replace(Regex("""\s*\n\s*"""), " ") + "\n"
+        }
 
         val alignStack = ArrayDeque<Boolean>()
         fun isCentered() = alignStack.any { it }

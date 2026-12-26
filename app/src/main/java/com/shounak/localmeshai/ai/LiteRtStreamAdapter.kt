@@ -99,7 +99,7 @@ class LiteRtStreamAdapter(
                 if (content is Content.Text) {
                     val text = content.text
                     if (text.isNotEmpty()) {
-                        if (!hasPossibleTag && text.indexOf('<') >= 0) hasPossibleTag = true
+                        if (!hasPossibleTag && (text.indexOf('<') >= 0 || text.indexOf('[') >= 0)) hasPossibleTag = true
                         answerBuffer.append(text)
                         newAnswerDelta = if (newAnswerDelta.isEmpty()) text else newAnswerDelta + text
                         rawAnswerAppended = true
