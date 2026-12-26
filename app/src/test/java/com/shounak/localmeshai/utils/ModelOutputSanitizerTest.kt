@@ -161,4 +161,20 @@ class ModelOutputSanitizerTest {
             assertEquals("cleanAssistantText() was not idempotent for: $sample", onceAssistant, twiceAssistant)
         }
     }
+
+    @Test
+    fun stripsHallucinatedDateTimePlaceholderSentence() {
+        assertEquals(
+            "Hi! How can I help you today? \uD83D\uDE0A",
+            ModelOutputSanitizer.clean("Hi! How can I help you today? It is currently [current date and time]. \uD83D\uDE0A")
+        )
+        assertEquals(
+            "Hello!",
+            ModelOutputSanitizer.clean("It is currently [current date and time]. Hello!")
+        )
+        assertEquals(
+            "What is a [current date and time] placeholder?",
+            ModelOutputSanitizer.clean("What is a [current date and time] placeholder?")
+        )
+    }
 }

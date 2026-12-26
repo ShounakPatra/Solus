@@ -83,7 +83,12 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Tool calling", Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                                SettingsSwitch(settings.enableToolCalling, onCheckedChange = { enabled -> app.updateSettings { it.copy(enableToolCalling = enabled) } })
+                                SettingsSwitch(settings.enableToolCalling, onCheckedChange = { enabled ->
+                                    app.updateSettings {
+                                        if (enabled) it.copy(enableToolCalling = true)
+                                        else it.copy(enableToolCalling = false, enabledToolSkills = emptySet())
+                                    }
+                                })
                             }
                             Text("Changes apply to the next message in your current chat. Enable only the skills you need; each uses model context.", style = MaterialTheme.typography.bodySmall)
                             var skillSearchFocused by remember { mutableStateOf(false) }
@@ -107,7 +112,9 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                                     permissionForAll = true; calendarPermission.launch(Manifest.permission.READ_CALENDAR)
                                 } else updateEnabled(entries.map { it.id }.toSet(), true)
                             }) { Text("Turn on all") }
-                            GlassActionButton(hazeState = hazeState, onClick = { updateEnabled(emptySet()) }) { Text("Turn off all") }
+                            GlassActionButton(hazeState = hazeState, onClick = {
+                                app.updateSettings { it.copy(enableToolCalling = false, enabledToolSkills = emptySet()) }
+                            }) { Text("Turn off all") }
                         }
                     }
                     item {

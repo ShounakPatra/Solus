@@ -1172,9 +1172,14 @@ fun SettingsDialog(
                                     SettingsCategory(title = "Agent & Tool Execution", hazeState = hazeState) {
                                         SettingsSwitchRow(
                                             title = "Tool calling",
-                                            subtitle = "Always available for compatible LiteRT-LM and GGUF models (calculator, date/time, skills, and enabled document search). Changes apply to your next message.",
+                                            subtitle = "Off by default for faster loading and replies. Turn on to let compatible LiteRT-LM and GGUF models use selected skills. Turning this off disables all skills.",
                                             checked = settingsData.enableToolCalling,
-                                            onCheckedChange = { enabled -> appSettings.updateSettings { it.copy(enableToolCalling = enabled) } }
+                                            onCheckedChange = { enabled ->
+                                                appSettings.updateSettings {
+                                                    if (enabled) it.copy(enableToolCalling = true)
+                                                    else it.copy(enableToolCalling = false, enabledToolSkills = emptySet())
+                                                }
+                                            }
                                         )
                                         com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                             onClick = { showToolSkills = true },
