@@ -62,29 +62,95 @@ object ModelAnswerFormatter {
         val result = mutableListOf<ModelAnswerSegment>()
         var cursor = 0
         while (cursor < normalizedText.length) {
-            val fenceStart = normalizedText.indexOf("```", cursor)
-            if (fenceStart < 0) {
+            val fence = findNextCodeFence(normalizedText, cursor)
+            if (fence == null) {
                 appendRichText(normalizedText.substring(cursor), result, isStreaming)
                 break
             }
-            appendRichText(normalizedText.substring(cursor, fenceStart), result, isStreaming)
-            val headerEnd = normalizedText.indexOf('\n', fenceStart + 3)
+            appendRichText(normalizedText.substring(cursor, fence.start), result, isStreaming)
+            val headerEnd = normalizedText.indexOf('\n', fence.markerEnd)
             if (headerEnd < 0) {
-                appendRawText(normalizedText.substring(fenceStart), result)
+                appendRawText(normalizedText.substring(fence.start), result)
                 break
             }
-            val fenceEnd = normalizedText.indexOf("```", headerEnd + 1)
-            if (fenceEnd < 0) {
-                appendRawText(normalizedText.substring(fenceStart), result)
+            val closing = findClosingCodeFence(normalizedText, headerEnd + 1, fence.char, fence.length)
+            if (closing == null) {
+                appendRawText(normalizedText.substring(fence.start), result)
                 break
             }
             result += ModelAnswerSegment.Code(
-                code = normalizedText.substring(headerEnd + 1, fenceEnd).trimEnd(),
-                language = normalizedText.substring(fenceStart + 3, headerEnd).trim()
+                code = normalizedText.substring(headerEnd + 1, closing.start).trimEnd(),
+                language = normalizedText.substring(fence.markerEnd, headerEnd).trim()
             )
-            cursor = fenceEnd + 3
+            cursor = closing.end
         }
         return result.ifEmpty { listOf(ModelAnswerSegment.Text(formatInlineMath(normalizedText))) }
+    }
+
+    private data class FenceMatch(val start: Int, val markerEnd: Int, val char: Char, val length: Int)
+    private data class FenceClose(val start: Int, val end: Int)
+
+    private fun findNextCodeFence(source: String, from: Int): FenceMatch? {
+        var i = from
+        val n = source.length
+        while (i < n) {
+            val ch = source[i]
+            if (ch == '`' || ch == '~') {
+                var end = i
+                while (end < n && source[end] == ch) end++
+                val runLen = end - i
+                if (runLen >= 3) {
+                    val isAtLineStart = runOnlySpacesSinceNewline(source, i)
+                    val isValidTilde = ch == '~' && isAtLineStart
+                    // Allow triple-backtick fences inline too (models occasionally omit a newline before ```).
+                    if (ch == '`' || isValidTilde) {
+                        val headerEnd = source.indexOf('\n', end).let { if (it < 0) n else it }
+                        val infoString = source.substring(end, headerEnd)
+                        if (!infoString.contains(ch)) {
+                            return FenceMatch(i, end, ch, runLen)
+                        }
+                    }
+                }
+                i = end
+                continue
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun findClosingCodeFence(source: String, from: Int, fenceChar: Char, minLength: Int): FenceClose? {
+        var i = from
+        val n = source.length
+        while (i < n) {
+            val idx = source.indexOf(fenceChar, i)
+            if (idx < 0) return null
+            var end = idx
+            while (end < n && source[end] == fenceChar) end++
+            if (end - idx >= minLength) {
+                val lineEnd = source.indexOf('\n', end).let { if (it < 0) n else it }
+                val trailing = source.substring(end, lineEnd)
+                if (trailing.all { it == ' ' || it == '\t' || it == '\r' } ||
+                    runOnlySpacesSinceNewline(source, idx)
+                ) {
+                    return FenceClose(idx, end)
+                }
+            }
+            i = end
+        }
+        return null
+    }
+
+    private fun runOnlySpacesSinceNewline(source: String, index: Int): Boolean {
+        var j = index - 1
+        var spaces = 0
+        while (j >= 0 && source[j] != '\n' && source[j] != '\r') {
+            if (source[j] != ' ' && source[j] != '\t') return false
+            spaces++
+            if (spaces > 3) return false
+            j--
+        }
+        return true
     }
 
     /** Never allows malformed model formatting to crash composition. */

@@ -164,12 +164,13 @@ fun computeSegmentRangesInDisplayText(
 
 /**
  * Parses Markdown styling (`***bold italic***`, `**bold**`, `*italic*`, `_italic_`, `` `code` ``,
- * `[links](url)`) while recording exact character-level offsets from raw Markdown to the
- * rendered [AnnotatedString].
+ * `[links](url)`, bare URLs, and bare domains such as `example.com` or `` `example.com` ``)
+ * while recording exact character-level offsets from raw Markdown to the rendered [AnnotatedString].
  */
 internal fun formatMarkdownSegmentWithOffsetMap(
     source: String,
-    linkColor: Color
+    linkColor: Color,
+    onOpenUrl: ((String) -> Unit)? = null
 ): FormattedSegmentWithMap {
     val map = IntArray(source.length + 1)
     if (source.isEmpty()) {
@@ -191,12 +192,33 @@ internal fun formatMarkdownSegmentWithOffsetMap(
         }
     }
 
+    fun addClickableLink(url: String, start: Int, end: Int, style: SpanStyle) {
+        if (onOpenUrl != null) {
+            builder.addLink(
+                androidx.compose.ui.text.LinkAnnotation.Clickable(
+                    tag = url,
+                    styles = androidx.compose.ui.text.TextLinkStyles(style = style),
+                    linkInteractionListener = { onOpenUrl(url) }
+                ),
+                start,
+                end
+            )
+        } else {
+            builder.addStyle(style, start, end)
+            builder.addLink(
+                androidx.compose.ui.text.LinkAnnotation.Url(url),
+                start,
+                end
+            )
+        }
+    }
+
     var i = 0
     val n = source.length
     while (i < n) {
         val ch = source[i]
 
-        // Inline code: `...`
+        // Inline code: `...` (also clickable when the whole span is a URL or domain like `example.com`)
         if (ch == '`') {
             val end = source.indexOf('`', startIndex = i + 1)
             if (end > i) {
@@ -214,18 +236,60 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                     }
                     val annEnd = outLen
                     map[end] = outLen
-                    builder.addStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            background = linkColor.copy(alpha = 0.11f)
-                        ),
-                        annStart,
-                        annEnd
-                    )
+                    val inlineLinkUrl = com.shounak.localmeshai.utils.ChatLinkDetector.standaloneDomainUrl(content)
+                    if (inlineLinkUrl != null) {
+                        addClickableLink(
+                            url = inlineLinkUrl,
+                            start = annStart,
+                            end = annEnd,
+                            style = SpanStyle(
+                                color = linkColor,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                textDecoration = TextDecoration.Underline,
+                                background = linkColor.copy(alpha = 0.11f)
+                            )
+                        )
+                    } else {
+                        builder.addStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                background = linkColor.copy(alpha = 0.11f)
+                            ),
+                            annStart,
+                            annEnd
+                        )
+                    }
                 }
                 i = end + 1
                 continue
+            }
+        }
+
+        // Angle-bracket autolink: <https://...> or <http://...>
+        if (ch == '<' && (source.startsWith("<https://", i, ignoreCase = true) ||
+                source.startsWith("<http://", i, ignoreCase = true))
+        ) {
+            val close = source.indexOf('>', startIndex = i + 1)
+            if (close > i + 1) {
+                val rawUrl = source.substring(i + 1, close).trim()
+                val safeUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
+                if (safeUrl != null) {
+                    map[i] = outLen
+                    val annStart = outLen
+                    for (k in (i + 1) until close) emitChar(k, source[k])
+                    val annEnd = outLen
+                    map[close] = outLen
+                    addClickableLink(
+                        url = safeUrl,
+                        start = annStart,
+                        end = annEnd,
+                        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                    )
+                    i = close + 1
+                    continue
+                }
             }
         }
 
@@ -236,6 +300,7 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                 val closeParen = findClosingCharOnLine(source, closeBracket + 2, ')')
                 if (closeParen > closeBracket + 1) {
                     val rawUrl = source.substring(closeBracket + 2, closeParen).trim().substringBefore(' ')
+                    val normalizedUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
                     val linkStyle = SpanStyle(
                         color = linkColor,
                         textDecoration = TextDecoration.Underline
@@ -250,19 +315,37 @@ internal fun formatMarkdownSegmentWithOffsetMap(
                     val annEnd = outLen
                     skipRange(closeBracket, closeParen + 1)
                     if (annEnd > annStart) {
-                        builder.addStyle(linkStyle, annStart, annEnd)
-                        if (com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isSafeLinkUrl(rawUrl)) {
-                            builder.addLink(
-                                androidx.compose.ui.text.LinkAnnotation.Url(rawUrl),
-                                annStart,
-                                annEnd
-                            )
+                        if (normalizedUrl != null) {
+                            addClickableLink(normalizedUrl, annStart, annEnd, linkStyle)
+                        } else {
+                            builder.addStyle(linkStyle, annStart, annEnd)
                         }
                     }
                     i = closeParen + 1
                     continue
                 }
             }
+        }
+
+        // Bare URL, www.domain, or domain name (e.g. example.com, github.com/user/repo)
+        val detectedLink = com.shounak.localmeshai.utils.ChatLinkDetector.detectLinkAt(source, i)
+        if (detectedLink != null && detectedLink.endExclusive > i) {
+            val annStart = outLen
+            for (k in i until detectedLink.endExclusive) {
+                emitChar(k, source[k])
+            }
+            val annEnd = outLen
+            addClickableLink(
+                url = detectedLink.url,
+                start = annStart,
+                end = annEnd,
+                style = SpanStyle(
+                    color = linkColor,
+                    textDecoration = TextDecoration.Underline
+                )
+            )
+            i = detectedLink.endExclusive
+            continue
         }
 
         // Strikethrough: ~~text~~
@@ -418,6 +501,7 @@ fun HighlightedMessageText(
     segmentRangeInDisplayText: IntRange = IntRange.EMPTY,
     highlightState: SpeechHighlightState? = null
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val linkColor = MaterialTheme.colorScheme.primary
     val reduceMotion = LocalWorkspaceVisuals.current.reduceMotion
     val findHighlight = LocalFindInChatHighlight.current
@@ -426,8 +510,12 @@ fun HighlightedMessageText(
         currentMessageId.isNotEmpty() &&
         findHighlight.focusedMessageId == currentMessageId
 
-    val formatted = remember(text, linkColor) {
-        formatMarkdownSegmentWithOffsetMap(text, linkColor)
+    val formatted = remember(text, linkColor, context) {
+        formatMarkdownSegmentWithOffsetMap(
+            source = text,
+            linkColor = linkColor,
+            onOpenUrl = { url -> openReleaseNotesUrl(context, url) }
+        )
     }
 
     val speechAnnotated = remember(formatted, segmentRangeInDisplayText, highlightState, reduceMotion) {

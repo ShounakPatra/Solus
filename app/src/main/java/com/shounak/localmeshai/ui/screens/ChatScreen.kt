@@ -7724,102 +7724,12 @@ private fun CodeBlock(
     context: android.content.Context,
     hazeState: HazeState
 ) {
-    var copied by remember { mutableStateOf(false) }
-    // Auto-reset "Copied!" label after 1.5 s
-    LaunchedEffect(copied) {
-        if (copied) {
-            kotlinx.coroutines.delay(1_500)
-            copied = false
-        }
-    }
-
-    val codeTint = MaterialTheme.colorScheme.surfaceContainerLowest
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fluidReveal(initialScale = 0.96f, initialYOffset = 8.dp)
-            .glassEffect(hazeState = hazeState, shape = RoundedCornerShape(12.dp), blurRadius = 10.dp, tintColor = codeTint)
-    ) {
-        Column {
-            // ── Header ─────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = language.ifBlank { "code" }.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                LiquidGlassButton(
-                    onClick = {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                        copied = true
-                    },
-                    hazeState = hazeState,
-                    modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                ) {
-                    if (copied) {
-                        Text(
-                            "Copied!",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            AppIcons.Copy,
-                            contentDescription = "Copy code",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // ── Code content ───────────────────────────────────────────────
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
-                val currentMessageId = com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId.current
-                val isFocusedMatch = findHighlight.query.isNotBlank() &&
-                    currentMessageId.isNotEmpty() &&
-                    findHighlight.focusedMessageId == currentMessageId
-                Text(
-                    text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
-                        text = code,
-                        query = findHighlight.query,
-                        isFocusedMessage = isFocusedMatch
-                    ),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = androidx.compose.ui.unit.TextUnit(
-                            11.5f, androidx.compose.ui.unit.TextUnitType.Sp
-                        ),
-                        lineHeight = androidx.compose.ui.unit.TextUnit(
-                            18f, androidx.compose.ui.unit.TextUnitType.Sp
-                        )
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = false
-                )
-            }
-        }
-    }
+    com.shounak.localmeshai.ui.components.SolusCodeBlock(
+        code = code,
+        language = language,
+        context = context,
+        hazeState = hazeState
+    )
 }
 
 private enum class HistoryFilterType {

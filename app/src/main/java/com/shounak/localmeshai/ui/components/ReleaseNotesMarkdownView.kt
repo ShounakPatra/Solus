@@ -461,6 +461,17 @@ private fun RenderReleaseNotesBlock(
                     copied = false
                 }
             }
+            val resolved = remember(block.language, block.code) {
+                com.shounak.localmeshai.utils.CodeSyntaxHighlighter.resolve(block.language, block.code)
+            }
+            val accentColor = remember(resolved.language) { Color(resolved.language.accentArgb) }
+            val highlighted = remember(block.code, resolved.language) {
+                highlightCodeBlock(
+                    code = block.code,
+                    language = resolved.language,
+                    isDarkTheme = true
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -476,11 +487,25 @@ private fun RenderReleaseNotesBlock(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = block.language.ifBlank { "text" }.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = colors.onSurfaceVariant.copy(alpha = 0.85f)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(accentColor)
+                        )
+                        Text(
+                            text = resolved.displayLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.primary
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -512,13 +537,14 @@ private fun RenderReleaseNotesBlock(
                         .padding(12.dp)
                 ) {
                     Text(
-                        text = block.code,
+                        text = highlighted,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp,
                             lineHeight = 16.5.sp
                         ),
-                        color = colors.onSurface
+                        color = colors.onSurface,
+                        softWrap = false
                     )
                 }
             }

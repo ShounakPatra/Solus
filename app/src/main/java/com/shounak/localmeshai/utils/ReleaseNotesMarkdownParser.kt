@@ -644,13 +644,14 @@ internal object ReleaseNotesMarkdownParser {
         while (i < n) {
             val ch = input[i]
 
-            // 1. Inline code: `...`
+            // 1. Inline code: `...` (clickable if the entire span is a URL or domain like `example.com`)
             if (ch == '`') {
                 val end = input.indexOf('`', startIndex = i + 1)
                 if (end > i + 1) {
                     flushPlain()
                     val inner = decodeHtmlEntities(input.substring(i + 1, end))
-                    out.add(InlineSpan(inner, bold, italic, strikethrough, code = true, subscript = subscript, linkUrl = linkUrl))
+                    val effectiveLink = linkUrl ?: ChatLinkDetector.standaloneDomainUrl(inner)
+                    out.add(InlineSpan(inner, bold, italic, strikethrough, code = true, subscript = subscript, linkUrl = effectiveLink))
                     i = end + 1
                     continue
                 }
@@ -711,7 +712,7 @@ internal object ReleaseNotesMarkdownParser {
                 }
             }
 
-            // 3. Markdown link: [label](url) (supports nested brackets/parens inside URLs)
+            // 3. Markdown link: [label](url) (supports nested brackets/parens inside URLs and bare domains)
             if (ch == '[') {
                 val closeBracket = input.indexOf(']', startIndex = i + 1)
                 if (closeBracket > i + 1 && closeBracket + 1 < n && input[closeBracket + 1] == '(') {
@@ -720,7 +721,7 @@ internal object ReleaseNotesMarkdownParser {
                         val label = input.substring(i + 1, closeBracket)
                         val rawUrlPart = input.substring(closeBracket + 2, closeParen).trim()
                         val rawUrl = rawUrlPart.substringBefore(' ').trim()
-                        val safeUrl = decodeHtmlEntities(rawUrl).takeIf(::isSafeLinkUrl)
+                        val safeUrl = ChatLinkDetector.normalizeLinkUrl(decodeHtmlEntities(rawUrl))
                         flushPlain()
                         out.addAll(parseInline(label, bold, italic, strikethrough, code, subscript, safeUrl ?: linkUrl))
                         i = closeParen + 1
@@ -729,29 +730,13 @@ internal object ReleaseNotesMarkdownParser {
                 }
             }
 
-            // 4. Bare autolink: https://... or http://...
-            if ((ch == 'h' || ch == 'H') &&
-                (input.startsWith("https://", i, ignoreCase = true) || input.startsWith("http://", i, ignoreCase = true))
-            ) {
-                var end = i
-                while (end < n && !input[end].isWhitespace() && input[end] !in "<>") {
-                    end++
-                }
-                var urlStr = input.substring(i, end)
-                while (urlStr.isNotEmpty() && urlStr.last() in ".,;:!?'\"") {
-                    urlStr = urlStr.dropLast(1)
-                }
-                // Trim unmatched trailing ')' from parenthesized prose like (https://example.com)
-                while (urlStr.endsWith(')') && urlStr.count { it == ')' } > urlStr.count { it == '(' }) {
-                    urlStr = urlStr.dropLast(1)
-                }
-                val safeUrl = decodeHtmlEntities(urlStr).takeIf(::isSafeLinkUrl)
-                if (safeUrl != null && urlStr.length > 8) {
-                    flushPlain()
-                    out.add(InlineSpan(safeUrl, bold, italic, strikethrough, code, subscript, safeUrl))
-                    i += urlStr.length
-                    continue
-                }
+            // 4. Bare autolink: https://..., http://..., www.domain, or domain.tld (e.g. example.com)
+            val detectedLink = if (linkUrl == null) ChatLinkDetector.detectLinkAt(input, i) else null
+            if (detectedLink != null && detectedLink.endExclusive > i) {
+                flushPlain()
+                out.add(InlineSpan(detectedLink.displayText, bold, italic, strikethrough, code, subscript, detectedLink.url))
+                i = detectedLink.endExclusive
+                continue
             }
 
             // 5. Bold / italic / bold-italic with `*`
