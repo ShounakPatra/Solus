@@ -11,14 +11,14 @@
 **v7.26.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.2.0/app-release.apk" title="Download latest signed Solus APK from GitHub">
-    <img src="docs/assets/download-solus-apk.svg" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk" title="Download latest signed Solus APK from GitHub">
+    <img src="docs/assets/download-solus-apk.svg?v=7.26.0-1" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Source is at v7.26.0. Latest published signed APK on <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.2.0">GitHub Releases</a> is v7.2.0.</sub>
+<sub>Latest published signed APK on <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.26.0">GitHub Releases</a> is v7.26.0.</sub>
 
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
@@ -107,7 +107,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## Get started in 60 seconds
 
-1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.2.0/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.2.0/app-release.apk.sha256) in [v7.2.0 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.2.0).
+1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk.sha256) in [v7.26.0 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.26.0).
 2. **Download a model** inside **Models** (try **Gemma 3 270M** for instant low-RAM testing, **Llama 3.2 1B / Qwen3.5 4B** for daily chat, or **Gemma 4 E2B IT** for vision & audio) — or tap **+ Add model** to import any Hugging Face repo, direct URL, or local phone file.
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).
