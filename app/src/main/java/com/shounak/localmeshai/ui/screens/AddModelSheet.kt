@@ -53,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -866,38 +867,66 @@ private fun HuggingFaceImportSection(
                             com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(true) }, enabled = !isSubmittingVariant) { Text("Select all files") }
                             com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { mainViewModel.selectAllHfFiles(false) }, enabled = !isSubmittingVariant) { Text("Clear selection") }
                         }
-                        val downloadedModels = mainViewModel.availableModels.filter {
-                            it.status == com.shounak.localmeshai.models.ModelStatus.Available &&
-                                !it.localPath.isNullOrBlank()
+                        val trackedModels = mainViewModel.availableModels.filter {
+                            (it.status == com.shounak.localmeshai.models.ModelStatus.Available && !it.localPath.isNullOrBlank()) ||
+                                it.status == com.shounak.localmeshai.models.ModelStatus.Downloading ||
+                                it.status == com.shounak.localmeshai.models.ModelStatus.Paused
                         }
-                        val modelByFile = remember(repoInfo.repoId, downloadedModels.toList(), state.browseFiles) {
-                            buildMap<String, com.shounak.localmeshai.models.ModelInfo> {
+                        val trackedKey = trackedModels.map { "${it.id}:${it.status.name}:${it.localPath.orEmpty()}" }
+                        val modelIdByFile = remember(repoInfo.repoId, trackedKey, state.browseFiles) {
+                            fun statusPriority(status: com.shounak.localmeshai.models.ModelStatus): Int = when (status) {
+                                com.shounak.localmeshai.models.ModelStatus.Downloading -> 3
+                                com.shounak.localmeshai.models.ModelStatus.Available -> 2
+                                com.shounak.localmeshai.models.ModelStatus.Paused -> 1
+                                else -> 0
+                            }
+                            buildMap<String, String> {
                                 state.browseFiles.forEach { rf ->
                                     val baseName = rf.path.substringAfterLast('/')
                                     val rfSha = rf.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                                    val matched = downloadedModels.firstOrNull { m ->
-                                        val localFile = m.localPath?.let { java.io.File(it) }
-                                        if (localFile == null || !localFile.isFile) return@firstOrNull false
-                                        val modelSha = m.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                                        if (rfSha.isNotBlank() && modelSha.isNotBlank() && rfSha == modelSha) {
-                                            return@firstOrNull true
+                                    val matched = trackedModels
+                                        .filter { m ->
+                                            val localFile = m.localPath?.let { java.io.File(it) }
+                                            if (m.status == com.shounak.localmeshai.models.ModelStatus.Available &&
+                                                (localFile == null || !localFile.isFile)
+                                            ) {
+                                                return@filter false
+                                            }
+                                            val modelSha = m.sha256?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                            val specShaMatch = rfSha.isNotBlank() &&
+                                                m.downloadSpec?.artifacts?.any {
+                                                    it.expectedSha256?.trim()?.lowercase(Locale.ROOT) == rfSha
+                                                } == true
+                                            if ((rfSha.isNotBlank() && modelSha.isNotBlank() && rfSha == modelSha) || specShaMatch) {
+                                                return@filter true
+                                            }
+                                            val bundleMatch = m.bundle?.allArtifacts?.any { art ->
+                                                art.displayName.equals(baseName, ignoreCase = true) ||
+                                                    art.displayName.equals(rf.path, ignoreCase = true)
+                                            } == true
+                                            val specArtifact = m.downloadSpec?.artifacts?.firstOrNull { art ->
+                                                art.fileName.equals(baseName, ignoreCase = true) ||
+                                                    art.fileName.equals(rf.path, ignoreCase = true) ||
+                                                    art.downloadUrl.substringBefore('?').endsWith("/$baseName", ignoreCase = true)
+                                            }
+                                            val nameMatches = m.fileName.equals(baseName, ignoreCase = true) ||
+                                                localFile?.name.equals(baseName, ignoreCase = true) ||
+                                                bundleMatch ||
+                                                specArtifact != null
+                                            if (!nameMatches) return@filter false
+                                            val repoReferenced = m.downloadSpec?.repository?.equals(repoInfo.repoId, ignoreCase = true) == true ||
+                                                m.url?.contains(repoInfo.repoId, ignoreCase = true) == true ||
+                                                m.modelPageUrl?.contains(repoInfo.repoId, ignoreCase = true) == true ||
+                                                m.description.contains(repoInfo.repoId, ignoreCase = true)
+                                            val sizeMatches = rf.sizeBytes <= 0L ||
+                                                localFile?.length() == rf.sizeBytes ||
+                                                (m.expectedFileSizeBytes > 0L && m.expectedFileSizeBytes == rf.sizeBytes) ||
+                                                (m.totalBytes > 0L && m.totalBytes == rf.sizeBytes) ||
+                                                (specArtifact != null && specArtifact.expectedSizeBytes > 0L && specArtifact.expectedSizeBytes == rf.sizeBytes)
+                                            repoReferenced || sizeMatches
                                         }
-                                        val bundleMatch = m.bundle?.allArtifacts?.any { art ->
-                                            art.displayName.equals(baseName, ignoreCase = true) ||
-                                                art.displayName.equals(rf.path, ignoreCase = true)
-                                        } == true
-                                        val nameMatches = m.fileName.equals(baseName, ignoreCase = true) ||
-                                            localFile.name.equals(baseName, ignoreCase = true) ||
-                                            bundleMatch
-                                        if (!nameMatches) return@firstOrNull false
-                                        val repoReferenced = m.url?.contains(repoInfo.repoId, ignoreCase = true) == true ||
-                                            m.modelPageUrl?.contains(repoInfo.repoId, ignoreCase = true) == true ||
-                                            m.description.contains(repoInfo.repoId, ignoreCase = true)
-                                        val sizeMatches = rf.sizeBytes <= 0L || localFile.length() == rf.sizeBytes ||
-                                            (m.expectedFileSizeBytes > 0L && m.expectedFileSizeBytes == rf.sizeBytes)
-                                        repoReferenced || sizeMatches
-                                    }
-                                    if (matched != null) put(rf.path, matched)
+                                        .maxByOrNull { statusPriority(it.status) }
+                                    if (matched != null) put(rf.path, matched.id)
                                 }
                             }
                         }
@@ -913,13 +942,24 @@ private fun HuggingFaceImportSection(
                                         st.filePath.equals(file.path, ignoreCase = true) &&
                                         (st.isActive || st.isCompleted)
                                 }
-                                val downloadedModel = modelByFile[file.path]
-                                val isAlreadyDownloaded = downloadedModel != null || download?.isCompleted == true
+                                val matchedModel = modelIdByFile[file.path]?.let { matchedId ->
+                                    mainViewModel.availableModels.firstOrNull { it.id == matchedId }
+                                }
+                                val isModelDownloading = matchedModel?.status == com.shounak.localmeshai.models.ModelStatus.Downloading
+                                val isModelPaused = matchedModel?.status == com.shounak.localmeshai.models.ModelStatus.Paused
+                                val isAlreadyDownloaded = matchedModel?.status == com.shounak.localmeshai.models.ModelStatus.Available ||
+                                    download?.isCompleted == true
                                 val downloadedColor = Color(0xFF22C55E)
+                                val downloadingColor = MaterialTheme.colorScheme.primary
+                                val pausedColor = Color(0xFFF59E0B)
+                                val modelProgress = matchedModel?.progress ?: 0f
+                                val pct = (modelProgress * 100f).toInt().coerceIn(0, 100)
                                 Row(modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
                                     .background(
                                         when {
                                             checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            isModelDownloading -> downloadingColor.copy(alpha = 0.10f)
+                                            isModelPaused -> pausedColor.copy(alpha = 0.08f)
                                             isAlreadyDownloaded -> downloadedColor.copy(alpha = 0.08f)
                                             else -> Color.Transparent
                                         },
@@ -929,19 +969,21 @@ private fun HuggingFaceImportSection(
                                         0.7.dp,
                                         when {
                                             checked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                            isModelDownloading -> downloadingColor.copy(alpha = 0.55f)
+                                            isModelPaused -> pausedColor.copy(alpha = 0.45f)
                                             isAlreadyDownloaded -> downloadedColor.copy(alpha = 0.45f)
                                             else -> MaterialTheme.colorScheme.outlineVariant
                                         },
                                         RoundedCornerShape(8.dp)
                                     )
-                                    .toggleable(value = checked, enabled = !isSubmittingVariant, role = Role.Checkbox,
+                                    .toggleable(value = checked, enabled = !isSubmittingVariant && !isModelDownloading, role = Role.Checkbox,
                                         onValueChange = { mainViewModel.toggleHfFile(file.path) })
                                     .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     TickFileSelector(checked)
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(file.path, style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (checked || isAlreadyDownloaded) FontWeight.Bold else FontWeight.Normal)
+                                            fontWeight = if (checked || isAlreadyDownloaded || isModelDownloading || isModelPaused) FontWeight.Bold else FontWeight.Normal)
                                         val variant = variantByMainPath[file.path]
                                         val category = when {
                                             automatic -> "Included automatically"
@@ -951,7 +993,51 @@ private fun HuggingFaceImportSection(
                                         }
                                         Text("${repositoryFileSize(file.sizeBytes)} • $category", style = MaterialTheme.typography.labelSmall,
                                             color = if (automatic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (isAlreadyDownloaded && download?.isActive != true) {
+                                        if (isModelDownloading) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = downloadingColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.6.dp, downloadingColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(10.dp),
+                                                        strokeWidth = 1.5.dp,
+                                                        color = downloadingColor
+                                                    )
+                                                    Text(
+                                                        text = if (pct > 0) "Downloading • $pct%" else "Downloading…",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
+                                                        color = downloadingColor
+                                                    )
+                                                }
+                                            }
+                                            if (modelProgress > 0f) {
+                                                LinearProgressIndicator(
+                                                    progress = { modelProgress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp).clip(RoundedCornerShape(999.dp)),
+                                                    color = downloadingColor,
+                                                    trackColor = downloadingColor.copy(alpha = 0.18f)
+                                                )
+                                            }
+                                        } else if (isModelPaused) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = pausedColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.6.dp, pausedColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = if (pct > 0) "Paused • $pct%" else "Paused",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
+                                                    color = pausedColor,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        } else if (isAlreadyDownloaded && download?.isActive != true) {
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = downloadedColor.copy(alpha = 0.16f),
@@ -969,7 +1055,7 @@ private fun HuggingFaceImportSection(
                                                         modifier = Modifier.size(11.dp)
                                                     )
                                                     Text(
-                                                        text = if (downloadedModel != null) "Downloaded" else "Saved in Repository Files",
+                                                        text = if (matchedModel?.status == com.shounak.localmeshai.models.ModelStatus.Available) "Downloaded" else "Saved in Repository Files",
                                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
                                                         color = downloadedColor
                                                     )
@@ -1064,9 +1150,12 @@ private fun HuggingFaceImportSection(
                             if (isSubmittingVariant) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             else Icon(if (hfBlocked) AppIcons.Warning else AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (isSubmittingVariant) "Checking and queuing files…"
-                                else if (hfBlocked) "Download anyway (${plan.downloadFiles.size} files)"
-                                else "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}")
+                            Text(when {
+                                isSubmittingVariant -> "Checking and queuing files…"
+                                plan.downloadFiles.isEmpty() -> "Select files to download"
+                                hfBlocked -> "Download anyway (${plan.downloadFiles.size} files)"
+                                else -> "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}"
+                            })
                         }
                         if (confirmBlockedHfDownload) {
                             com.shounak.localmeshai.features.GlassActionDialog(
