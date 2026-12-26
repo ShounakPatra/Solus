@@ -66,7 +66,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
         if (permissionForAll) {
             val ids = entries.map { it.id }.toSet() - if (granted) emptySet() else setOf("read_calendar_events")
             updateEnabled(ids, true)
-        } else if (granted) updateEnabled(app.settings.value.enabledToolSkills + "read_calendar_events")
+        } else if (granted) updateEnabled(app.settings.value.enabledToolSkills + "read_calendar_events", enableMaster = true)
         if (!granted) Toast.makeText(context, "Calendar reading stays disabled without permission.", Toast.LENGTH_SHORT).show()
         permissionForAll = false
     }
@@ -131,7 +131,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                                     SettingsSwitch(entry.id in settings.enabledToolSkills, onCheckedChange = { enabled ->
                                         if (enabled && entry.id == "read_calendar_events" && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
                                             permissionForAll = false; calendarPermission.launch(Manifest.permission.READ_CALENDAR)
-                                        } else updateEnabled(if (enabled) settings.enabledToolSkills + entry.id else settings.enabledToolSkills - entry.id)
+                                        } else updateEnabled(if (enabled) settings.enabledToolSkills + entry.id else settings.enabledToolSkills - entry.id, enableMaster = enabled)
                                     })
                                 }
                                 Text(entry.description, style = MaterialTheme.typography.bodySmall)

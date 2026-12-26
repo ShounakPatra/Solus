@@ -27,9 +27,9 @@ data class AppSettingsData(
     val huggingFaceToken: String = "",
     val autoCheckUpdates: Boolean = true,
     val llamaBackendPreference: String = "AUTO",
-    val enableToolCalling: Boolean = true,
-    val warmupAfterLoading: Boolean = true,
-    val enabledToolSkills: Set<String> = setOf("calculator", "get_current_datetime", "search_documents"),
+    val enableToolCalling: Boolean = false,
+    val warmupAfterLoading: Boolean = false,
+    val enabledToolSkills: Set<String> = emptySet(),
     val customToolSkills: String = "[]",
     val enableRag: Boolean = false,
     val enableVlmEnhancedRag: Boolean = true,
@@ -110,9 +110,9 @@ class AppSettings internal constructor(
             llamaBackendPreference = prefs.getString(KEY_LLAMA_BACKEND_PREF, "AUTO")?.let {
                 if (it.uppercase() in listOf("AUTO", "NPU", "CPU", "VULKAN")) it.uppercase() else "AUTO"
             } ?: "AUTO",
-            enableToolCalling = prefs.getBoolean(KEY_ENABLE_TOOL_CALLING, true),
-            warmupAfterLoading = prefs.getBoolean("warmup_after_loading", true),
-            enabledToolSkills = prefs.getStringSet(KEY_TOOL_SKILLS, setOf("calculator", "get_current_datetime", "search_documents"))?.toSet().orEmpty(),
+            enableToolCalling = prefs.getBoolean(KEY_ENABLE_TOOL_CALLING, false),
+            warmupAfterLoading = prefs.getBoolean("warmup_after_loading", false),
+            enabledToolSkills = prefs.getStringSet(KEY_TOOL_SKILLS, emptySet())?.toSet().orEmpty(),
             customToolSkills = prefs.getString(KEY_CUSTOM_SKILLS, "[]")?.takeIf {
                 runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it) }.isSuccess
             } ?: "[]",

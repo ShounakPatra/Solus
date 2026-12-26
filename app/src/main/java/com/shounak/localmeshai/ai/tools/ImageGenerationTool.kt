@@ -56,10 +56,8 @@ class ImageGenerationTool(context: Context) : ChatTool {
         const val PENDING_MESSAGE = "The image will be generated right after this reply and shown below it. Do not describe it as already visible."
         const val MAX_PROMPT_CHARS = 1000
         const val NO_MODEL_MESSAGE = "No image model is installed. Install one from Model Manager → Image."
-        const val DESCRIPTION = "Generate an image with the image model installed on this device and show it to the user in the chat. " +
-            "Use it only when the user asks for a picture, illustration or image. " +
-            "Write the prompt as a concise English visual description (subject, style, lighting, composition) even when the conversation is in another language, because image models understand English best. " +
-            "The image is generated after your reply, so do not describe it as already visible."
+        const val DESCRIPTION = "Generate an on-device image shown after your reply (do not describe it as already visible). " +
+            "Use only when asked for an image; write a concise English visual prompt."
 
         fun pendingResultJson(modelName: String, width: Int, height: Int, steps: Int?): String = JSONObject()
             .put("solus_skill_media", PENDING_MEDIA_KIND)
@@ -77,14 +75,14 @@ class ImageGenerationTool(context: Context) : ChatTool {
                 .put("type", "object")
                 .put("properties", JSONObject()
                     .put("prompt", JSONObject().put("type", "string").put("description",
-                        "Concise English visual prompt: subject, style, lighting and composition. Up to $MAX_PROMPT_CHARS characters."))
+                        "English visual prompt (≤$MAX_PROMPT_CHARS chars)"))
                     .put("negative_prompt", JSONObject().put("type", "string").put("description",
-                        "Optional things to avoid. Used only by engines that support it."))
+                        "Things to avoid"))
                     .put("size", JSONObject().put("type", "string").put("description",
-                        "Output size as WIDTHxHEIGHT. Default 512x512. Use a size the installed model supports, typically 256x256, 384x384 or 512x512.")
+                        "WIDTHxHEIGHT (e.g. 512x512)")
                         .put("default", "512x512"))
                     .put("steps", JSONObject().put("type", "integer").put("description",
-                        "Optional number of diffusion steps. Clamped to the installed model's allowed range.")))
+                        "Diffusion steps")))
                 .put("required", JSONArray().put("prompt"))
                 .put("additionalProperties", false))
             .toString()

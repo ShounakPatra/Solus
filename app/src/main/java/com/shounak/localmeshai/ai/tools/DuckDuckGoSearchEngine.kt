@@ -28,20 +28,41 @@ data class SearchResult(
 ) {
     fun toJsonString(): String {
         val root = JSONObject()
-        root.put("query", query)
-        root.put("provider", provider)
-        if (note.isNotBlank()) root.put("note", note)
+        root.put("query", query.take(MAX_JSON_QUERY_CHARS))
+        root.put("provider", provider.take(MAX_JSON_PROVIDER_CHARS))
+        if (note.isNotBlank()) root.put("note", truncateCleanly(note, MAX_JSON_NOTE_CHARS))
         val array = JSONArray()
-        items.forEach { item ->
-            array.put(
-                JSONObject()
-                    .put("title", item.title)
-                    .put("snippet", item.snippet)
-                    .put("url", item.url)
-            )
+        var approxBytes = root.toString().length
+        items.forEachIndexed { index, item ->
+            val obj = JSONObject()
+                .put("title", truncateCleanly(item.title, MAX_JSON_TITLE_CHARS))
+                .put("snippet", truncateCleanly(item.snippet, MAX_JSON_SNIPPET_CHARS))
+                .put("url", item.url.take(MAX_JSON_URL_CHARS))
+            val objLen = obj.toString().length
+            if (index > 0 && approxBytes + objLen > MAX_JSON_TOTAL_CHARS) {
+                return@forEachIndexed
+            }
+            array.put(obj)
+            approxBytes += objLen + 1
         }
         root.put("results", array)
         return root.toString()
+    }
+
+    private companion object {
+        const val MAX_JSON_QUERY_CHARS = 160
+        const val MAX_JSON_PROVIDER_CHARS = 40
+        const val MAX_JSON_NOTE_CHARS = 240
+        const val MAX_JSON_TITLE_CHARS = 160
+        const val MAX_JSON_SNIPPET_CHARS = 320
+        const val MAX_JSON_URL_CHARS = 300
+        const val MAX_JSON_TOTAL_CHARS = 2_800
+
+        fun truncateCleanly(text: String, maxChars: Int): String {
+            val normalized = text.trim()
+            if (normalized.length <= maxChars) return normalized
+            return normalized.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"
+        }
     }
 
     fun toSummaryString(): String {

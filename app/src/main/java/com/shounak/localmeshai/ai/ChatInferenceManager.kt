@@ -87,6 +87,7 @@ class ChatInferenceManager(context: Context) {
     private var retryToolsNextTurn = false
     @Volatile private var documentSearchDocumentIds: Set<String> = emptySet()
     private var liteRtConversationHasTools = false
+    @Volatile private var lastConversationPrefilled = false
     private var liteRtCompletedTurns = 0
     private var liteRtCacheDir: File? = null
     private var llamaCppEngine: LlamaCppEngine? = null
@@ -252,7 +253,8 @@ class ChatInferenceManager(context: Context) {
         }
 
         try {
-        AppCacheCleaner.clearAppCache(context)
+        com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(context)
+            .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
         this@ChatInferenceManager.initialThinkingPreference = initialThinkingPreference
         val searchString = "$modelPath|$effectiveId|$effectiveName".lowercase()
         configuredCapabilities = ModelCapabilitySnapshot(
@@ -933,17 +935,26 @@ class ChatInferenceManager(context: Context) {
 
             TtftLog.d("chat engine.init ms=${TtftLog.elapsedMs(engineStart)} backend=${backend.name} threads=$runtimeThreads " +
                 "maxTokens=${runtimeContextCapacity.tokens}")
-            if (RuntimeWarmup.enabled(context)) {
-                onWarmupStart()
-                warmupMs = RuntimeWarmup.liteRt(requireNotNull(engine)) { liteRtConversation = it }.coerceAtLeast(1)
-                TtftLog.d("chat warmup ms=$warmupMs")
-            }
-
+            val readyEngine = requireNotNull(engine)
             liteRtToolsDisabledForLoad = false
             retryToolsNextTurn = false
-            liteRtEngine = engine
-            liteRtConversation = createLiteRtConversation(initialThinkingPreference)
+            liteRtEngine = readyEngine
             liteRtMessageCount = 0
+            val warmupEnabled = RuntimeWarmup.enabled(context)
+            if (warmupEnabled) onWarmupStart()
+            val prefillStartMs = android.os.SystemClock.elapsedRealtime()
+            liteRtConversation = createLiteRtConversation(initialThinkingPreference, prefillPreface = warmupEnabled)
+            if (warmupEnabled && lastConversationPrefilled) {
+                warmupMs = (android.os.SystemClock.elapsedRealtime() - prefillStartMs).coerceAtLeast(1)
+                TtftLog.d("chat warmup reused_preface_prefill=true ms=$warmupMs")
+            } else if (warmupEnabled) {
+                // Close the un-prefilled conversation first so we never hold two KV caches in RAM at once.
+                runCatching { liteRtConversation?.close() }
+                liteRtConversation = null
+                warmupMs = RuntimeWarmup.liteRt(readyEngine) { liteRtConversation = it }.coerceAtLeast(1)
+                TtftLog.d("chat warmup reused_preface_prefill=false ms=$warmupMs")
+                liteRtConversation = createLiteRtConversation(initialThinkingPreference, prefillPreface = false)
+            }
             runtime = RuntimeKind.LiteRtLm
             if (stopRequested || isBeingClosed) throw CancellationException("Model initialization cancelled")
             InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
@@ -1533,7 +1544,7 @@ class ChatInferenceManager(context: Context) {
             }
             val controllerAnswer = responseController.getFinalAnswer()
             val cleanResponse = when {
-                runtime == RuntimeKind.LiteRtLm -> ModelOutputSanitizer.cleanAssistantText(response, rawUserText)
+                runtime == RuntimeKind.LiteRtLm -> ModelOutputSanitizer.cleanAssistantText(response, rawUserText).ifBlank { controllerAnswer }
                 controllerAnswer.isNotBlank() -> controllerAnswer
                 response.isNotBlank() -> {
                     val sanitized = ModelOutputSanitizer.cleanAssistantText(response, rawUserText)
@@ -1645,14 +1656,107 @@ class ChatInferenceManager(context: Context) {
     ): String {
         liteRtToolRecorder.clear()
         val textSeen = java.util.concurrent.atomic.AtomicBoolean(false)
-        suspend fun attempt(attemptId: Int): String = streamLiteRtLmAttempt(
-            prompt, thinkingMode, requestId, attemptId, timing, onProgress, onTokensGenerated,
-            responseSnapshot, publisher, responseController, textSeen, onUpdate
+        suspend fun attempt(
+            attemptId: Int,
+            promptOverride: String = prompt,
+            forceThinkingMode: Boolean = thinkingMode,
+            skipThinkingOverrides: Boolean = false
+        ): String = streamLiteRtLmAttempt(
+            promptOverride, forceThinkingMode, requestId, attemptId, timing, onProgress, onTokensGenerated,
+            responseSnapshot, publisher, responseController, textSeen, skipThinkingOverrides, onUpdate
         )
         try {
             val answer = attempt(1)
             liteRtCompletedTurns++
-            return answer
+            if (ModelOutputSanitizer.cleanAssistantText(answer, prompt).isNotBlank() || stopRequested || isBeingClosed) {
+                return answer
+            }
+            val usedTools = liteRtToolRecorder.snapshot()
+            if (usedTools.isNotEmpty()) {
+                Log.w(
+                    TAG,
+                    "LiteRT-LM chat finished with blank answer after ${usedTools.size} tool call(s); retrying synthesis without tools"
+                )
+                val engine = liteRtEngine
+                val retryAnswer = if (engine != null) {
+                    try {
+                        val synthesisPrompt = com.shounak.localmeshai.ai.tools.buildToolSynthesisPrompt(prompt, usedTools)
+                        onAttemptChanged?.invoke(2)
+                        responseController?.beginAttempt(2)
+                        publisher?.beginAttempt(2)
+                        val previousConversation = liteRtConversation
+                        liteRtConversation = null
+                        runCatching { previousConversation?.close() }.onFailure { t ->
+                            Log.w(TAG, "LiteRT-LM chat conversation close before synthesis retry failed", t)
+                        }
+                        val synthesisConfig = buildLiteRtConversationBaseConfig(thinkingMode = false).copy(
+                            tools = emptyList(),
+                            automaticToolCalling = false
+                        )
+                        liteRtConversation = createLiteRtConversationSafely(engine, synthesisConfig)
+                        liteRtConversationHasTools = false
+                        retryToolsNextTurn = true
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
+                        attempt(
+                            attemptId = 2,
+                            promptOverride = synthesisPrompt,
+                            forceThinkingMode = false,
+                            skipThinkingOverrides = false
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (retryFailure: Exception) {
+                        Log.w(TAG, "LiteRT-LM chat synthesis retry failed; falling back to formatted tool results", retryFailure)
+                        ""
+                    }
+                } else {
+                    ""
+                }
+                if (stopRequested || isBeingClosed) return ""
+                if (ModelOutputSanitizer.cleanAssistantText(retryAnswer, prompt).isNotBlank()) {
+                    return retryAnswer
+                }
+                val fallback = com.shounak.localmeshai.ai.tools.formatToolResultFallback(usedTools)
+                if (fallback.isNotBlank()) {
+                    responseController?.appendStructured(
+                        answer = fallback,
+                        reasoning = "",
+                        isThinkingActive = false,
+                        reqId = requestId,
+                        attemptId = 2,
+                        replaceSnapshot = true
+                    )
+                    try { onUpdate(fallback) } catch (_: Throwable) {}
+                    publisher?.notifyStructuredUpdate()
+                    return fallback
+                }
+                return answer
+            }
+            val reasoningOnly = !lastLiteRtSnapshot?.reasoningText.isNullOrBlank()
+            Log.w(
+                TAG,
+                "LiteRT-LM chat finished with blank answer (reasoningOnly=$reasoningOnly); retrying once"
+            )
+            return try {
+                onAttemptChanged?.invoke(2)
+                responseController?.beginAttempt(2)
+                publisher?.beginAttempt(2)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
+                val retryAnswer = attempt(
+                    attemptId = 2,
+                    promptOverride = prompt,
+                    forceThinkingMode = if (thinkingMode && reasoningOnly) false else thinkingMode,
+                    skipThinkingOverrides = !(thinkingMode && reasoningOnly)
+                )
+                if (ModelOutputSanitizer.cleanAssistantText(retryAnswer, prompt).isNotBlank()) retryAnswer else answer
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (retryFailure: Exception) {
+                Log.w(TAG, "LiteRT-LM chat blank-answer retry failed", retryFailure)
+                answer
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1711,6 +1815,7 @@ class ChatInferenceManager(context: Context) {
         publisher: StreamingResponsePublisher? = null,
         responseController: InferenceResponseController? = null,
         textSeen: java.util.concurrent.atomic.AtomicBoolean,
+        skipThinkingOverrides: Boolean = false,
         onUpdate: (String) -> Unit
     ): String {
         val conversation = liteRtConversation ?: throw IllegalStateException("Inference not initialized")
@@ -1788,7 +1893,8 @@ class ChatInferenceManager(context: Context) {
                 message = requestMessage,
                 adapter = adapter,
                 requestContext = requestContext,
-                thinkingMode = thinkingMode
+                thinkingMode = thinkingMode,
+                skipThinkingOverrides = skipThinkingOverrides
             )
             val finalSnapshot = adapter.awaitDone()
             lastLiteRtSnapshot = finalSnapshot
@@ -2241,8 +2347,7 @@ class ChatInferenceManager(context: Context) {
         com.shounak.localmeshai.ai.tools.LocalTools.forConversation(context, settings = requireNotNull(conversationToolSettings),
             documentIds = { documentSearchDocumentIds }) { stopRequested || isBeingClosed }
 
-    private fun createLiteRtConversation(thinkingMode: Boolean): Conversation? {
-        val engine = liteRtEngine ?: return null
+    private fun buildLiteRtConversationBaseConfig(thinkingMode: Boolean): ConversationConfig {
         val profile = com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(profileModelId)
         val appData = AppSettings.getInstance(context).settings.value
         val hasCustomSampling = profile.temperature != null || profile.topP != null || profile.topK != null
@@ -2260,7 +2365,7 @@ class ChatInferenceManager(context: Context) {
         } else {
             null
         }
-        val base = LiteRtThinkingConfig.apply(
+        return LiteRtThinkingConfig.apply(
             ConversationConfig(
                 extraContext = ThinkingModeConfig.liteRtExtraContext(thinkingMode),
                 maxOutputToken = configuredLiteRtMaxOutputTokens(),
@@ -2269,30 +2374,42 @@ class ChatInferenceManager(context: Context) {
             ),
             enabled = thinkingMode
         )
+    }
+
+    private fun createLiteRtConversation(thinkingMode: Boolean, prefillPreface: Boolean = false): Conversation? {
+        val engine = liteRtEngine ?: return null
+        val base = buildLiteRtConversationBaseConfig(thinkingMode)
         val settings = ConversationToolSettings.from(AppSettings.getInstance(context).settings.value)
         if (conversationToolSettings?.requiresRefresh(settings) == true) liteRtToolsDisabledForLoad = false
         conversationToolSettings = settings
         liteRtConversationThinking = thinkingMode
         liteRtCompletedTurns = 0
         liteRtConversationHasTools = false
+        lastConversationPrefilled = false
         liteRtToolRecorder.clear()
         if (!liteRtToolsDisabledForLoad && settings.enabled) {
             try {
-                val providers = toolsForNewConversation().map {
-                    tool(liteRtToolRecorder.recording(it))
-                }
+                val tools = toolsForNewConversation()
+                val providers = tools.map { tool(liteRtToolRecorder.recording(it)) }
                 if (providers.isNotEmpty()) {
+                    val toolChars = tools.sumOf { it.getToolDescriptionJsonString().length }
                     val createStart = TtftLog.now()
-                    val conversation = createLiteRtConversationSafely(
+                    val initResult = createLiteRtConversationWithOptionalPrefill(
                         engine = engine,
                         config = base.copy(
                             tools = providers,
                             automaticToolCalling = true
-                        )
+                        ),
+                        prefill = prefillPreface,
+                        thinkingFallback = thinkingMode,
+                        tag = TAG,
+                        shouldCancel = { stopRequested || isBeingClosed }
                     )
                     liteRtConversationHasTools = true
-                    TtftLog.d("chat conversation.create ms=${TtftLog.elapsedMs(createStart)} tools=${providers.size} thinking=$thinkingMode")
-                    return conversation
+                    lastConversationPrefilled = initResult.prefacePrefilled
+                    TtftLog.d("chat conversation.create ms=${TtftLog.elapsedMs(createStart)} tools=${providers.size} " +
+                        "toolChars=$toolChars thinking=$thinkingMode prefillPreface=${initResult.prefacePrefilled}")
+                    return initResult.conversation
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException || stopRequested || isBeingClosed) throw failure
@@ -2301,7 +2418,19 @@ class ChatInferenceManager(context: Context) {
                 Log.w(TAG, "LiteRT tool conversation unavailable; using ordinary chat for this turn", failure)
             }
         }
-        return createLiteRtConversationSafely(engine, base)
+        val createStart = TtftLog.now()
+        val initResult = createLiteRtConversationWithOptionalPrefill(
+            engine = engine,
+            config = base,
+            prefill = prefillPreface,
+            thinkingFallback = thinkingMode,
+            tag = TAG,
+            shouldCancel = { stopRequested || isBeingClosed }
+        )
+        lastConversationPrefilled = initResult.prefacePrefilled
+        TtftLog.d("chat conversation.create ms=${TtftLog.elapsedMs(createStart)} tools=0 " +
+            "thinking=$thinkingMode prefillPreface=${initResult.prefacePrefilled}")
+        return initResult.conversation
     }
 
     private fun createLiteRtConversationSafely(engine: Engine, config: ConversationConfig): Conversation {
@@ -2314,8 +2443,13 @@ class ChatInferenceManager(context: Context) {
         message: Message,
         adapter: LiteRtStreamAdapter,
         requestContext: Map<String, Any>,
-        thinkingMode: Boolean
+        thinkingMode: Boolean,
+        skipThinkingOverrides: Boolean = false
     ) {
+        if (skipThinkingOverrides) {
+            conversation.sendMessageAsync(message, adapter)
+            return
+        }
         try {
             conversation.sendMessageAsync(
                 message,
@@ -2422,7 +2556,8 @@ class ChatInferenceManager(context: Context) {
         activeModelDisplayName = ""
         activeModelFormatName = ""
         isBeingClosed = false
-        AppCacheCleaner.clearAppCache(context)
+        com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(context)
+            .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
 
         return ShutdownResult.Success
     }

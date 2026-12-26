@@ -46,4 +46,25 @@ class LiteRtConversationSafelyTest {
         assertFalse(candidates.first().extraContext.containsKey("enable_thinking"))
         assertTrue(candidates.any { it.extraContext["enable_thinking"] == false })
     }
+
+    @Test
+    fun `tracks whether winning candidate actually kept prefillPrefaceOnInit`() {
+        val initial = ConversationConfig(maxOutputToken = 512, prefillPrefaceOnInit = true)
+        val prefilledResult = createLiteRtConversationWithRetries(
+            config = initial,
+            tag = "LiteRtConversationSafelyTest",
+            onFallbackAttempt = { _, _ -> }
+        ) { cfg -> cfg.prefillPrefaceOnInit }
+        assertTrue(prefilledResult)
+
+        val fallbackResult = createLiteRtConversationWithRetries(
+            config = initial,
+            tag = "LiteRtConversationSafelyTest",
+            onFallbackAttempt = { _, _ -> }
+        ) { cfg ->
+            if (cfg.prefillPrefaceOnInit) throw IllegalStateException("prefill unsupported")
+            cfg.prefillPrefaceOnInit
+        }
+        assertFalse(fallbackResult)
+    }
 }

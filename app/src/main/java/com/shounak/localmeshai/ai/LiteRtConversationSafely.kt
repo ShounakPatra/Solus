@@ -101,3 +101,43 @@ internal fun createLiteRtConversationSafely(
     shouldCancel = shouldCancel,
     create = { candidate -> engine.createConversation(candidate) }
 )
+
+internal data class LiteRtConversationInitResult(
+    val conversation: Conversation,
+    val prefacePrefilled: Boolean
+)
+
+/**
+ * Attempts to prefill the conversation preface (system turn + tool schemas) during load when [prefill] is true,
+ * tracking whether the winning candidate actually had [ConversationConfig.prefillPrefaceOnInit] enabled.
+ * Falls back cleanly to lazy prefill if the backend rejects prefill-on-init.
+ */
+internal fun createLiteRtConversationWithOptionalPrefill(
+    engine: Engine,
+    config: ConversationConfig,
+    prefill: Boolean,
+    thinkingFallback: Boolean? = null,
+    tag: String,
+    shouldCancel: () -> Boolean = { false }
+): LiteRtConversationInitResult {
+    if (!prefill) {
+        return LiteRtConversationInitResult(
+            conversation = createLiteRtConversationSafely(engine, config, tag, shouldCancel),
+            prefacePrefilled = false
+        )
+    }
+    val effectiveThinking = config.thinkingConfig
+        ?: thinkingFallback?.let { com.google.ai.edge.litertlm.ThinkingConfig(enableThinking = it) }
+    val prefillConfig = config.copy(prefillPrefaceOnInit = true, thinkingConfig = effectiveThinking)
+    return createLiteRtConversationWithRetries(
+        config = prefillConfig,
+        tag = tag,
+        shouldCancel = shouldCancel,
+        create = { candidate ->
+            LiteRtConversationInitResult(
+                conversation = engine.createConversation(candidate),
+                prefacePrefilled = candidate.prefillPrefaceOnInit
+            )
+        }
+    )
+}

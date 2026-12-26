@@ -368,7 +368,9 @@ object ErrorClassifier {
             lower.contains("std::bad_alloc") ||
             lower.contains("enospc") ||
             lower.contains("sigkill") ||
-            lower.contains("sigterm")
+            lower.contains("sigterm") ||
+            lower.contains("finished without an answer") ||
+            rawError.trim() == com.shounak.localmeshai.ai.ResponseFinalizer.FAILED_NO_ANSWER_MESSAGE
         ) {
             return false
         }

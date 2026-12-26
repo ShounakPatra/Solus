@@ -1257,7 +1257,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 throw CancellationException("Superseded by newer model configuration")
                             }
                             com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(getApplication()).unload()
-                            AppCacheCleaner.clearAppCache(getApplication())
+                            com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(getApplication())
+                                .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
                             inferenceManager.initialize(
                                 modelPath = path,
                                 modelId = modelId,

@@ -201,6 +201,7 @@ class ErrorClassifierTest {
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Low Memory Process Kill (LMK)"))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("ENOSPC: No space left on device"))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Generation was interrupted; retry available."))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError(com.shounak.localmeshai.ai.ResponseFinalizer.FAILED_NO_ANSWER_MESSAGE))
         assertTrue(ErrorClassifier.shouldAllowRepoReportForInlineError("OrtException: Invalid graph node shape mismatch"))
     }
 

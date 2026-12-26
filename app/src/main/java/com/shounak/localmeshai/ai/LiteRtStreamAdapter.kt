@@ -44,6 +44,20 @@ class LiteRtStreamAdapter(
     private val namedChannels = mutableMapOf<String, StringBuilder>()
     /** Channel keys seen this request, logged once each for on-device confirmation. */
     private val seenChannelKeys = linkedSetOf<String>()
+    private var hasPossibleTag = false
+    private var cachedAnswer = ""
+    private var cachedReasoning = ""
+    private var channelsDirty = false
+    private var cachedChannels: Map<String, String> = emptyMap()
+    private var lastSnapshot: StructuredResponseSnapshot = StructuredResponseSnapshot(
+        requestId = requestId,
+        attemptId = attemptId,
+        revision = 0,
+        answerText = "",
+        reasoningText = "",
+        isThinkingActive = false,
+        channels = emptyMap()
+    )
 
     private val revisionCounter = AtomicInteger(0)
     private val callbackCounter = AtomicInteger(0)
@@ -74,7 +88,10 @@ class LiteRtStreamAdapter(
         synchronized(lock) {
             if (isCompleted.get() || isCancelled.get()) return
 
-            val previous = snapshotLocked()
+            val prevAnswer = lastSnapshot.answerText
+            val prevReasoning = lastSnapshot.reasoningText
+            var rawAnswerAppended = false
+            var rawReasoningAppended = false
 
             // 1. Process regular contents
             val contentsList = message.contents.contents.orEmpty()
@@ -82,8 +99,10 @@ class LiteRtStreamAdapter(
                 if (content is Content.Text) {
                     val text = content.text
                     if (text.isNotEmpty()) {
+                        if (!hasPossibleTag && text.indexOf('<') >= 0) hasPossibleTag = true
                         answerBuffer.append(text)
-                        newAnswerDelta += text
+                        newAnswerDelta = if (newAnswerDelta.isEmpty()) text else newAnswerDelta + text
+                        rawAnswerAppended = true
                     }
                 }
             }
@@ -99,21 +118,44 @@ class LiteRtStreamAdapter(
                 if (value.isNotEmpty()) {
                     val buf = namedChannels.getOrPut(key) { StringBuilder() }
                     buf.append(value)
+                    channelsDirty = true
                     if (reasoningKeys.contains(key.lowercase())) {
                         reasoningBuffer.append(value)
-                        newReasoningDelta += value
+                        newReasoningDelta = if (newReasoningDelta.isEmpty()) value else newReasoningDelta + value
+                        rawReasoningAppended = true
                     }
                 }
             }
 
-            val hasContent = newAnswerDelta.isNotEmpty() || newReasoningDelta.isNotEmpty()
-            val hadAnswerDelta = newAnswerDelta.isNotEmpty()
-            if (newReasoningDelta.isNotEmpty()) isThinkingOpen = true
-            revisionCounter.incrementAndGet()
-            val normalized = snapshotLocked()
-            if (hadAnswerDelta && normalized.answerText.isNotEmpty()) isThinkingOpen = false
-            newAnswerDelta = if (normalized.answerText.startsWith(previous.answerText)) normalized.answerText.substring(previous.answerText.length) else ""
-            newReasoningDelta = if (normalized.reasoningText.startsWith(previous.reasoningText)) normalized.reasoningText.substring(previous.reasoningText.length) else ""
+            val hasContent = rawAnswerAppended || rawReasoningAppended
+            if (rawReasoningAppended) isThinkingOpen = true
+            val rev = revisionCounter.incrementAndGet()
+            val normalized = if (!hasPossibleTag && !isCompleted.get() && !isCancelled.get()) {
+                // Fast O(1) path: no '<' tag anywhere in answerBuffer, so skip full-buffer regex parsing.
+                if (rawAnswerAppended) cachedAnswer = if (prevAnswer.isEmpty()) newAnswerDelta else prevAnswer + newAnswerDelta
+                if (rawReasoningAppended) cachedReasoning = if (prevReasoning.isEmpty()) newReasoningDelta else prevReasoning + newReasoningDelta
+                if (rawAnswerAppended && cachedAnswer.isNotEmpty()) isThinkingOpen = false
+                if (channelsDirty) {
+                    cachedChannels = namedChannels.mapValues { it.value.toString() }
+                    channelsDirty = false
+                }
+                StructuredResponseSnapshot(
+                    requestId = requestId,
+                    attemptId = attemptId,
+                    revision = rev,
+                    answerText = cachedAnswer,
+                    reasoningText = cachedReasoning,
+                    isThinkingActive = isThinkingOpen,
+                    channels = cachedChannels
+                )
+            } else {
+                val parsed = snapshotLocked(rev)
+                if (rawAnswerAppended && parsed.answerText.isNotEmpty()) isThinkingOpen = false
+                newAnswerDelta = if (parsed.answerText.startsWith(prevAnswer)) parsed.answerText.substring(prevAnswer.length) else ""
+                newReasoningDelta = if (parsed.reasoningText.startsWith(prevReasoning)) parsed.reasoningText.substring(prevReasoning.length) else ""
+                parsed
+            }
+            lastSnapshot = normalized
             if (hasContent) {
                 callbackCounter.incrementAndGet()
                 emitFirstToken = firstTokenReported.compareAndSet(false, true)
@@ -163,13 +205,14 @@ class LiteRtStreamAdapter(
 
     private fun terminate(error: Throwable? = null, cancelled: Boolean = false): Boolean = synchronized(lock) {
         if (isCompleted.get() || (isCancelled.get() && !cancelled)) return false
-        val previous = snapshotLocked()
+        val previous = lastSnapshot
         isCancelled.set(cancelled)
         isCompleted.set(true)
         if (!cancelled) terminalError = error
         isThinkingOpen = false
-        revisionCounter.incrementAndGet()
-        val finalSnapshot = snapshotLocked()
+        val rev = revisionCounter.incrementAndGet()
+        val finalSnapshot = snapshotLocked(rev)
+        lastSnapshot = finalSnapshot
         Log.d(TAG, "req=$requestId attempt=$attemptId end=${if (cancelled) "cancelled" else if (error != null) "error" else "done"} " +
             "callbacks=${callbackCounter.get()} channelKeys=$seenChannelKeys thinkingMode=$thinkingMode " +
             "answerChars=${finalSnapshot.answerText.length} reasoningChars=${finalSnapshot.reasoningText.length}")
@@ -201,18 +244,37 @@ class LiteRtStreamAdapter(
         )
     }
 
-    private fun snapshotLocked(): StructuredResponseSnapshot {
+    private fun snapshotLocked(rev: Int = revisionCounter.get()): StructuredResponseSnapshot {
+        if (channelsDirty) {
+            cachedChannels = namedChannels.mapValues { it.value.toString() }
+            channelsDirty = false
+        }
+        if (!hasPossibleTag) {
+            cachedAnswer = answerBuffer.toString()
+            cachedReasoning = reasoningBuffer.toString()
+            return StructuredResponseSnapshot(
+                requestId = requestId,
+                attemptId = attemptId,
+                revision = rev,
+                answerText = cachedAnswer,
+                reasoningText = cachedReasoning,
+                isThinkingActive = isThinkingOpen && !isCompleted.get() && !isCancelled.get(),
+                channels = cachedChannels
+            )
+        }
         val parsed = parseRawLocked()
         // Native reasoning channels take precedence over a duplicated tagged envelope.
         val reasoning = reasoningBuffer.toString().ifEmpty { parsed.thinkingText.orEmpty() }
+        cachedAnswer = parsed.finalResponseText
+        cachedReasoning = reasoning
         return StructuredResponseSnapshot(
             requestId = requestId,
             attemptId = attemptId,
-            revision = revisionCounter.get(),
-            answerText = parsed.finalResponseText,
-            reasoningText = reasoning,
+            revision = rev,
+            answerText = cachedAnswer,
+            reasoningText = cachedReasoning,
             isThinkingActive = (parsed.isThinkingActive || isThinkingOpen) && !isCompleted.get() && !isCancelled.get(),
-            channels = namedChannels.mapValues { it.value.toString() }
+            channels = cachedChannels
         )
     }
 

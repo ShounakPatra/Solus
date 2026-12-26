@@ -42,13 +42,42 @@ import java.util.Locale
 private val LOADING_MESSAGES = listOf(
     "The app may look frozen, but it's working hard behind the scenes…",
     "Mapping model weights into local memory…",
-    "Warming up on-device compute kernels…"
+    "Warming up on-device compute kernels…",
+    "Preparing your private offline engine…",
+    "Checking cached runtime shaders & graphs…",
+    "Setting up KV cache inside device RAM…",
+    "Tuning CPU/accelerator threads for this chip…",
+    "Loading tokenizer and chat template locally…",
+    "Almost ready — finalizing engine buffers…",
+    "Zero cloud servers involved — loading right on your phone…",
+    "Large quantized models take a moment on first load…",
+    "Subsequent loads are faster thanks to cached kernels…"
 )
 
 private val THINKING_FIRST_TOKEN_MESSAGES = listOf(
     "Working through your prompt for the first token…",
     "Running attention layers offline — zero cloud calls…",
-    "The app may look quiet, but your phone is crunching tokens…"
+    "The app may look quiet, but your phone is crunching tokens…",
+    "Reading your conversation context into the KV cache…",
+    "Processing system instructions and active tools…",
+    "Computing matrix multiplies on local hardware…",
+    "Weighing possible next tokens before speaking…",
+    "Prefilling prompt embeddings — first token coming up…",
+    "Still working locally — longer prompts take a few extra seconds…",
+    "Holding everything in RAM for private offline speed…",
+    "Warming the decoder path for smooth streaming…",
+    "Double-checking context before drafting a reply…",
+    "Turning your words into tokens and hidden states…",
+    "Almost there — first word takes the longest, then it flows…"
+)
+
+private val USING_TOOLS_MESSAGES = listOf(
+    "Running local tool call…",
+    "Gathering tool results before replying…",
+    "Checking tool output so the answer stays grounded…",
+    "Waiting for tool result to finish…",
+    "Combining tool data with local context…",
+    "Almost done fetching tool info…"
 )
 
 @Composable
@@ -79,7 +108,7 @@ fun AnimatedInferenceStatusBanner(
         is RequestProgress.PreparingInput -> "Preparing prompt & attachments…"
         is RequestProgress.ValidatingBackend -> "Testing hardware accelerator compatibility…"
         is RequestProgress.RecoveringOnCpu -> "GPU initialization failed; falling back safely to CPU…"
-        is RequestProgress.UsingTools -> "Running local tool call…"
+        is RequestProgress.UsingTools -> USING_TOOLS_MESSAGES[messageIdx % USING_TOOLS_MESSAGES.size]
         is RequestProgress.RetryingWithoutTools -> "Retrying answer cleanly without tool calls…"
         is RequestProgress.StoppingAfterTimeout -> "Stopping model cleanly after timeout…"
     }

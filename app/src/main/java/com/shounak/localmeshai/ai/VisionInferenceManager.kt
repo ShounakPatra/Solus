@@ -79,6 +79,7 @@ class VisionInferenceManager(context: Context) {
     @Volatile private var documentSearchDocumentIds: Set<String> = emptySet()
     private var requestsSinceLoad = 0
     private var warmupMs = 0L
+    @Volatile private var lastConversationPrefilled = false
     private var runtimeThreads = 0
     @Volatile private var activeModelDisplayName: String = ""
     @Volatile private var activeModelFormatName: String = ""
@@ -270,7 +271,8 @@ class VisionInferenceManager(context: Context) {
         var modelLease: AutoCloseable? = file?.let { com.shounak.localmeshai.utils.ModelArtifactStorage.leaseArtifact(it) }
         activeModelLease = modelLease
         try {
-            AppCacheCleaner.clearAppCache(context)
+            com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(context)
+                .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
             this@VisionInferenceManager.initialThinkingPreference = initialThinkingPreference
             this@VisionInferenceManager.warmStartLoad = warmStart
             configuredCapabilities = ModelCapabilitySnapshot(
@@ -920,7 +922,7 @@ class VisionInferenceManager(context: Context) {
             }
             val controllerAnswer = responseController.getFinalAnswer()
             val cleanResponse = when {
-                runtime == RuntimeKind.LiteRtLm -> ModelOutputSanitizer.clean(rawResponse)
+                runtime == RuntimeKind.LiteRtLm -> ModelOutputSanitizer.clean(rawResponse).ifBlank { controllerAnswer }
                 controllerAnswer.isNotBlank() -> controllerAnswer
                 rawResponse.isNotBlank() -> {
                     val sanitized = ModelOutputSanitizer.clean(rawResponse)
@@ -1147,7 +1149,8 @@ class VisionInferenceManager(context: Context) {
         configuredCapabilities = null
         liteRtConversationThinking = null
         isBeingClosed = false
-        AppCacheCleaner.clearAppCache(context)
+        com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(context)
+            .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
 
         return ShutdownResult.Success
     }
@@ -1258,6 +1261,7 @@ class VisionInferenceManager(context: Context) {
         completedLiteRtTurns = 0
         conversationHasTools = false
         conversationToolChars = 0
+        lastConversationPrefilled = false
         liteRtConversationUsed = false
         toolRecorder.clear()
         if (!toolsDisabledForLoad && settings.enabled) {
@@ -1268,13 +1272,21 @@ class VisionInferenceManager(context: Context) {
                 if (providers.isNotEmpty()) {
                     val config = com.shounak.localmeshai.ai.tools.LocalTools.conversationConfig(configBase, providers)
                     val toolChars = tools.sumOf { it.getToolDescriptionJsonString().length }
-                    val prefilled = prefillPreface
-                    return createConversationWithOptionalPrefill(engine, config, prefilled).also {
+                    val initResult = createLiteRtConversationWithOptionalPrefill(
+                        engine = engine,
+                        config = config,
+                        prefill = prefillPreface,
+                        thinkingFallback = liteRtConversationThinking,
+                        tag = TAG,
+                        shouldCancel = { stopRequested || isBeingClosed }
+                    )
+                    return initResult.conversation.also {
                         conversationHasTools = true
                         conversationToolChars = toolChars
+                        lastConversationPrefilled = initResult.prefacePrefilled
                         TtftLog.d("vision conversation.create ms=${TtftLog.elapsedMs(createStart)} tools=${tools.size} " +
                             "toolChars=$toolChars history=${base?.initialMessages?.size ?: 0} thinking=$liteRtConversationThinking " +
-                            "prefillPreface=$prefilled")
+                            "prefillPreface=${initResult.prefacePrefilled}")
                     }
                 }
             } catch (failure: Exception) {
@@ -1284,26 +1296,18 @@ class VisionInferenceManager(context: Context) {
                 Log.w(TAG, "Vision tools unavailable; using ordinary conversation", failure)
             }
         }
-        return createLiteRtConversationSafely(engine, configBase).also {
+        val initResult = createLiteRtConversationWithOptionalPrefill(
+            engine = engine,
+            config = configBase,
+            prefill = prefillPreface,
+            thinkingFallback = liteRtConversationThinking,
+            tag = TAG,
+            shouldCancel = { stopRequested || isBeingClosed }
+        )
+        return initResult.conversation.also {
+            lastConversationPrefilled = initResult.prefacePrefilled
             TtftLog.d("vision conversation.create ms=${TtftLog.elapsedMs(createStart)} tools=0 " +
-                "history=${base?.initialMessages?.size ?: 0} thinking=$liteRtConversationThinking prefillPreface=false")
-        }
-    }
-
-    /**
-     * Falls back to an ordinary (lazily prefilled) conversation if the runtime rejects preface prefill,
-     * so the optimisation can never cost the tools or the load. Also retries without thinking overrides if rejected.
-     */
-    private fun createConversationWithOptionalPrefill(engine: Engine, config: ConversationConfig, prefill: Boolean): Conversation {
-        if (!prefill) return createLiteRtConversationSafely(engine, config)
-        val thinkingConfig = config.thinkingConfig
-            ?: liteRtConversationThinking?.let { ThinkingConfig(enableThinking = it) }
-        return try {
-            createLiteRtConversationSafely(engine, config.copy(prefillPrefaceOnInit = true, thinkingConfig = thinkingConfig))
-        } catch (failure: Exception) {
-            if (failure is CancellationException || stopRequested || isBeingClosed) throw failure
-            Log.w(TAG, "LiteRT-LM preface prefill on create failed; using a lazily prefilled conversation", failure)
-            createLiteRtConversationSafely(engine, config)
+                "history=${base?.initialMessages?.size ?: 0} thinking=$liteRtConversationThinking prefillPreface=${initResult.prefacePrefilled}")
         }
     }
 
@@ -1525,16 +1529,24 @@ class VisionInferenceManager(context: Context) {
             TtftLog.d("vision engine.init ms=${TtftLog.elapsedMs(engineStart)} backend=${backend.name} threads=$runtimeThreads " +
                 "visionEncoder=$visionEncoderLoaded audioEncoder=$audioEncoderLoaded maxTokens=${runtimeContextCapacity.tokens}")
             val warmupEnabled = warmStart && RuntimeWarmup.enabled(context)
-            if (warmupEnabled) {
-                warmupMs = RuntimeWarmup.liteRt(readyEngine) { liteRtConversation = it }.coerceAtLeast(1)
-                TtftLog.d("vision warmup ms=$warmupMs")
-            }
             val initialExtraContext = ThinkingModeConfig.liteRtExtraContext(initialThinkingPreference)
             val initialConfig = if (initialExtraContext.isNotEmpty()) ConversationConfig(extraContext = initialExtraContext) else null
             toolsDisabledForLoad = false
             retryToolsNextTurn = false
             liteRtConversationThinking = initialThinkingPreference
+            val prefillStartMs = android.os.SystemClock.elapsedRealtime()
             liteRtConversation = createLiteRtConversation(initialConfig, prefillPreface = warmupEnabled)
+            if (warmupEnabled && lastConversationPrefilled) {
+                warmupMs = (android.os.SystemClock.elapsedRealtime() - prefillStartMs).coerceAtLeast(1)
+                TtftLog.d("vision warmup reused_preface_prefill=true ms=$warmupMs")
+            } else if (warmupEnabled) {
+                // Close the un-prefilled conversation first so we never hold two KV caches in RAM at once.
+                runCatching { liteRtConversation?.close() }
+                liteRtConversation = null
+                warmupMs = RuntimeWarmup.liteRt(readyEngine) { liteRtConversation = it }.coerceAtLeast(1)
+                TtftLog.d("vision warmup reused_preface_prefill=false ms=$warmupMs")
+                liteRtConversation = createLiteRtConversation(initialConfig, prefillPreface = false)
+            }
             runtime = RuntimeKind.LiteRtLm
             if (stopRequested || isBeingClosed) throw CancellationException("Model initialization cancelled")
             InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
@@ -1653,11 +1665,112 @@ class VisionInferenceManager(context: Context) {
         toolRecorder.clear()
         lastToolsRequestId = requestId
         val textSeen = java.util.concurrent.atomic.AtomicBoolean(false)
-        suspend fun attempt(attemptId: Int) = streamLiteRtLmVisionAttempt(bitmap, prompt, audioFile, audioBytes,
-            thinkingMode, preparedImageFile, extraImageFiles, requestId, attemptId, timing, onProgress, onTokensGenerated,
-            responseSnapshot, publisher, responseController, textSeen, onUpdate)
+        suspend fun attempt(
+            attemptId: Int,
+            promptOverride: String = prompt,
+            forceThinkingMode: Boolean = thinkingMode,
+            skipThinkingOverrides: Boolean = false
+        ) = streamLiteRtLmVisionAttempt(
+            bitmap, promptOverride, audioFile, audioBytes, forceThinkingMode, preparedImageFile, extraImageFiles,
+            requestId, attemptId, timing, onProgress, onTokensGenerated, responseSnapshot, publisher,
+            responseController, textSeen, skipThinkingOverrides, onUpdate
+        )
         try {
-            return attempt(1).also { completedLiteRtTurns++ }
+            val firstAnswer = attempt(1)
+            completedLiteRtTurns++
+            if (ModelOutputSanitizer.clean(firstAnswer).isNotBlank() || stopRequested || isBeingClosed) {
+                return firstAnswer
+            }
+            val usedTools = toolRecorder.snapshot()
+            if (usedTools.isNotEmpty()) {
+                Log.w(
+                    TAG,
+                    "LiteRT-LM vision finished with blank answer after ${usedTools.size} tool call(s); retrying synthesis without tools"
+                )
+                val engine = liteRtEngine
+                val retryAnswer = if (engine != null) {
+                    try {
+                        val synthesisPrompt = com.shounak.localmeshai.ai.tools.buildToolSynthesisPrompt(prompt, usedTools)
+                        onAttemptChanged?.invoke(2)
+                        responseController?.beginAttempt(2)
+                        publisher?.beginAttempt(2)
+                        val previousConversation = liteRtConversation
+                        liteRtConversation = null
+                        runCatching { previousConversation?.close() }.onFailure { t ->
+                            Log.w(TAG, "LiteRT-LM vision conversation close before synthesis retry failed", t)
+                        }
+                        val synthesisConfig = LiteRtThinkingConfig.apply(
+                            (conversationBaseConfig ?: ConversationConfig()).copy(
+                                tools = emptyList(),
+                                automaticToolCalling = false
+                            ),
+                            enabled = false
+                        )
+                        liteRtConversation = createLiteRtConversationSafely(engine, synthesisConfig)
+                        conversationHasTools = false
+                        conversationToolChars = 0
+                        retryToolsNextTurn = true
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
+                        attempt(
+                            attemptId = 2,
+                            promptOverride = synthesisPrompt,
+                            forceThinkingMode = false,
+                            skipThinkingOverrides = false
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (retryFailure: Exception) {
+                        Log.w(TAG, "LiteRT-LM vision synthesis retry failed; falling back to formatted tool results", retryFailure)
+                        ""
+                    }
+                } else {
+                    ""
+                }
+                if (stopRequested || isBeingClosed) return ""
+                if (ModelOutputSanitizer.clean(retryAnswer).isNotBlank()) {
+                    return retryAnswer
+                }
+                val fallback = com.shounak.localmeshai.ai.tools.formatToolResultFallback(usedTools)
+                if (fallback.isNotBlank()) {
+                    responseController?.appendStructured(
+                        answer = fallback,
+                        reasoning = "",
+                        isThinkingActive = false,
+                        reqId = requestId,
+                        attemptId = 2,
+                        replaceSnapshot = true
+                    )
+                    try { onUpdate(fallback) } catch (_: Throwable) {}
+                    publisher?.notifyStructuredUpdate()
+                    return fallback
+                }
+                return firstAnswer
+            }
+            val reasoningOnly = !lastLiteRtSnapshot?.reasoningText.isNullOrBlank()
+            Log.w(
+                TAG,
+                "LiteRT-LM vision finished with blank answer (reasoningOnly=$reasoningOnly); retrying once"
+            )
+            return try {
+                onAttemptChanged?.invoke(2)
+                responseController?.beginAttempt(2)
+                publisher?.beginAttempt(2)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
+                val retryAnswer = attempt(
+                    attemptId = 2,
+                    promptOverride = prompt,
+                    forceThinkingMode = if (thinkingMode && reasoningOnly) false else thinkingMode,
+                    skipThinkingOverrides = !(thinkingMode && reasoningOnly)
+                )
+                if (ModelOutputSanitizer.clean(retryAnswer).isNotBlank()) retryAnswer else firstAnswer
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (retryFailure: Exception) {
+                Log.w(TAG, "LiteRT-LM vision blank-answer retry failed", retryFailure)
+                firstAnswer
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1717,6 +1830,7 @@ class VisionInferenceManager(context: Context) {
         publisher: StreamingResponsePublisher? = null,
         responseController: InferenceResponseController? = null,
         textSeen: java.util.concurrent.atomic.AtomicBoolean,
+        skipThinkingOverrides: Boolean = false,
         onUpdate: (String) -> Unit
     ): String {
         require(bitmap?.isRecycled != true) { "Image was recycled before analysis" }
@@ -1820,17 +1934,21 @@ class VisionInferenceManager(context: Context) {
                     "toolChars=$conversationToolChars thinking=$thinkingMode conversationThinking=$liteRtConversationThinking " +
                     "turn=${completedLiteRtTurns + 1} backend=${activeBackendDisplayName.replace(' ', '_')} threads=$runtimeThreads")
                 sendStartNanos.set(TtftLog.now())
-                try {
-                    conversation.sendMessageAsync(
-                        message,
-                        adapter,
-                        requestContext,
-                        thinkingConfig = ThinkingConfig(enableThinking = thinkingMode)
-                    )
-                } catch (failure: Exception) {
-                    if (failure is CancellationException || stopRequested || isBeingClosed) throw failure
-                    Log.w(TAG, "LiteRT-LM vision sendMessageAsync rejected thinking config/extraContext; retrying without thinking overrides", failure)
+                if (skipThinkingOverrides) {
                     conversation.sendMessageAsync(message, adapter)
+                } else {
+                    try {
+                        conversation.sendMessageAsync(
+                            message,
+                            adapter,
+                            requestContext,
+                            thinkingConfig = ThinkingConfig(enableThinking = thinkingMode)
+                        )
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException || stopRequested || isBeingClosed) throw failure
+                        Log.w(TAG, "LiteRT-LM vision sendMessageAsync rejected thinking config/extraContext; retrying without thinking overrides", failure)
+                        conversation.sendMessageAsync(message, adapter)
+                    }
                 }
                 val finalSnapshot = adapter.awaitDone()
                 lastLiteRtSnapshot = finalSnapshot

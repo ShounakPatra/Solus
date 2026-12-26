@@ -15,7 +15,7 @@ data class ToolUse(val name: String, val arguments: String, val result: String)
 
 class CalculatorTool : ChatTool {
     override val name: String = "calculator"
-    override fun getToolDescriptionJsonString(): String = """{"name":"calculator","description":"Evaluate an arithmetic expression accurately.","parameters":{"type":"object","properties":{"expression":{"type":"string","description":"Arithmetic expression to evaluate"}},"required":["expression"],"additionalProperties":false}}"""
+    override fun getToolDescriptionJsonString(): String = """{"name":"calculator","description":"Evaluate arithmetic.","parameters":{"type":"object","properties":{"expression":{"type":"string","description":"Math expression"}},"required":["expression"],"additionalProperties":false}}"""
     override fun execute(paramsJsonString: String): String = try {
         val params = JSONObject(paramsJsonString)
         val expression = params.opt("expression")
@@ -26,7 +26,7 @@ class CalculatorTool : ChatTool {
 
 class CurrentDateTimeTool(private val clock: Clock? = null) : ChatTool {
     override val name: String = "get_current_datetime"
-    override fun getToolDescriptionJsonString(): String = """{"name":"get_current_datetime","description":"Get the current date and time in the device's local timezone.","parameters":{"type":"object","properties":{},"additionalProperties":false}}"""
+    override fun getToolDescriptionJsonString(): String = """{"name":"get_current_datetime","description":"Get local date/time.","parameters":{"type":"object","properties":{},"additionalProperties":false}}"""
     override fun execute(paramsJsonString: String): String {
         try { JSONObject(paramsJsonString) } catch (_: org.json.JSONException) { return "Error: Invalid JSON arguments" }
         val now = ZonedDateTime.now(clock ?: Clock.systemDefaultZone())
@@ -42,7 +42,7 @@ class WebSearchTool(
     private val isCancelled: () -> Boolean = { false }
 ) : ChatTool {
     override val name: String = "web_search"
-    override fun getToolDescriptionJsonString(): String = """{"name":"web_search","description":"Search the web to look up recent news, live data, facts, or information.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"The search query terms to find on the web"}},"required":["query"],"additionalProperties":false}}"""
+    override fun getToolDescriptionJsonString(): String = """{"name":"web_search","description":"Search the web for live info/facts.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search query"}},"required":["query"],"additionalProperties":false}}"""
     override fun execute(paramsJsonString: String): String = try {
         if (isCancelled()) "Error: cancelled"
         else {
@@ -102,4 +102,114 @@ class ToolUseRecorder(private val maxCallsPerRequest: Int = MAX_CALLS_PER_REQUES
         const val MAX_CALLS_PER_REQUEST = 12
         const val CALL_LIMIT_RESULT = "Error: Tool call limit reached for this answer. Do not call more tools; answer with the results you already have."
     }
+}
+
+/**
+ * Builds a compact, tool-free follow-up prompt so small quantized models that stop early
+ * after a tool call can synthesize a direct final answer without re-running tools.
+ */
+fun buildToolSynthesisPrompt(
+    userPrompt: String,
+    uses: List<ToolUse>,
+    maxTotalChars: Int = 2_600
+): String {
+    val cleanUserPrompt = userPrompt.trim().take(600)
+    val resultsBlock = buildString {
+        var remaining = maxTotalChars.coerceAtLeast(200)
+        for (use in uses) {
+            if (remaining <= 0) break
+            val header = "[${use.name}]\n"
+            val perResultLimit = (remaining - header.length).coerceAtMost(1_400)
+            if (perResultLimit <= 20) break
+            val compactResult = use.result.trim().let { raw ->
+                if (raw.length <= perResultLimit) raw
+                else raw.take(perResultLimit - 1).trimEnd() + "…"
+            }
+            if (compactResult.isBlank()) continue
+            append(header)
+            append(compactResult)
+            append("\n\n")
+            remaining -= header.length + compactResult.length + 2
+        }
+    }.trim()
+    return buildString {
+        append("Using the tool results below, provide a concise, direct final answer to the user's request. Do not call any tools.")
+        if (cleanUserPrompt.isNotBlank()) {
+            append("\n\nUser request: ")
+            append(cleanUserPrompt)
+        }
+        if (resultsBlock.isNotBlank()) {
+            append("\n\nTool results:\n")
+            append(resultsBlock)
+        }
+    }
+}
+
+/**
+ * Formats already-executed tool outputs as readable Markdown so the user never hits
+ * a dead-end "finished without an answer" error when a model fails to synthesize prose.
+ */
+fun formatToolResultFallback(uses: List<ToolUse>): String {
+    if (uses.isEmpty()) return ""
+    val sections = mutableListOf<String>()
+    for (use in uses) {
+        val raw = use.result.trim()
+        if (raw.isBlank() || raw == "Error: cancelled" || raw == ToolUseRecorder.CALL_LIMIT_RESULT) continue
+        if (use.name == "web_search" && raw.startsWith("{")) {
+            val formatted = runCatching { formatWebSearchFallback(raw) }.getOrNull()
+            if (!formatted.isNullOrBlank()) {
+                sections.add(formatted)
+                continue
+            }
+        }
+        if (raw.startsWith("Error:")) {
+            sections.add("I ran **${use.name}**, but it returned an error: ${raw.removePrefix("Error:").trim()}")
+        } else {
+            val preview = if (raw.length <= 1_800) raw else raw.take(1_799).trimEnd() + "…"
+            sections.add("**${use.name}:**\n$preview")
+        }
+    }
+    return sections.joinToString("\n\n")
+}
+
+private fun formatWebSearchFallback(json: String): String {
+    val root = JSONObject(json)
+    val query = root.optString("query").trim()
+    val note = root.optString("note").trim()
+    val results = root.optJSONArray("results")
+    if (results == null || results.length() == 0) {
+        val base = if (query.isNotBlank()) {
+            "No web search results found for \"$query\"."
+        } else {
+            "No web search results found."
+        }
+        return if (note.isNotBlank()) "$base\n\n$note" else base
+    }
+    return buildString {
+        if (query.isNotBlank()) {
+            append("Here are the web search results for \"$query\":\n\n")
+        } else {
+            append("Here are the web search results:\n\n")
+        }
+        val count = results.length().coerceAtMost(6)
+        for (i in 0 until count) {
+            val item = results.optJSONObject(i) ?: continue
+            val title = item.optString("title").trim().ifBlank { "Result ${i + 1}" }
+            val snippet = item.optString("snippet").trim()
+            val url = item.optString("url").trim()
+            val isSafeUrl = url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+            if (isSafeUrl) {
+                append("${i + 1}. **[$title]($url)**\n")
+            } else {
+                append("${i + 1}. **$title**\n")
+            }
+            if (snippet.isNotBlank()) {
+                append("   $snippet\n")
+            }
+            if (i < count - 1) append("\n")
+        }
+        if (note.isNotBlank()) {
+            append("\nNote: $note")
+        }
+    }.trimEnd()
 }

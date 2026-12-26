@@ -919,7 +919,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     ioMutex.withLock {
                         // A newer init has been requested or cancelled; drop this one silently.
                         if (myGen != initGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) return@withLock
-                        AppCacheCleaner.clearAppCache(getApplication())
+                        com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(getApplication())
+                            .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
                         try {
                             inferenceManager.initialize(
                                 modelPath = path,

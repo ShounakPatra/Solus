@@ -42,6 +42,8 @@ class ToolSkillPersistenceTest {
         val current = AppSettingsData(enabledToolSkills = setOf("calculator", skill.id), customToolSkills = CustomSkillCodec.encode(listOf(skill)))
         assertEquals(current, PortableSettings.decode(PortableSettings.encode(current), AppSettingsData()))
         assertEquals(current, PortableSettings.decode(JSONObject(), current))
+        assertFalse(AppSettingsData().enableToolCalling)
+        assertTrue(AppSettingsData().enabledToolSkills.isEmpty())
         assertFalse(AppSettingsData().enabledToolSkills.contains("query_wikipedia"))
         assertEquals(skill, CustomSkillCodec.decode(current.customToolSkills).single())
         assertThrows(Exception::class.java) { CustomSkillCodec.encode(listOf(skill, skill)) }
