@@ -3634,10 +3634,12 @@ fun ModelItem(
                             ggufDiagError = null
                             ggufDiagJob = diagScope.launch {
                                 try {
-                                    val rep = if (model.bundle != null) {
-                                        GgufDiagnosticRunner.runDiagnostics(context, model.bundle)
-                                    } else {
-                                        GgufDiagnosticRunner.runDiagnostics(context, model.localPath!!)
+                                    val rep = com.shounak.localmeshai.ai.BenchmarkAdmission.run(model.id) {
+                                        if (model.bundle != null) {
+                                            GgufDiagnosticRunner.runDiagnostics(context, model.bundle)
+                                        } else {
+                                            GgufDiagnosticRunner.runDiagnostics(context, model.localPath!!)
+                                        }
                                     }
                                     ggufDiagReport = rep
                                 } catch (ce: CancellationException) {

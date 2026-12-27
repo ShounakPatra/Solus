@@ -3123,15 +3123,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val temporaryId = _currentSessionId.value.takeIf { _temporaryChat.value }
         val token = coordinatorToken
         ModelRuntimeCoordinator.shutdownScope.launch {
+            var canUnregister = false
             try {
-                kotlinx.coroutines.withTimeout(10_000L) {
-                    releaseJob?.join()
-                }
-                if (lastShutdownResult?.isSuccess == true && temporaryId != null) {
+                val joinOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob, timeoutMs = 30_000L)
+                canUnregister = joinOk && lastShutdownResult?.isSuccess != false
+                if (joinOk && lastShutdownResult?.isSuccess == true && temporaryId != null) {
                     com.shounak.localmeshai.features.TemporaryChatFiles.discard(temporaryAttachments.getSessionAttachmentsDir(com.shounak.localmeshai.data.ChatKind.Vision, temporaryId))
                 }
             } finally {
-                if (token != null) {
+                if (canUnregister && token != null) {
                     ModelRuntimeCoordinator.unregister(ModelRuntimeOwner.Vision, token)
                 }
                 coordinatorToken = null

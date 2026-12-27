@@ -14,6 +14,7 @@ import com.shounak.localmeshai.rag.embedding.UniversalSemanticEmbeddingEngine
 import com.shounak.localmeshai.utils.ActiveInputFiles
 import com.shounak.localmeshai.utils.ModelRuntimeCoordinator
 import com.shounak.localmeshai.utils.ModelRuntimeOwner
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -263,6 +264,7 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
     @Volatile private var activeChatModelIdProvider: (() -> String)? = null
     @Volatile private var markUiDirtyCallback: (() -> Unit)? = null
     @Volatile private var loadedApiModelId: String = ""
+    @Volatile private var loadedApiModelPath: String = ""
     @Volatile private var cachedEmbeddingEngine: SemanticEmbeddingEngine? = null
 
     private val imageGenerationModelIds = setOf(
@@ -292,6 +294,68 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
         attachedChatManager = manager
         activeChatModelIdProvider = activeModelIdProvider
         markUiDirtyCallback = markUiConversationDirty
+        val orphaned = synchronized(this) { fallbackChatManager }
+        if (orphaned != null) {
+            ModelRuntimeCoordinator.shutdownScope.launch {
+                releaseFallbackChatRuntime()
+            }
+        }
+    }
+
+    private fun fallbackMatches(modelId: String?, candidatePaths: Collection<String>): Boolean {
+        if (modelId.isNullOrBlank() && candidatePaths.isEmpty()) return true
+        val apiId = loadedApiModelId
+        val apiPath = loadedApiModelPath
+        if (!modelId.isNullOrBlank() && (apiId == modelId || apiPath == modelId)) return true
+        if (apiPath.isBlank()) return false
+        return candidatePaths.any { candidate ->
+            candidate.isNotBlank() && runCatching {
+                val pA = java.io.File(apiPath).canonicalFile.toPath().normalize()
+                val pB = java.io.File(candidate).canonicalFile.toPath().normalize()
+                pA == pB || pA.startsWith(pB) || pB.startsWith(pA)
+            }.getOrElse {
+                val normA = apiPath.replace('\\', '/').trimEnd('/')
+                val normB = candidate.replace('\\', '/').trimEnd('/')
+                normA == normB || normA.startsWith("$normB/") || normB.startsWith("$normA/")
+            }
+        }
+    }
+
+    internal fun isFallbackModelOrPathActive(
+        modelId: String?,
+        candidatePaths: Collection<String> = emptyList()
+    ): Boolean {
+        val manager = synchronized(this) { fallbackChatManager } ?: return false
+        if (!manager.isReady && loadedApiModelId.isBlank() && loadedApiModelPath.isBlank()) return false
+        return fallbackMatches(modelId, candidatePaths)
+    }
+
+    internal suspend fun releaseFallbackChatRuntime(
+        modelId: String? = null,
+        candidatePaths: Collection<String> = emptyList()
+    ): ShutdownResult {
+        val existing = synchronized(this) { fallbackChatManager } ?: return ShutdownResult.Success
+        if (!fallbackMatches(modelId, candidatePaths)) return ShutdownResult.Success
+        existing.cancelGeneration()
+        return inferenceMutex.withLock {
+            val current = synchronized(this) { fallbackChatManager } ?: return@withLock ShutdownResult.Success
+            if (!fallbackMatches(modelId, candidatePaths)) return@withLock ShutdownResult.Success
+            val res = try {
+                current.close()
+            } catch (t: Throwable) {
+                ShutdownResult.Failed(t)
+            }
+            if (res.isSuccess) {
+                synchronized(this) {
+                    if (fallbackChatManager === current) {
+                        fallbackChatManager = null
+                        loadedApiModelId = ""
+                        loadedApiModelPath = ""
+                    }
+                }
+            }
+            res
+        }
     }
 
     fun updateAvailableModels(models: List<ModelInfo>) {
@@ -432,6 +496,8 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
                             errorStatusCode = 500
                         )
                     }
+                    loadedApiModelId = targetModel.id
+                    loadedApiModelPath = path
                     manager.initialize(
                         modelPath = path,
                         modelId = targetModel.id,
@@ -442,7 +508,6 @@ object SharedRequestCoordinator : LocalApiInferenceDelegate {
                         bundle = targetModel.bundle,
                         initialThinkingPreference = false
                     )
-                    loadedApiModelId = targetModel.id
                 }
 
                 // Isolate API turn from interactive UI conversation state.

@@ -285,13 +285,16 @@ object ModelRuntimeCoordinator {
     fun isModelOrPathActive(
         modelId: String?,
         candidatePaths: Collection<String> = emptyList()
-    ): Boolean = synchronized(lock) {
-        val activeReg = activeOwner?.let { registrations[it] }
-        val toInspect = buildList {
-            if (activeReg != null) add(activeReg)
-            registrations.values.forEach { if (it !== activeReg) add(it) }
+    ): Boolean {
+        val registeredActive = synchronized(lock) {
+            val activeReg = activeOwner?.let { registrations[it] }
+            val toInspect = buildList {
+                if (activeReg != null) add(activeReg)
+                registrations.values.forEach { if (it !== activeReg) add(it) }
+            }
+            toInspect.any { reg -> matchesTarget(reg, modelId, candidatePaths) }
         }
-        toInspect.any { reg -> matchesTarget(reg, modelId, candidatePaths) }
+        return registeredActive || com.shounak.localmeshai.ai.SharedRequestCoordinator.isFallbackModelOrPathActive(modelId, candidatePaths)
     }
 
     private fun pathsOverlap(pathA: String, pathB: String): Boolean {
@@ -342,7 +345,8 @@ object ModelRuntimeCoordinator {
                 .filter { (_, reg) -> matchesTarget(reg, modelId, candidatePaths) }
                 .map { it.key to it.value }
         }
-        if (matchingBeforeLock.isEmpty()) {
+        val fallbackActiveBefore = com.shounak.localmeshai.ai.SharedRequestCoordinator.isFallbackModelOrPathActive(modelId, candidatePaths)
+        if (matchingBeforeLock.isEmpty() && !fallbackActiveBefore) {
             return@withContext ShutdownResult.Success
         }
 
@@ -354,10 +358,6 @@ object ModelRuntimeCoordinator {
                     .filter { (_, reg) -> matchesTarget(reg, modelId, candidatePaths) }
                     .map { it.key to it.value }
             }
-            if (targets.isEmpty()) {
-                return@withLock ShutdownResult.Success
-            }
-
             val callbacksToFire = mutableListOf<Pair<((RegistrationToken) -> Unit), RegistrationToken>>()
             var aggregateResult: ShutdownResult = ShutdownResult.Success
 
@@ -385,6 +385,15 @@ object ModelRuntimeCoordinator {
                 }
             }
 
+            if (com.shounak.localmeshai.ai.SharedRequestCoordinator.isFallbackModelOrPathActive(modelId, candidatePaths)) {
+                val fallbackRes = withTimeoutOrNull(25_000L) {
+                    com.shounak.localmeshai.ai.SharedRequestCoordinator.releaseFallbackChatRuntime(modelId, candidatePaths)
+                } ?: ShutdownResult.TimedOut
+                if (fallbackRes !is ShutdownResult.Success && fallbackRes !is ShutdownResult.StaleNoOp && aggregateResult is ShutdownResult.Success) {
+                    aggregateResult = fallbackRes
+                }
+            }
+
             callbacksToFire.forEach { (cb, tok) -> cb.invoke(tok) }
             aggregateResult
         }
@@ -399,7 +408,9 @@ object ModelRuntimeCoordinator {
                 .filter { (owner, _) -> excludingOwner == null || owner != excludingOwner }
                 .map { it.value }
         }
-        if (targets.isEmpty()) {
+        val shouldReleaseFallback = excludingOwner == null || excludingOwner != ModelRuntimeOwner.Chat
+        val fallbackActiveBefore = shouldReleaseFallback && com.shounak.localmeshai.ai.SharedRequestCoordinator.isFallbackModelOrPathActive(null)
+        if (targets.isEmpty() && !fallbackActiveBefore) {
             return@withContext ShutdownResult.Success
         }
         targets.forEach { it.stop() }
@@ -424,6 +435,15 @@ object ModelRuntimeCoordinator {
                     }
                 } else {
                     target.onReleased?.let { cb -> callbacksToFire.add(cb to target.token) }
+                }
+            }
+
+            if (shouldReleaseFallback && com.shounak.localmeshai.ai.SharedRequestCoordinator.isFallbackModelOrPathActive(null)) {
+                val fallbackRes = withTimeoutOrNull(25_000L) {
+                    com.shounak.localmeshai.ai.SharedRequestCoordinator.releaseFallbackChatRuntime()
+                } ?: ShutdownResult.TimedOut
+                if (fallbackRes !is ShutdownResult.Success && fallbackRes !is ShutdownResult.StaleNoOp && aggregateResult is ShutdownResult.Success) {
+                    aggregateResult = fallbackRes
                 }
             }
 

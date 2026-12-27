@@ -82,6 +82,7 @@ class BundleBenchmarkAndDiagnosticRegressionTest {
         val initBundleCallCount = AtomicInteger(0)
         val freedHandles = mutableListOf<Long>()
         val generateCount = AtomicInteger(0)
+        var cancelDuringGenerate: Boolean = false
 
         override fun isAvailable(): Boolean = true
         override fun getLastError(): String? = null
@@ -142,6 +143,9 @@ class BundleBenchmarkAndDiagnosticRegressionTest {
             callback: LlamaTokenCallback
         ): Int {
             generateCount.incrementAndGet()
+            if (cancelDuringGenerate) {
+                throw CancellationException("Cancelled during diagnostic prompt")
+            }
             callback.onFirstToken()
             callback.onToken("Diagnostic token output.")
             callback.onMetrics(50L, 100L, 4)
@@ -391,5 +395,56 @@ class BundleBenchmarkAndDiagnosticRegressionTest {
             report.initSuccess == false || report.inspectionValid == false
         )
         assertEquals("Bridge init should not have succeeded", 0, bridge.initBundleCallCount.get())
+    }
+
+    @Test
+    fun diagnosticRunnerBundleOverload_closesEngineAndReleasesLeaseOnCancellation() = runBlocking {
+        val context = createFakeContext()
+        val bridge = TestNativeBridge().apply { cancelDuringGenerate = true }
+        val ggufBytes = ByteArray(1024) { 0x11 }.apply {
+            this[0] = 'G'.code.toByte()
+            this[1] = 'G'.code.toByte()
+            this[2] = 'U'.code.toByte()
+            this[3] = 'F'.code.toByte()
+            this[4] = 3
+            this[5] = 0
+            this[6] = 0
+            this[7] = 0
+        }
+        val modelFile = tempFolder.newFile("cancel_diag.gguf").apply { writeBytes(ggufBytes) }
+        val bundle = ModelBundle(
+            id = "custom_text_cancel_diag",
+            displayName = "Cancel Diag Model",
+            mainArtifacts = listOf(
+                ModelArtifact(
+                    role = ArtifactRole.Main,
+                    displayName = modelFile.name,
+                    source = ArtifactSource.AppManaged(modelFile.absolutePath),
+                    sizeBytes = modelFile.length(),
+                    lastModified = modelFile.lastModified()
+                )
+            )
+        )
+
+        var threwCancel = false
+        try {
+            GgufDiagnosticRunner.runDiagnostics(
+                context = context,
+                bundle = bundle,
+                threads = 4,
+                contextWindow = 2048,
+                prompts = listOf("Hello cancel test"),
+                customNativeBridge = bridge
+            )
+        } catch (_: CancellationException) {
+            threwCancel = true
+        }
+
+        assertTrue("CancellationException must propagate to caller", threwCancel)
+        assertTrue("Model handle must be freed even when diagnostics are cancelled", bridge.freedHandles.contains(2002L))
+        assertFalse(
+            "Artifact lease must be released even when diagnostics are cancelled",
+            com.shounak.localmeshai.utils.ModelArtifactStorage.isArtifactLeased(modelFile)
+        )
     }
 }

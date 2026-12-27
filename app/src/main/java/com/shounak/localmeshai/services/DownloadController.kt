@@ -524,7 +524,7 @@ class DownloadController(
                 // Delete published model
                 val deleted = downloader.artifactStorage.deleteModel(modelId)
                 if (!deleted) {
-                    throw IllegalStateException("Cannot remove model $modelId: deletion refused because files remain leased")
+                    throw IllegalStateException("Cannot remove model $modelId: deletion refused because files remain leased. Close any running diagnostic/benchmark or restart Solus to finish removal.")
                 }
 
                 val resetSnapshot = DownloadSnapshot(
