@@ -139,7 +139,81 @@ static std::map<std::pair<std::string, int>, std::vector<ProbePositionRecord>> g
 
 static std::mutex g_log_mutex;
 static std::string g_last_error_log;
+static std::vector<std::string> g_load_error_lines;
 static std::vector<std::string> g_recent_logs;
+
+static bool is_generic_load_wrapper(const std::string & msg) {
+    return msg.find("llama_model_load_from_file_impl: failed to load model") != std::string::npos ||
+           msg == "llama_model_load: failed to load model" ||
+           msg.find("failed to load model from ") != std::string::npos;
+}
+
+static bool is_deterministic_load_error(const std::vector<std::string> & errors) {
+    for (const auto & msg : errors) {
+        if (msg.find("unknown model architecture") != std::string::npos ||
+            (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) ||
+            msg.find("key not found in model") != std::string::npos ||
+            msg.find("invalid magic") != std::string::npos ||
+            msg.find("bad magic") != std::string::npos ||
+            msg.find("wrong version") != std::string::npos ||
+            msg.find("unsupported tensor type") != std::string::npos ||
+            msg.find("invalid tensor") != std::string::npos ||
+            msg.find("corrupt") != std::string::npos ||
+            msg.find("truncated") != std::string::npos ||
+            msg.find("not a valid GGUF") != std::string::npos ||
+            msg.find("failed to load GGUF split") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::pair<int, std::string> classify_load_failure(const std::vector<std::string> & errors, const std::string & fallback) {
+    std::string best;
+    for (const auto & msg : errors) {
+        if (!is_generic_load_wrapper(msg) && !msg.empty()) {
+            best = msg;
+            if (msg.find("unknown model architecture") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    msg + " — this model requires a newer Solus / llama.cpp build." };
+            }
+            if (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Missing required GGUF tensor (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("key not found in model") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Missing required GGUF metadata (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("failed to load GGUF split") != std::string::npos) {
+                return { SOLUS_FAILURE_UNKNOWN,
+                    "Incomplete multi-part GGUF (" + msg + ") — one or more shard files are missing or unreadable." };
+            }
+            if (msg.find("invalid magic") != std::string::npos ||
+                msg.find("bad magic") != std::string::npos ||
+                msg.find("wrong version") != std::string::npos ||
+                msg.find("corrupt") != std::string::npos ||
+                msg.find("truncated") != std::string::npos ||
+                msg.find("not a valid GGUF") != std::string::npos) {
+                return { SOLUS_FAILURE_UNKNOWN,
+                    "Corrupt or invalid GGUF file (" + msg + ") — re-download or verify SHA-256." };
+            }
+            if (msg.find("unsupported tensor type") != std::string::npos ||
+                msg.find("unknown type") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Unsupported GGUF quantization/tensor type (" + msg + ") — try a standard Q4_K_M or Q8_0 quant." };
+            }
+            if (msg.find("out of memory") != std::string::npos ||
+                msg.find("failed to allocate") != std::string::npos ||
+                msg.find("bad_alloc") != std::string::npos ||
+                msg.find("VK_ERROR_OUT_OF_DEVICE_MEMORY") != std::string::npos) {
+                return { SOLUS_FAILURE_OUT_OF_MEMORY, msg };
+            }
+        }
+    }
+    if (!best.empty()) return { SOLUS_FAILURE_UNKNOWN, best };
+    return { SOLUS_FAILURE_UNKNOWN, fallback.empty() ? "Unsupported architecture or invalid GGUF model files" : fallback };
+}
 
 static void set_last_failure(int category, int code, const std::string & detail = "") {
     g_last_failure_category.store(category, std::memory_order_release);
@@ -179,12 +253,12 @@ static void llama_jni_log_callback(enum ggml_log_level level, const char * text,
         msg.pop_back();
     }
     if (!msg.empty()) {
-        if (level == GGML_LOG_LEVEL_ERROR || msg.find("error") != std::string::npos || msg.find("failed") != std::string::npos) {
-            const bool isGenericLoadWrapper =
-                msg.find("llama_model_load_from_file_impl: failed to load model") != std::string::npos ||
-                msg == "llama_model_load: failed to load model";
-            if (!isGenericLoadWrapper || g_last_error_log.empty()) {
+        if (level == GGML_LOG_LEVEL_ERROR || msg.find("error") != std::string::npos || msg.find("failed") != std::string::npos || msg.find("unknown model architecture") != std::string::npos || msg.find("not found") != std::string::npos) {
+            if (!is_generic_load_wrapper(msg) || g_last_error_log.empty()) {
                 g_last_error_log = msg;
+            }
+            if (g_load_error_lines.size() < 40) {
+                g_load_error_lines.push_back(msg);
             }
         }
         if (g_recent_logs.size() >= 60) {
@@ -1474,6 +1548,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     {
         std::lock_guard<std::mutex> lock(g_log_mutex);
         g_last_error_log.clear();
+        g_load_error_lines.clear();
     }
 
     int requested_backend = backend;
@@ -1529,6 +1604,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         }
     };
 
+    auto has_deterministic_failure = [&]() -> bool {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        return is_deterministic_load_error(g_load_error_lines);
+    };
+
     TRACE_BEGIN("model_loading");
     llama_model * model = load_model_helper(mparams);
 
@@ -1539,13 +1619,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         return 0;
     }
 
-    if (!model && mparams.load_mode == LLAMA_LOAD_MODE_MMAP) {
+    if (!model && mparams.load_mode == LLAMA_LOAD_MODE_MMAP && !has_deterministic_failure()) {
         mparams.load_mode = LLAMA_LOAD_MODE_NONE;
         model = load_model_helper(mparams);
     }
 
-    // Vulkan fallback to CPU if model loading failed on GPU
-    if (!model && mparams.n_gpu_layers > 0) {
+    // Vulkan fallback to CPU if model loading failed on GPU (skip pointless retries on deterministic schema/file errors)
+    if (!model && mparams.n_gpu_layers > 0 && !has_deterministic_failure()) {
         configure_cpu_backend_params(mparams, cparams);
         holder->gpu_devices_storage.clear();
         effective_gpu_layers = 0;
@@ -1553,7 +1633,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         holder->requested_backend = SOLUS_BACKEND_CPU;
         mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
         model = load_model_helper(mparams);
-        if (!model) {
+        if (!model && !has_deterministic_failure()) {
             mparams.load_mode = LLAMA_LOAD_MODE_NONE;
             model = load_model_helper(mparams);
         }
@@ -1561,12 +1641,17 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     TRACE_END();
 
     if (!model) {
-        std::string err_detail;
+        std::vector<std::string> errors_copy;
+        std::string last_err;
         {
             std::lock_guard<std::mutex> lock(g_log_mutex);
-            err_detail = g_last_error_log.empty() ? "Unsupported architecture or invalid GGUF model files" : g_last_error_log;
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
         }
-        set_last_failure(SOLUS_FAILURE_UNKNOWN, -1, err_detail);
+        const auto classified = classify_load_failure(errors_copy, last_err);
+        const int fail_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                              (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -1;
+        set_last_failure(classified.first, fail_code, classified.second);
         return 0;
     }
 

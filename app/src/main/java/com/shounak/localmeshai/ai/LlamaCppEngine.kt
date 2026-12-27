@@ -1102,6 +1102,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             if (!nativeBridge.isAvailable()) {
                 throw IllegalStateException("Native library libsolus_llama.so is not available on this device/ABI")
             }
+            validateGgufFilesBeforeLoad(modelPaths)
             handle = AppTrace.section("cpu_gpu_loading") {
                 NativeBreadcrumbStore.withBreadcrumb(
                     context = context,
@@ -1129,7 +1130,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 val cat = nativeBridge.getLastFailureCategory()
                 val code = nativeBridge.getLastFailureCode()
                 val nativeErr = nativeBridge.getLastError()?.takeIf { it.isNotBlank() } ?: "unknown native loader failure"
-                if (cat == "UserStopped" || nativeErr.contains("cancelled", ignoreCase = true) || nativeErr.contains("user", ignoreCase = true)) {
+                if (cat == "UserStopped" || nativeErr.contains("cancelled", ignoreCase = true) || nativeErr.contains("canceled", ignoreCase = true)) {
                     throw CancellationException("Model loading cancelled: $nativeErr")
                 }
                 val suffix = if (!cat.isNullOrBlank()) " [$cat:$code]" else ""
@@ -1568,6 +1569,31 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             null
         } finally {
             synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    private fun validateGgufFilesBeforeLoad(modelPaths: List<String>) {
+        if (modelPaths.isEmpty()) {
+            throw IllegalStateException("Corrupt or invalid GGUF file: no model files provided.")
+        }
+        modelPaths.forEachIndexed { idx, path ->
+            val file = File(path)
+            if (!file.isFile) {
+                if (modelPaths.size > 1) {
+                    throw IllegalStateException("Incomplete multi-part GGUF: shard ${idx + 1}/${modelPaths.size} missing (${file.name}).")
+                }
+                throw IllegalStateException("Corrupt or invalid GGUF file: model file not found (${file.name}).")
+            }
+            if (file.length() < 24L) {
+                throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' is truncated (${file.length()} bytes).")
+            }
+            val header = ByteArray(4)
+            val readCount = java.io.FileInputStream(file).use { it.read(header) }
+            if (readCount != 4 || header[0] != 'G'.code.toByte() || header[1] != 'G'.code.toByte() ||
+                header[2] != 'U'.code.toByte() || header[3] != 'F'.code.toByte()
+            ) {
+                throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' does not start with a valid GGUF header.")
+            }
         }
     }
 

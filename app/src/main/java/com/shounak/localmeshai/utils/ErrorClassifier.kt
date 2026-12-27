@@ -123,6 +123,24 @@ object ErrorClassifier {
                 message = rawError,
                 suggestion = "This model needs a supported architecture or export. A memory override cannot add runtime support."
             )
+            lower.contains("unknown model architecture") ||
+                lower.contains("unsupported gguf architecture") ||
+                lower.contains("missing required gguf tensor") ||
+                lower.contains("missing required gguf metadata") ||
+                lower.contains("newer or incompatible gguf layout") ||
+                lower.contains("unsupported gguf quantization") -> ClassifiedError(
+                category = ErrorCategory.RuntimeUnsupported,
+                headline = "Unsupported GGUF format",
+                message = rawError,
+                suggestion = "This GGUF requires a newer Solus / llama.cpp build or a standard quant (e.g. Q4_K_M / Q8_0). Try a different export or update Solus."
+            )
+            lower.contains("incomplete multi-part gguf") ||
+                lower.contains("corrupt or invalid gguf") -> ClassifiedError(
+                category = ErrorCategory.InvalidFormat,
+                headline = "Invalid or incomplete GGUF",
+                message = rawError,
+                suggestion = "Verify all shard files are downloaded completely, then re-download or check the file's SHA-256."
+            )
             lower.startsWith("memory estimate:") -> ClassifiedError(
                 category = ErrorCategory.MemoryEstimate,
                 headline = "Memory estimate warning",
@@ -508,6 +526,34 @@ object ErrorClassifier {
                 summary = "The operation stopped due to limited device storage or a missing model file${modelClause}.",
                 recommendation = "Free internal storage or verify the model files are downloaded intact before retrying.",
                 categoryBadge = "ENVIRONMENT",
+                isReportableBug = false
+            )
+        }
+
+        val isUnsupportedOrInvalidGguf = lower.contains("unknown model architecture") ||
+            lower.contains("unsupported gguf architecture") ||
+            lower.contains("missing required gguf tensor") ||
+            lower.contains("missing required gguf metadata") ||
+            lower.contains("newer or incompatible gguf layout") ||
+            lower.contains("unsupported gguf quantization") ||
+            lower.contains("incomplete multi-part gguf") ||
+            lower.contains("corrupt or invalid gguf")
+        if (isUnsupportedOrInvalidGguf) {
+            val isCorruptOrIncomplete = lower.contains("incomplete multi-part gguf") ||
+                lower.contains("corrupt or invalid gguf")
+            return CrashExplanation(
+                headline = if (isCorruptOrIncomplete) "Invalid or Incomplete GGUF" else "Unsupported GGUF Format",
+                summary = if (isCorruptOrIncomplete) {
+                    "The model file${modelClause} is truncated, corrupted, or missing one or more shard files."
+                } else {
+                    "This GGUF model${modelClause} uses an architecture, tensor layout, or quantization not supported by this Solus build."
+                },
+                recommendation = if (isCorruptOrIncomplete) {
+                    "Verify all shard files are downloaded completely, then re-download or check the file's SHA-256."
+                } else {
+                    "Try a standard Q4_K_M / Q8_0 GGUF export or update Solus to a newer llama.cpp runtime."
+                },
+                categoryBadge = if (isCorruptOrIncomplete) "INVALID FORMAT" else "UNSUPPORTED FORMAT",
                 isReportableBug = false
             )
         }
