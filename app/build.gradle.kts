@@ -98,9 +98,14 @@ android {
         buildConfigField("boolean", "QNN_SDK_CONFIGURED", "${hasQnnSdk || hasHexagonSdk}")
         buildConfigField("boolean", "NEUROPILOT_SDK_CONFIGURED", "$hasNeuropilotSdk")
 
+        val requestedAbis = (providers.gradleProperty("solusAbi").orNull ?: "arm64-v8a")
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf("arm64-v8a") }
         ndk {
             abiFilters.clear()
-            abiFilters.add("arm64-v8a")
+            abiFilters.addAll(requestedAbis)
         }
 
         externalNativeBuild {
@@ -248,14 +253,16 @@ android {
                 "**/libtensorflowlite_jni.so",
                 "**/libtensorflowlite_gpu_jni.so"
             )
-            excludes += listOf(
-                "**/x86/**",
-                "**/x86_64/**",
-                "**/armeabi-v7a/**",
-                "**/armeabi/**",
-                "**/mips/**",
-                "**/mips64/**"
-            )
+            val packagedAbis = (providers.gradleProperty("solusAbi").orNull ?: "arm64-v8a")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf("arm64-v8a") }
+                .toSet()
+            val allExcludedAbis = listOf("arm64-v8a", "x86", "x86_64", "armeabi-v7a", "armeabi", "mips", "mips64")
+            excludes += allExcludedAbis
+                .filter { it !in packagedAbis }
+                .map { "**/$it/**" }
         }
     }
 }
@@ -419,7 +426,14 @@ if (hasNeuropilotSdk) {
         ?.let { android.sourceSets.getByName("npu").jniLibs.directories += it.absolutePath }
 }
 val buildCandleAndroid = tasks.register<Exec>("buildCandleAndroid") {
+    val candleTargetAbis = (providers.gradleProperty("solusAbi").orNull ?: "arm64-v8a")
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .ifEmpty { listOf("arm64-v8a") }
+        .joinToString(",")
     workingDir(rootDir)
+    inputs.property("solusTargetAbis", candleTargetAbis)
     inputs.dir("src/main/rust/src")
     inputs.dir("src/main/rust/solus-rag-rs/src")
     inputs.file("src/main/rust/solus-rag-rs/Cargo.toml")
@@ -437,6 +451,7 @@ val buildCandleAndroid = tasks.register<Exec>("buildCandleAndroid") {
             rootProject.file("tools/build-candle.ps1").absolutePath, "-NdkPath", ndkPath,
             "-OutputDirectory", candleJniDirectory.get().asFile.absolutePath)
     } else {
+        environment("SOLUS_TARGET_ABIS", candleTargetAbis)
         commandLine("bash", rootProject.file("tools/build-candle.sh").absolutePath,
             ndkPath, candleJniDirectory.get().asFile.absolutePath)
     }
