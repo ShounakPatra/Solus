@@ -504,7 +504,9 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             if (t is java.util.concurrent.CancellationException || t is InterruptedException) {
                 throw CancellationException(cancelMessage, t)
             }
-            if (cancelled || !isCoroutineActive) {
+            if (cancelled || !isCoroutineActive ||
+                t.message?.contains("exiting due to terminate flag", ignoreCase = true) == true
+            ) {
                 throw CancellationException(cancelMessage, t)
             }
             throw t

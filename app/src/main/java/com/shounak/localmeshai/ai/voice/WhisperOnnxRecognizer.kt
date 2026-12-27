@@ -276,7 +276,9 @@ class WhisperOnnxRecognizer(
                 closeQuietly(melTensor)
             }
         } catch (t: Throwable) {
-            if (cancelFlag.get() || t is CancellationException) {
+            if (cancelFlag.get() || t is CancellationException ||
+                t.message?.contains("exiting due to terminate flag", ignoreCase = true) == true
+            ) {
                 throw CancellationException("Transcription cancelled")
             }
             Log.e(TAG, "Whisper ONNX transcription failed: ${t.message}", t)
