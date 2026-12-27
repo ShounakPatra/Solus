@@ -1587,12 +1587,19 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             if (file.length() < 24L) {
                 throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' is truncated (${file.length()} bytes).")
             }
-            val header = ByteArray(4)
+            val header = ByteArray(8)
             val readCount = java.io.FileInputStream(file).use { it.read(header) }
-            if (readCount != 4 || header[0] != 'G'.code.toByte() || header[1] != 'G'.code.toByte() ||
+            if (readCount != 8 || header[0] != 'G'.code.toByte() || header[1] != 'G'.code.toByte() ||
                 header[2] != 'U'.code.toByte() || header[3] != 'F'.code.toByte()
             ) {
                 throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' does not start with a valid GGUF header.")
+            }
+            val version = (header[4].toInt() and 0xFF) or
+                ((header[5].toInt() and 0xFF) shl 8) or
+                ((header[6].toInt() and 0xFF) shl 16) or
+                ((header[7].toInt() and 0xFF) shl 24)
+            if (version < 2 || version > 3) {
+                throw IllegalStateException("Unsupported GGUF version $version in '${file.name}' (Solus supports GGUF v2 and v3).")
             }
         }
     }

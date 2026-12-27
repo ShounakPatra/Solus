@@ -58,7 +58,7 @@ bool LlamaMultimodalContext::init(const std::string & projector_path,
 
     ctx = mtmd_init_from_file(projector_path.c_str(), model, mparams);
     if (!ctx) {
-        error_out = "Failed to initialize mtmd from file: " + projector_path;
+        error_out = "Failed to initialize multimodal projector from file: " + projector_path;
         LOGE("%s", error_out.c_str());
         return false;
     }

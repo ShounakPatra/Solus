@@ -123,16 +123,41 @@ class VisionInferenceManager(context: Context) {
             initializeLiteRtLm(spec.path, spec.id, spec.backend, audioAvailable, spec.contextTokens,
                 enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
         } catch (failure: Exception) {
+            val pref = AppSettings.getInstance(context).settings.value.llamaBackendPreference
             if (failure is CancellationException || stopRequested || isBeingClosed || liteRtEngine != null ||
                 (spec.backend != InferenceBackend.LITERT_GPU && spec.backend != InferenceBackend.LITERT_NPU) ||
-                AppSettings.getInstance(context).settings.value.llamaBackendPreference !in listOf("AUTO", "NPU")) throw failure
-            RuntimeSpeedTuner.recordGpuFailure(context, spec.id, spec.path)
+                pref !in listOf("AUTO", "NPU", "GPU", "VULKAN")) throw failure
             liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
             liteRtCacheDir = null
-            Log.w(TAG, "GPU reload with media encoders failed; GPU is now vetoed for this model file and it runs on CPU", failure)
-            initializeLiteRtLm(spec.path, spec.id, InferenceBackend.LITERT_CPU, audioAvailable, spec.contextTokens,
-                enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
-            activeBackendDisplayName = "LiteRT-LM CPU"
+            if (spec.backend == InferenceBackend.LITERT_NPU) {
+                Log.w(TAG, "NPU reload with media encoders failed; trying GPU/CPU fallback", failure)
+                if (DeviceUtils.supportsLiteRtLmGpu() && !RuntimeSpeedTuner.isGpuVetoed(context, spec.id, spec.path)) {
+                    try {
+                        initializeLiteRtLm(spec.path, spec.id, InferenceBackend.LITERT_GPU, audioAvailable, spec.contextTokens,
+                            enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
+                        activeBackendDisplayName = "LiteRT-LM GPU"
+                    } catch (gpuFailure: Exception) {
+                        if (gpuFailure is CancellationException || stopRequested || isBeingClosed) throw gpuFailure
+                        RuntimeSpeedTuner.recordGpuFailure(context, spec.id, spec.path)
+                        liteRtCacheDir?.let { LiteRtRuntimeCache.release(context, it) }
+                        liteRtCacheDir = null
+                        Log.w(TAG, "GPU reload fallback failed after NPU failure; falling back to CPU", gpuFailure)
+                        initializeLiteRtLm(spec.path, spec.id, InferenceBackend.LITERT_CPU, audioAvailable, spec.contextTokens,
+                            enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
+                        activeBackendDisplayName = "LiteRT-LM CPU"
+                    }
+                } else {
+                    initializeLiteRtLm(spec.path, spec.id, InferenceBackend.LITERT_CPU, audioAvailable, spec.contextTokens,
+                        enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
+                    activeBackendDisplayName = "LiteRT-LM CPU"
+                }
+            } else {
+                RuntimeSpeedTuner.recordGpuFailure(context, spec.id, spec.path)
+                Log.w(TAG, "GPU reload with media encoders failed; GPU is now vetoed for this model file and it runs on CPU", failure)
+                initializeLiteRtLm(spec.path, spec.id, InferenceBackend.LITERT_CPU, audioAvailable, spec.contextTokens,
+                    enableVisionEncoder = enableVision, enableAudioEncoder = enableAudio, warmStart = false)
+                activeBackendDisplayName = "LiteRT-LM CPU"
+            }
         }
         TtftLog.d("vision media-encoder reload ms=${TtftLog.elapsedMs(reloadStart)} vision=$enableVision audio=$enableAudio " +
             "backend=${activeBackendDisplayName.ifBlank { spec.backend.name }} (engine recreated inside the request)")
@@ -593,7 +618,12 @@ class VisionInferenceManager(context: Context) {
                 }
                 InitCrashGuard.markInitStarted(context, effectiveId)
                 portableMediaEngine = try { PortableMediaEngine.open(context, primary, detectedFormat) }
-                    catch (failure: Throwable) { InitCrashGuard.markInitFailed(context,effectiveId); throw failure }
+                    catch (failure: Throwable) {
+                        if (failure !is CancellationException && !stopRequested && !isBeingClosed) {
+                            InitCrashGuard.markInitFailed(context, effectiveId)
+                        }
+                        throw failure
+                    }
                 InitCrashGuard.markInitSucceeded(context,effectiveId)
                 configuredCapabilities = configuredCapabilities?.copy(capabilities = mediaCaps)
                 modelSupportsAudioInput = mediaCaps.supportsAudio
@@ -1386,6 +1416,7 @@ class VisionInferenceManager(context: Context) {
             var audioBackendCandidate: Backend? = if (supportsAudioInput && enableAudioEncoder) backend else null
             var initialized = false
             var finalAudioSupported = supportsAudioInput
+            var lastInitError: Throwable? = null
 
             // Try 1: with primary audioBackend matching the main backend (GPU or CPU)
             try {
@@ -1404,6 +1435,8 @@ class VisionInferenceManager(context: Context) {
                 runtimeContextCapacity.initialize(effectiveMaxTokens) { eng.initialize() }
                 initialized = true
             } catch (t: Throwable) {
+                if (t is CancellationException || stopRequested || isBeingClosed) throw t
+                lastInitError = t
                 Log.w(TAG, "LiteRT-LM init with audioBackend=$audioBackendCandidate and maxTokens=$effectiveMaxTokens failed: ${t.message}", t)
                 engine?.closeIfInitialized()
                 engine = null
@@ -1429,6 +1462,8 @@ class VisionInferenceManager(context: Context) {
                     initialized = true
                     Log.i(TAG, "LiteRT-LM audio backend fell back to CPU successfully")
                 } catch (t: Throwable) {
+                    if (t is CancellationException || stopRequested || isBeingClosed) throw t
+                    lastInitError = t
                     Log.w(TAG, "LiteRT-LM init with CPU audioBackend failed: ${t.message}", t)
                     engine?.closeIfInitialized()
                     engine = null
@@ -1455,6 +1490,8 @@ class VisionInferenceManager(context: Context) {
                     initialized = true
                     Log.w(TAG, "LiteRT-LM initialized with audio disabled")
                 } catch (t: Throwable) {
+                    if (t is CancellationException || stopRequested || isBeingClosed) throw t
+                    lastInitError = t
                     Log.w(TAG, "LiteRT-LM init with audio disabled failed: ${t.message}", t)
                     engine?.closeIfInitialized()
                     engine = null
@@ -1487,6 +1524,8 @@ class VisionInferenceManager(context: Context) {
                         initialized = true
                         Log.i(TAG, "LiteRT-LM NPU LLM initialized with vision fallback=${visionFallback.name}")
                     } catch (t: Throwable) {
+                        if (t is CancellationException || stopRequested || isBeingClosed) throw t
+                        lastInitError = t
                         Log.w(TAG, "LiteRT-LM NPU + vision fallback=${visionFallback.name} failed: ${t.message}")
                         engine?.closeIfInitialized()
                         engine = null
@@ -1514,6 +1553,8 @@ class VisionInferenceManager(context: Context) {
                     initialized = true
                     Log.w(TAG, "LiteRT-LM initialized with safe 2048 tokens fallback")
                 } catch (t: Throwable) {
+                    if (t is CancellationException || stopRequested || isBeingClosed) throw t
+                    lastInitError = t
                     Log.w(TAG, "LiteRT-LM init with safe 2048 tokens fallback failed: ${t.message}", t)
                     engine?.closeIfInitialized()
                     engine = null
@@ -1524,7 +1565,10 @@ class VisionInferenceManager(context: Context) {
             visionEncoderLoaded = useVisionEncoder
             audioEncoderLoaded = enableAudioEncoder && finalAudioSupported
             liteRtLoadSpec = LiteRtLoadSpec(modelPath, modelId, inferenceBackend, supportsAudioInput, runtimeContextCapacity.tokens)
-            val readyEngine = engine ?: throw IllegalStateException("Failed to initialize LiteRT-LM engine")
+            val readyEngine = engine ?: throw IllegalStateException(
+                "Failed to initialize LiteRT-LM engine${lastInitError?.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}",
+                lastInitError
+            )
             liteRtEngine = readyEngine
             TtftLog.d("vision engine.init ms=${TtftLog.elapsedMs(engineStart)} backend=${backend.name} threads=$runtimeThreads " +
                 "visionEncoder=$visionEncoderLoaded audioEncoder=$audioEncoderLoaded maxTokens=${runtimeContextCapacity.tokens}")
@@ -1552,7 +1596,9 @@ class VisionInferenceManager(context: Context) {
             InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
             Log.i(TAG, "LiteRT-LM vision engine ready on $backend (audio: $audioEncoderLoaded, vision: $visionEncoderLoaded, availableAudio: $modelSupportsAudioInput) warmupMs=$warmupMs: $modelPath")
         } catch (t: Throwable) {
-            InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
+            if (t !is CancellationException && !stopRequested && !isBeingClosed) {
+                InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
+            }
             try {
                 liteRtConversation?.close()
                 liteRtConversation = null
@@ -1606,6 +1652,7 @@ class VisionInferenceManager(context: Context) {
                 runtime = RuntimeKind.MediaPipeVision
                 return "MediaPipe GPU"
             } catch (t: Throwable) {
+                if (t is CancellationException || stopRequested || isBeingClosed) throw t
                 Log.w(TAG, "MediaPipe Vision GPU init failed; falling back to CPU: ${t.message}")
             }
         }
@@ -1628,6 +1675,7 @@ class VisionInferenceManager(context: Context) {
         try {
             mediaPipeInference = runtimeContextCapacity.initialize(targetTokens) { LlmInference.createFromOptions(context, options) }
         } catch (t: Throwable) {
+            if (t is CancellationException || stopRequested || isBeingClosed) throw t
             Log.w(TAG, "Failed to initialize MediaPipe with $targetTokens tokens (audio=$supportsAudioInput): ${t.message}, retrying safe fallback", t)
             val fallbackOptions = LlmInference.LlmInferenceOptions.builder()
                 .setModelPath(modelPath)
@@ -2140,7 +2188,7 @@ class VisionInferenceManager(context: Context) {
                         }
                     }
                     if (future.isDone && !future.isCancelled && !stopRequested) {
-                        runCatching { future.get() }.getOrNull()
+                        future.get()
                     } else {
                         null
                     }
@@ -2165,8 +2213,10 @@ class VisionInferenceManager(context: Context) {
                     activeMediaPipeFuture = null
                 }
                 val accumulatedText = responseSnapshot()
-                val returnText = if (stopRequested || finalResponse == null) {
+                val returnText = if (stopRequested) {
                     ModelOutputSanitizer.clean(accumulatedText).ifBlank { "Stopped." }
+                } else if (finalResponse == null) {
+                    ModelOutputSanitizer.clean(accumulatedText)
                 } else if (finalResponse.isNotBlank() && finalResponse != accumulatedText) {
                     finalResponse
                 } else {

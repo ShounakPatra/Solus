@@ -575,7 +575,9 @@ class ChatInferenceManager(context: Context) {
                     PortableTextEngine.open(effectiveFile, detectedFormat, configuredContextWindow ?: 2048, runtimeThreads)
                 }
             } catch (t: Throwable) {
-                InitCrashGuard.markInitFailed(context, effectiveId)
+                if (t !is CancellationException && !stopRequested) {
+                    InitCrashGuard.markInitFailed(context, effectiveId)
+                }
                 throw t
             }
             portableTextEngine = engine
@@ -585,7 +587,9 @@ class ChatInferenceManager(context: Context) {
                     warmupMs = RuntimeWarmup.portable(engine)
                 }
             } catch (failure: Throwable) {
-                InitCrashGuard.markInitFailed(context, effectiveId)
+                if (failure !is CancellationException && !stopRequested) {
+                    InitCrashGuard.markInitFailed(context, effectiveId)
+                }
                 throw failure
             }
             Log.i(TAG, "Portable text engine ready warmupMs=$warmupMs threads=$runtimeThreads")
@@ -960,7 +964,9 @@ class ChatInferenceManager(context: Context) {
             InitCrashGuard.markBackendInitSucceeded(context, modelId, guardBackend)
             Log.i(TAG, "LiteRT-LM engine ready on $backend warmupMs=$warmupMs: $modelPath")
         } catch (t: Throwable) {
-            InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
+            if (t !is CancellationException && !stopRequested && !isBeingClosed) {
+                InitCrashGuard.markBackendInitFailed(context, modelId, guardBackend)
+            }
             try {
                 liteRtConversation?.close()
                 liteRtConversation = null
@@ -1014,6 +1020,7 @@ class ChatInferenceManager(context: Context) {
                 Log.i(TAG, "MediaPipe LLM inference ready on GPU backend: $modelPath")
                 return "MediaPipe GPU"
             } catch (t: Throwable) {
+                if (t is CancellationException || stopRequested || isBeingClosed) throw t
                 Log.w(TAG, "MediaPipe GPU init failed; falling back to CPU: ${t.message}")
             }
         }

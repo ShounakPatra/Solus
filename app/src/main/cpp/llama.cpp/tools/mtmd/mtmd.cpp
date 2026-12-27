@@ -625,44 +625,51 @@ struct mtmd_context {
         ctx_v = res.ctx_v;
         ctx_a = res.ctx_a;
         ctx_gen_a = res.ctx_gen_a;
-        if (!ctx_v && !ctx_a) {
-            throw std::runtime_error(string_format("Failed to load CLIP model from %s\n", mmproj_fname));
-        }
-
-        // if both vision and audio mmproj are present, we need to validate their n_embd
-        if (ctx_v && ctx_a) {
-            int n_embd_v = clip_n_mmproj_embd(ctx_v);
-            int n_embd_a = clip_n_mmproj_embd(ctx_a);
-            if (n_embd_v != n_embd_a) {
-                throw std::runtime_error(string_format(
-                    "mismatch between vision and audio mmproj (n_embd_v = %d, n_embd_a = %d)\n",
-                    n_embd_v, n_embd_a));
+        try {
+            if (!ctx_v && !ctx_a) {
+                throw std::runtime_error(string_format("Failed to load CLIP model from %s\n", mmproj_fname));
             }
-        }
 
-        // since we already validate n_embd of vision and audio mmproj,
-        // we can safely assume that they are the same
-        int n_embd_clip = clip_n_mmproj_embd(ctx_v ? ctx_v : ctx_a);
-        if (n_embd_text > 0 && n_embd_text != n_embd_clip) {
-            throw std::runtime_error(string_format(
-                "mismatch between text model (n_embd = %d) and mmproj (n_embd = %d)\n"
-                "hint: you may be using wrong mmproj\n",
-                n_embd_text, n_embd_clip));
-        }
-        if (ctx_gen_a) {
-            int n_embd_gen = clip_n_mmproj_embd(ctx_gen_a);
-            if (n_embd_text > 0 && n_embd_text != n_embd_gen) {
+            // if both vision and audio mmproj are present, we need to validate their n_embd
+            if (ctx_v && ctx_a) {
+                int n_embd_v = clip_n_mmproj_embd(ctx_v);
+                int n_embd_a = clip_n_mmproj_embd(ctx_a);
+                if (n_embd_v != n_embd_a) {
+                    throw std::runtime_error(string_format(
+                        "mismatch between vision and audio mmproj (n_embd_v = %d, n_embd_a = %d)\n",
+                        n_embd_v, n_embd_a));
+                }
+            }
+
+            // since we already validate n_embd of vision and audio mmproj,
+            // we can safely assume that they are the same
+            int n_embd_clip = clip_n_mmproj_embd(ctx_v ? ctx_v : ctx_a);
+            if (n_embd_text > 0 && n_embd_text != n_embd_clip) {
                 throw std::runtime_error(string_format(
-                    "mismatch between text model (n_embd = %d) and gen-audio mmproj (n_embd = %d)\n"
+                    "mismatch between text model (n_embd = %d) and mmproj (n_embd = %d)\n"
                     "hint: you may be using wrong mmproj\n",
-                    n_embd_text, n_embd_gen));
+                    n_embd_text, n_embd_clip));
             }
-        }
-        if (ctx_v) {
-            init_vision();
-        }
-        if (ctx_a) {
-            init_audio();
+            if (ctx_gen_a) {
+                int n_embd_gen = clip_n_mmproj_embd(ctx_gen_a);
+                if (n_embd_text > 0 && n_embd_text != n_embd_gen) {
+                    throw std::runtime_error(string_format(
+                        "mismatch between text model (n_embd = %d) and gen-audio mmproj (n_embd = %d)\n"
+                        "hint: you may be using wrong mmproj\n",
+                        n_embd_text, n_embd_gen));
+                }
+            }
+            if (ctx_v) {
+                init_vision();
+            }
+            if (ctx_a) {
+                init_audio();
+            }
+        } catch (...) {
+            if (ctx_v)     { clip_free(ctx_v);     ctx_v = nullptr; }
+            if (ctx_a)     { clip_free(ctx_a);     ctx_a = nullptr; }
+            if (ctx_gen_a) { clip_free(ctx_gen_a); ctx_gen_a = nullptr; }
+            throw;
         }
     }
 
@@ -1671,7 +1678,10 @@ struct mtmd_tokenizer {
                     n_samples = dummy.size();
                 } else {
                     const auto & buf = bitmap->get_ro_buf();
-                    GGML_ASSERT(buf.size() > sizeof(float));
+                    if (buf.size() <= sizeof(float)) {
+                        LOG_ERR("%s: error: audio data is too short\n", __func__);
+                        return 2;
+                    }
                     GGML_ASSERT(buf.size() % sizeof(float) == 0);
 
                     samples = (const float *)buf.data();

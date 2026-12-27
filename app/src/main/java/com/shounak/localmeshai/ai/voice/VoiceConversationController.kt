@@ -788,6 +788,15 @@ class VoiceConversationController(
                     if (_uiState.value.isMuted) {
                         continue
                     }
+                    if (isActive && sessionOpen.get() && isLlmInitialized() && !_uiState.value.isMuted) {
+                        _uiState.update {
+                            it.copy(
+                                phase = VoiceModePhase.Error,
+                                micLevel = 0f,
+                                errorMessage = "Microphone stream stopped unexpectedly."
+                            )
+                        }
+                    }
                     break
                 }
                 if (sessionOpen.get() && !isLlmInitialized() && _uiState.value.phase != VoiceModePhase.MissingAssets) {

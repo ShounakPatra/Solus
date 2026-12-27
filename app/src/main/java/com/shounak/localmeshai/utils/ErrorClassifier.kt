@@ -125,14 +125,19 @@ object ErrorClassifier {
             )
             lower.contains("unknown model architecture") ||
                 lower.contains("unsupported gguf architecture") ||
+                lower.contains("unsupported gguf version") ||
+                lower.contains("incompatible gguf tensor shape") ||
                 lower.contains("missing required gguf tensor") ||
                 lower.contains("missing required gguf metadata") ||
                 lower.contains("newer or incompatible gguf layout") ||
-                lower.contains("unsupported gguf quantization") -> ClassifiedError(
+                lower.contains("unsupported gguf quantization") ||
+                lower.contains("unknown vision projector type") ||
+                lower.contains("mismatch between text model") ||
+                lower.contains("mismatch between vision and audio mmproj") -> ClassifiedError(
                 category = ErrorCategory.RuntimeUnsupported,
                 headline = "Unsupported GGUF format",
                 message = rawError,
-                suggestion = "This GGUF requires a newer Solus / llama.cpp build or a standard quant (e.g. Q4_K_M / Q8_0). Try a different export or update Solus."
+                suggestion = "This GGUF or projector requires a newer Solus / llama.cpp build, a matching mmproj file, or a standard quant (e.g. Q4_K_M / Q8_0)."
             )
             lower.contains("incomplete multi-part gguf") ||
                 lower.contains("corrupt or invalid gguf") -> ClassifiedError(
@@ -532,10 +537,15 @@ object ErrorClassifier {
 
         val isUnsupportedOrInvalidGguf = lower.contains("unknown model architecture") ||
             lower.contains("unsupported gguf architecture") ||
+            lower.contains("unsupported gguf version") ||
+            lower.contains("incompatible gguf tensor shape") ||
             lower.contains("missing required gguf tensor") ||
             lower.contains("missing required gguf metadata") ||
             lower.contains("newer or incompatible gguf layout") ||
             lower.contains("unsupported gguf quantization") ||
+            lower.contains("unknown vision projector type") ||
+            lower.contains("mismatch between text model") ||
+            lower.contains("mismatch between vision and audio mmproj") ||
             lower.contains("incomplete multi-part gguf") ||
             lower.contains("corrupt or invalid gguf")
         if (isUnsupportedOrInvalidGguf) {

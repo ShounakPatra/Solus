@@ -24,6 +24,7 @@ internal class PortableTextEngine private constructor(private val file: File, pr
     private var onnxDecoder: OnnxTextSession? = null
     private var tflite: Interpreter? = null
     private var tflitePlan: TfliteTextPlan? = null
+    private var tfliteLogitsBuffer: ByteBuffer? = null
     private var promptHasSpecialTokens = false
     private var turnStops: List<String> = emptyList()
     private val registeredPromptTokens by lazy {
@@ -181,7 +182,15 @@ internal class PortableTextEngine private constructor(private val file: File, pr
         val shape = output.shape()
         val offset = plan.logitsOffset(shape, tokens.size)
         require(output.dataType() == DataType.FLOAT32 && output.numBytes() in 4..(256 * 1024 * 1024)) { "Logits exceed the supported output size" }
-        val buffer = ByteBuffer.allocateDirect(output.numBytes()).order(ByteOrder.nativeOrder())
+        val neededBytes = output.numBytes()
+        val cached = tfliteLogitsBuffer
+        val buffer = if (cached != null && cached.capacity() >= neededBytes) {
+            cached.clear()
+            cached.limit(neededBytes)
+            cached
+        } else {
+            ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder()).also { tfliteLogitsBuffer = it }
+        }
         interpreter.runForMultipleInputsOutputs(inputs, mutableMapOf<Int, Any>(plan.logitsIndex to buffer))
         buffer.position(offset)
         return FloatArray(shape.last()) { buffer.float }
@@ -195,6 +204,7 @@ internal class PortableTextEngine private constructor(private val file: File, pr
             onnxDecoder?.close(); onnxDecoder = null
             onnx?.close(); onnx = null
             tflite?.close(); tflite = null
+            tfliteLogitsBuffer = null
             if (tokenizer != 0L) { CandleBridge.close(tokenizer); tokenizer = 0L }
         } finally { lifecycle.unlock() }
     }

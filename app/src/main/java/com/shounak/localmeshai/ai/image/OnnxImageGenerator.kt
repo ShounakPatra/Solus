@@ -328,7 +328,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
         val threads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(appContext).cpuThreads.coerceIn(1, 6)
         val allowNpu = preferredBackend == "NPU" || preferredBackend == "AUTO"
         val npuCapability = com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(appContext, ONNX_T2I_NPU_GUARD_ID)
-        if (allowNpu && npuCapability.onnx.supported) {
+        val qnnBlacklisted = com.shounak.localmeshai.utils.InitCrashGuard.isBackendBlacklisted(
+            appContext, ONNX_T2I_NPU_GUARD_ID, com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_NPU
+        )
+        if (allowNpu && !qnnBlacklisted && npuCapability.onnx.supported) {
             val qnnOpts = buildBaseSessionOptions(threads)
             val qnnAdded = runCatching {
                 val addQnn = qnnOpts.javaClass.getMethod("addQnn", Map::class.java)
@@ -351,7 +354,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             }
         }
 
-        if (preferredBackend == "NPU" &&
+        val nnapiBlacklisted = com.shounak.localmeshai.utils.InitCrashGuard.isBackendBlacklisted(
+            appContext, ONNX_T2I_NNAPI_GUARD_ID, com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_NPU
+        )
+        if (preferredBackend == "NPU" && !nnapiBlacklisted &&
             npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE &&
             npuCapability.litertLm.status != com.shounak.localmeshai.ai.NpuBackendSupport.UNSUPPORTED_SOC
         ) {
@@ -498,7 +504,7 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             if (t is java.util.concurrent.CancellationException || t is InterruptedException) {
                 throw CancellationException(cancelMessage, t)
             }
-            if (cancelled || !isCoroutineActive || t.message?.contains("Terminate", ignoreCase = true) == true) {
+            if (cancelled || !isCoroutineActive) {
                 throw CancellationException(cancelMessage, t)
             }
             throw t

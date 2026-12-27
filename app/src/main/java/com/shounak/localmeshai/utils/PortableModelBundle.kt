@@ -187,7 +187,7 @@ internal object PortableModelBundle {
             expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.ImageClassification && architecture != "vit" -> "Safetensors image classification currently requires the ViT architecture; '$architecture' needs its own adapter."
             task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) && !exists("tokenizer.json") -> "Whisper needs a complete tokenizer.json including its language and task special tokens."
             task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) && expected == ModelFormat.Onnx &&
-                listOf("encoder_model.onnx", "decoder_model.onnx").any { !exists(it) } -> "Whisper ONNX needs both encoder_model.onnx and the no-cache decoder_model.onnx with its tokenizer and configuration."
+                listOf("encoder_model.onnx", "decoder_model.onnx").any { !exists(it) && !exists("onnx/$it") } -> "Whisper ONNX needs both encoder_model.onnx and the no-cache decoder_model.onnx with its tokenizer and configuration."
             expected == ModelFormat.Safetensors && config.has("quantization_config") && !config.isNull("quantization_config") -> "Imported prequantized safetensors layout needs a quantization-specific adapter."
             expected == ModelFormat.Safetensors && !config.isNull("rope_scaling") && architecture != "llama" -> "Imported scaled RoPE checkpoint cannot run in this architecture adapter."
             task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && expected == ModelFormat.Safetensors &&

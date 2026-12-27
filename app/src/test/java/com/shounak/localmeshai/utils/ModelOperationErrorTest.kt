@@ -60,7 +60,7 @@ class ModelOperationErrorTest {
     fun testSniffZipFileRequiresFullTaskValidation() {
         val zipBytes = byteArrayOf(0x50.toByte(), 0x4B.toByte(), 0x03.toByte(), 0x04.toByte(), 0x14, 0x00)
         val result = FileHeaderSniffer.sniffHeader(zipBytes, zipBytes.size.toLong(), "archive.zip")
-        assertTrue("ZIP headers are only candidates until full container validation", result is FileHeaderSniffer.SniffResult.ValidMediaPipeTask)
+        assertTrue("Plain ZIP archive must return NonModel before staging copy", result is FileHeaderSniffer.SniffResult.NonModel)
         val archive = java.io.File.createTempFile("not-a-task", ".zip")
         try {
             java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->

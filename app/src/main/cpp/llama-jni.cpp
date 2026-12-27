@@ -153,15 +153,26 @@ static bool is_deterministic_load_error(const std::vector<std::string> & errors)
         if (msg.find("unknown model architecture") != std::string::npos ||
             (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) ||
             msg.find("key not found in model") != std::string::npos ||
+            msg.find("has wrong shape; expected") != std::string::npos ||
             msg.find("invalid magic") != std::string::npos ||
             msg.find("bad magic") != std::string::npos ||
+            msg.find("bad GGUF version") != std::string::npos ||
+            msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+            msg.find("only supports up to version") != std::string::npos ||
             msg.find("wrong version") != std::string::npos ||
+            msg.find("invalid ggml type") != std::string::npos ||
+            msg.find("not a multiple of block size") != std::string::npos ||
             msg.find("unsupported tensor type") != std::string::npos ||
             msg.find("invalid tensor") != std::string::npos ||
+            msg.find("failed to read tensor data") != std::string::npos ||
             msg.find("corrupt") != std::string::npos ||
             msg.find("truncated") != std::string::npos ||
             msg.find("not a valid GGUF") != std::string::npos ||
-            msg.find("failed to load GGUF split") != std::string::npos) {
+            msg.find("failed to load GGUF split") != std::string::npos ||
+            msg.find("illegal split file idx") != std::string::npos ||
+            msg.find("invalid split count") != std::string::npos ||
+            msg.find("mismatch between text model") != std::string::npos ||
+            msg.find("unknown vision projector type") != std::string::npos) {
             return true;
         }
     }
@@ -177,21 +188,38 @@ static std::pair<int, std::string> classify_load_failure(const std::vector<std::
                 return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
                     msg + " — this model requires a newer Solus / llama.cpp build." };
             }
+            if (msg.find("unknown vision projector type") != std::string::npos ||
+                msg.find("mismatch between text model") != std::string::npos ||
+                msg.find("mismatch between vision and audio mmproj") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE, msg };
+            }
             if (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) {
                 return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
                     "Missing required GGUF tensor (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("has wrong shape; expected") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Incompatible GGUF tensor shape (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
             }
             if (msg.find("key not found in model") != std::string::npos) {
                 return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
                     "Missing required GGUF metadata (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
             }
-            if (msg.find("failed to load GGUF split") != std::string::npos) {
+            if (msg.find("failed to load GGUF split") != std::string::npos ||
+                msg.find("illegal split file idx") != std::string::npos ||
+                msg.find("invalid split count") != std::string::npos ||
+                msg.find("is duplicated") != std::string::npos) {
                 return { SOLUS_FAILURE_UNKNOWN,
                     "Incomplete multi-part GGUF (" + msg + ") — one or more shard files are missing or unreadable." };
             }
             if (msg.find("invalid magic") != std::string::npos ||
                 msg.find("bad magic") != std::string::npos ||
+                msg.find("bad GGUF version") != std::string::npos ||
+                msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+                msg.find("only supports up to version") != std::string::npos ||
                 msg.find("wrong version") != std::string::npos ||
+                msg.find("not a multiple of block size") != std::string::npos ||
+                msg.find("failed to read tensor data") != std::string::npos ||
                 msg.find("corrupt") != std::string::npos ||
                 msg.find("truncated") != std::string::npos ||
                 msg.find("not a valid GGUF") != std::string::npos) {
@@ -199,6 +227,7 @@ static std::pair<int, std::string> classify_load_failure(const std::vector<std::
                     "Corrupt or invalid GGUF file (" + msg + ") — re-download or verify SHA-256." };
             }
             if (msg.find("unsupported tensor type") != std::string::npos ||
+                msg.find("invalid ggml type") != std::string::npos ||
                 msg.find("unknown type") != std::string::npos) {
                 return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
                     "Unsupported GGUF quantization/tensor type (" + msg + ") — try a standard Q4_K_M or Q8_0 quant." };
@@ -208,6 +237,11 @@ static std::pair<int, std::string> classify_load_failure(const std::vector<std::
                 msg.find("bad_alloc") != std::string::npos ||
                 msg.find("VK_ERROR_OUT_OF_DEVICE_MEMORY") != std::string::npos) {
                 return { SOLUS_FAILURE_OUT_OF_MEMORY, msg };
+            }
+            if (msg.find("device lost") != std::string::npos ||
+                msg.find("vk::DeviceLostError") != std::string::npos ||
+                msg.find("vk::SystemError") != std::string::npos) {
+                return { SOLUS_FAILURE_BACKEND_EXECUTION, msg };
             }
         }
     }
@@ -253,7 +287,22 @@ static void llama_jni_log_callback(enum ggml_log_level level, const char * text,
         msg.pop_back();
     }
     if (!msg.empty()) {
-        if (level == GGML_LOG_LEVEL_ERROR || msg.find("error") != std::string::npos || msg.find("failed") != std::string::npos || msg.find("unknown model architecture") != std::string::npos || msg.find("not found") != std::string::npos) {
+        const bool isFatalPattern =
+            level == GGML_LOG_LEVEL_ERROR ||
+            msg.find("error") != std::string::npos ||
+            msg.find("failed") != std::string::npos ||
+            msg.find("unknown model architecture") != std::string::npos ||
+            msg.find("key not found in model") != std::string::npos ||
+            msg.find("has wrong shape; expected") != std::string::npos ||
+            msg.find("bad GGUF version") != std::string::npos ||
+            msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+            msg.find("only supports up to version") != std::string::npos ||
+            msg.find("invalid ggml type") != std::string::npos ||
+            msg.find("not a multiple of block size") != std::string::npos ||
+            msg.find("mismatch between text model") != std::string::npos ||
+            msg.find("unknown vision projector type") != std::string::npos ||
+            msg.find("device lost") != std::string::npos;
+        if (isFatalPattern) {
             if (!is_generic_load_wrapper(msg) || g_last_error_log.empty()) {
                 g_last_error_log = msg;
             }
@@ -1142,14 +1191,27 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
         return nullptr;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_last_error_log.clear();
+        g_load_error_lines.clear();
+    }
     struct gguf_init_params params = {
         /* .no_alloc   = */ true,
         /* .ctx        = */ nullptr,
     };
     struct gguf_context * ctx = gguf_init_from_file(model_path.c_str(), params);
     if (!ctx) {
+        std::vector<std::string> errors_copy;
+        std::string last_err;
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
+        }
+        const auto classified = classify_load_failure(errors_copy, last_err.empty() ? "Failed to parse GGUF file header or invalid format" : last_err);
         std::ostringstream err_json;
-        err_json << "{\"valid\":false,\"error\":\"Failed to parse GGUF file header or invalid format\"}";
+        err_json << "{\"valid\":false,\"error\":\"" << escape_json(classified.second) << "\"}";
         return safe_new_string(env, err_json.str());
     }
 
@@ -1169,11 +1231,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
         if (key_idx < 0) return 0;
         enum gguf_type type = gguf_get_kv_type(ctx, key_idx);
         if (type == GGUF_TYPE_UINT32) return gguf_get_val_u32(ctx, key_idx);
-        if (type == GGUF_TYPE_INT32) return static_cast<uint32_t>(gguf_get_val_i32(ctx, key_idx));
+        if (type == GGUF_TYPE_INT32) { int32_t v = gguf_get_val_i32(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         if (type == GGUF_TYPE_UINT16) return gguf_get_val_u16(ctx, key_idx);
-        if (type == GGUF_TYPE_INT16) return static_cast<uint32_t>(gguf_get_val_i16(ctx, key_idx));
+        if (type == GGUF_TYPE_INT16) { int16_t v = gguf_get_val_i16(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         if (type == GGUF_TYPE_UINT64) return static_cast<uint32_t>(gguf_get_val_u64(ctx, key_idx));
-        if (type == GGUF_TYPE_INT64) return static_cast<uint32_t>(gguf_get_val_i64(ctx, key_idx));
+        if (type == GGUF_TYPE_INT64) { int64_t v = gguf_get_val_i64(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         return 0;
     };
 
@@ -1720,8 +1782,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     cparams.abort_callback_data = holder.get();
 
     llama_context * ctx = llama_init_from_model(model, cparams);
-    if (!ctx && mparams.n_gpu_layers > 0) {
+    if (!ctx && mparams.n_gpu_layers > 0 && !(op_control && op_control->is_cancelled())) {
         // Fallback to CPU if GPU context allocation failed
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            g_last_error_log.clear();
+            g_load_error_lines.clear();
+        }
         configure_cpu_backend_params(mparams, cparams);
         holder->gpu_devices_storage.clear();
         effective_gpu_layers = 0;
@@ -1733,7 +1800,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         holder->model = nullptr;
         holder->vocab = nullptr;
         model = load_model_helper(mparams);
-        if (!model) {
+        if (!model && !has_deterministic_failure() && !(op_control && op_control->is_cancelled())) {
             mparams.load_mode = LLAMA_LOAD_MODE_NONE;
             model = load_model_helper(mparams);
         }
@@ -1745,9 +1812,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         }
     }
 
-    if (!ctx && model) {
+    if (!ctx && model && !(op_control && op_control->is_cancelled())) {
         const uint32_t fallback_ctxs[] = { 1024u, 512u };
         for (uint32_t fallback_ctx : fallback_ctxs) {
+            if (op_control && op_control->is_cancelled()) break;
             if (cparams.n_ctx <= fallback_ctx) continue;
             cparams.n_ctx = fallback_ctx;
             if (llama_model_has_encoder(model)) {
@@ -1766,7 +1834,22 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     }
 
     if (!ctx) {
-        set_last_failure(SOLUS_FAILURE_OUT_OF_MEMORY, -9, "Failed to allocate llama context");
+        if (op_control && op_control->is_cancelled()) {
+            set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Model loading cancelled by user");
+            return 0;
+        }
+        std::vector<std::string> errors_copy;
+        std::string last_err;
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
+        }
+        const auto classified = classify_load_failure(errors_copy, last_err.empty() ? "Failed to allocate llama context" : last_err);
+        const int fail_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                              (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -9;
+        const int fail_cat = (classified.first == SOLUS_FAILURE_UNKNOWN) ? SOLUS_FAILURE_OUT_OF_MEMORY : classified.first;
+        set_last_failure(fail_cat, fail_code, classified.second);
         return 0;
     }
 
@@ -1788,12 +1871,32 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
 
     // Initialize multimodal projector if specified
     if (!projector_path.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            g_last_error_log.clear();
+            g_load_error_lines.clear();
+        }
         holder->multimodal = std::make_unique<LlamaMultimodalContext>();
         std::string mm_err;
         bool mm_ok = holder->multimodal->init(projector_path, model, (holder->active_backend == SOLUS_BACKEND_VULKAN), effective_threads, mm_err, op_control.get());
         if (!mm_ok) {
-            LOGE("SolusLlamaJNI: Multimodal projector initialization failed: %s", mm_err.c_str());
-            set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -4, "Multimodal projector initialization failed: " + mm_err);
+            if (op_control && op_control->is_cancelled()) {
+                set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Multimodal projector loading cancelled by user");
+                return 0;
+            }
+            std::vector<std::string> errors_copy;
+            std::string last_err;
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                errors_copy = g_load_error_lines;
+                last_err = g_last_error_log;
+            }
+            const auto classified = classify_load_failure(errors_copy, last_err.empty() ? mm_err : last_err);
+            const int mm_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                                (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -4;
+            const int mm_cat = (classified.first == SOLUS_FAILURE_UNKNOWN) ? SOLUS_FAILURE_BACKEND_EXECUTION : classified.first;
+            LOGE("SolusLlamaJNI: Multimodal projector initialization failed: %s", classified.second.c_str());
+            set_last_failure(mm_cat, mm_code, "Multimodal projector initialization failed: " + classified.second);
             return 0;
         }
     }
@@ -2327,8 +2430,18 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
 
             if (enc_res != 0) {
                 clear_prompt_cache(holder);
-                set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to encode prompt tokens");
-                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to encode prompt tokens");
+                if (enc_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                    set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during prompt encode");
+                    if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
+                    return 1;
+                }
+                std::string detail;
+                {
+                    std::lock_guard<std::mutex> lock(g_log_mutex);
+                    detail = g_last_error_log.empty() ? "Failed to encode prompt tokens" : "Failed to encode prompt tokens: " + g_last_error_log;
+                }
+                set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, detail);
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
                 return -5;
             }
 
@@ -2343,10 +2456,22 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             if (decoder_start_token == LLAMA_TOKEN_NULL) {
                 decoder_start_token = llama_vocab_bos(holder->vocab);
             }
+            if (decoder_start_token == LLAMA_TOKEN_NULL) {
+                clear_prompt_cache(holder);
+                set_last_failure(SOLUS_FAILURE_UNSUPPORTED_TEMPLATE, -3, "Model defines neither a decoder start token nor a BOS token");
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Model defines neither a decoder start token nor a BOS token");
+                return -3;
+            }
             batch.n_tokens = 0;
             batch_add(batch, decoder_start_token, 0, seq_ids, true);
-            if (llama_decode(holder->ctx, batch) != 0) {
+            int32_t start_dec_res = llama_decode(holder->ctx, batch);
+            if (start_dec_res != 0) {
                 clear_prompt_cache(holder);
+                if (start_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                    set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during decoder start");
+                    if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
+                    return 1;
+                }
                 set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to decode decoder start token");
                 if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to decode decoder start token");
                 return -5;
@@ -2357,6 +2482,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         } else {
             bool aborted = false;
             bool decode_failed = false;
+            int32_t last_dec_res = 0;
             for (size_t i = reused_tokens; i < prompt_tokens.size(); ++i) {
                 if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
                     aborted = true;
@@ -2368,6 +2494,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 if (batch.n_tokens == batch_size || is_last) {
                     int32_t dec_res = llama_decode(holder->ctx, batch);
                     if (dec_res != 0) {
+                        last_dec_res = dec_res;
                         decode_failed = true;
                         break;
                     }
@@ -2385,13 +2512,22 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
 
             if (decode_failed || aborted) {
                 clear_prompt_cache(holder);
-                if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                if (last_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
                     set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during prompt decode");
                     if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
                     return 1;
+                } else if (last_dec_res == 1) {
+                    set_last_failure(SOLUS_FAILURE_CONTEXT_CAPACITY, -7, "Context capacity exceeded during prompt decode (no KV slot available)");
+                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Context capacity exceeded during prompt decode (no KV slot available)");
+                    return -7;
                 } else {
-                    set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to decode prompt tokens");
-                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to decode prompt tokens");
+                    std::string detail;
+                    {
+                        std::lock_guard<std::mutex> lock(g_log_mutex);
+                        detail = g_last_error_log.empty() ? "Failed to decode prompt tokens" : "Failed to decode prompt tokens: " + g_last_error_log;
+                    }
+                    set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, detail);
+                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
                     return -5;
                 }
             }
@@ -2404,6 +2540,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     // Initialize Sampler Chain
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    if (!smpl) {
+        set_last_failure(SOLUS_FAILURE_OUT_OF_MEMORY, -9, "Failed to allocate sampler chain");
+        if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to allocate sampler chain");
+        return -9;
+    }
     lease_guard.smpl = smpl;
 
     float eff_repeat_penalty = repeat_penalty > 0.0f ? repeat_penalty : 1.1f;
@@ -2411,15 +2552,15 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
         llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, eff_repeat_penalty, 0.0f, 0.0f));
     }
-    float eff_top_p = top_p > 0.0f && top_p <= 1.0f ? top_p : 0.95f;
+    float eff_top_p = (top_p > 0.0f && top_p <= 1.0f) ? top_p : (top_p < 0.0f ? 0.95f : 1.0f);
     if (eff_top_p < 1.0f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_top_p(eff_top_p, 1));
     }
-    int eff_top_k = top_k > 0 ? top_k : 40;
+    int eff_top_k = top_k > 0 ? top_k : (top_k < 0 ? 40 : 0);
     if (eff_top_k > 0) {
         llama_sampler_chain_add(smpl, llama_sampler_init_top_k(eff_top_k));
     }
-    float eff_min_p = min_p > 0.0f && min_p < 1.0f ? min_p : 0.05f;
+    float eff_min_p = (min_p > 0.0f && min_p < 1.0f) ? min_p : (min_p < 0.0f ? 0.05f : 0.0f);
     if (eff_min_p > 0.0f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_min_p(eff_min_p, 1));
     }
@@ -2490,6 +2631,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         }
 
         llama_token token = llama_sampler_sample(smpl, holder->ctx, -1);
+        const int32_t n_vocab_gen = llama_vocab_n_tokens(holder->vocab);
+        if (token < 0 || token >= n_vocab_gen) {
+            clear_prompt_cache(holder);
+            set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, "Sampler returned out-of-bounds token id");
+            if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Sampler returned out-of-bounds token id");
+            return -6;
+        }
 
         if (llama_vocab_is_eog(holder->vocab, token) || token == eos_token) {
             break;
@@ -2615,15 +2763,26 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         batch.n_tokens = 0;
         batch_add(batch, token, static_cast<llama_pos>(n_cur), seq_ids, true);
 
-        if (llama_decode(holder->ctx, batch) != 0) {
-            if (!holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
-                clear_prompt_cache(holder);
-                set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, "Decode failed during token generation");
-                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Decode failed during token generation");
-                return -6;
+        const int32_t gen_dec_res = llama_decode(holder->ctx, batch);
+        if (gen_dec_res != 0) {
+            if (gen_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                aborted = true;
+                break;
             }
-            aborted = true;
-            break;
+            clear_prompt_cache(holder);
+            if (gen_dec_res == 1) {
+                set_last_failure(SOLUS_FAILURE_CONTEXT_CAPACITY, -7, "Context capacity exceeded during token generation (no KV slot available)");
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Context capacity exceeded during token generation (no KV slot available)");
+                return -7;
+            }
+            std::string detail;
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                detail = g_last_error_log.empty() ? "Decode failed during token generation" : "Decode failed during token generation: " + g_last_error_log;
+            }
+            set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, detail);
+            if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
+            return -6;
         }
 
         holder->cached_tokens.push_back(token);
@@ -2631,7 +2790,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         n_generated++;
     }
 
-    if (!utf8_stream_buf.empty() && !aborted && !holder->stop_requested.load(std::memory_order_relaxed)) {
+    if (!utf8_stream_buf.empty() && !aborted && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
         raw_generated.append(utf8_stream_buf);
         call_jni_string_method_checked(env, callback_obj, on_token_method, utf8_stream_buf.c_str());
     }
