@@ -1557,13 +1557,24 @@ fun ChatScreen(
                                 com.shounak.localmeshai.ui.components.LocalFindInChatHighlight provides com.shounak.localmeshai.ui.components.FindInChatHighlight(
                                     query = if (isFindInChatOpen) findInChatQuery.trim() else "",
                                     focusedMessageId = focusedMatchMessageId
-                                )
+                                ),
+                                com.shounak.localmeshai.ui.components.LocalOnTextSelectionActive provides { active ->
+                                    scrollController.onTextSelectionActive(active)
+                                }
                             ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .windowInsetsPadding(WindowInsets.ime),
+                                    .windowInsetsPadding(WindowInsets.ime)
+                                    .pointerInput(scrollController) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                scrollController.onListTouchActive(event.changes.any { it.pressed })
+                                            }
+                                        }
+                                    },
                                 contentPadding = PaddingValues(
                                     top = topControlsHeight + 8.dp,
                                     bottom = floatingBottomInset + (if (isKeyboardOpen) 0.dp else bottomContentInset) + 20.dp
@@ -7404,12 +7415,16 @@ private fun ChatBubble(
                             }
                         }
                     } else if (!isStalePlaceholder) {
-                        val segmentRanges = remember(displayText, segments) {
-                            com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
-                        }
-                        val renderMessageContent: @Composable () -> Unit = {
+                        com.shounak.localmeshai.ui.components.StreamingSelectableContent(
+                            isStreaming = isStreaming,
+                            displayText = displayText,
+                            segments = segments
+                        ) { renderedDisplayText, renderedSegments ->
+                            val segmentRanges = remember(renderedDisplayText, renderedSegments) {
+                                com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(renderedDisplayText, renderedSegments)
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                segments.forEachIndexed { segIdx, segment ->
+                                renderedSegments.forEachIndexed { segIdx, segment ->
                                     when (segment) {
                                         is ModelAnswerSegment.Text -> {
                                             if (segment.text.isNotBlank() && (!segment.text.startsWith("⚠️ Error:") || errorMessage != null)) {
@@ -7442,7 +7457,6 @@ private fun ChatBubble(
                                 }
                             }
                         }
-                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)

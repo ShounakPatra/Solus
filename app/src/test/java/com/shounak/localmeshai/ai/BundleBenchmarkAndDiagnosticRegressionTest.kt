@@ -298,9 +298,19 @@ class BundleBenchmarkAndDiagnosticRegressionTest {
         val context = createFakeContext()
         val bridge = TestNativeBridge()
 
-        val shard1File = tempFolder.newFile("model-00001-of-00002.gguf").apply { writeBytes(ByteArray(1024) { 0x11 }) }
-        val shard2File = tempFolder.newFile("model-00002-of-00002.gguf").apply { writeBytes(ByteArray(1024) { 0x22 }) }
-        val projFile = tempFolder.newFile("mmproj-test.gguf").apply { writeBytes(ByteArray(512) { 0x33 }) }
+        fun dummyGgufBytes(size: Int, fill: Byte): ByteArray = ByteArray(size) { fill }.apply {
+            this[0] = 'G'.code.toByte()
+            this[1] = 'G'.code.toByte()
+            this[2] = 'U'.code.toByte()
+            this[3] = 'F'.code.toByte()
+            this[4] = 3
+            this[5] = 0
+            this[6] = 0
+            this[7] = 0
+        }
+        val shard1File = tempFolder.newFile("model-00001-of-00002.gguf").apply { writeBytes(dummyGgufBytes(1024, 0x11)) }
+        val shard2File = tempFolder.newFile("model-00002-of-00002.gguf").apply { writeBytes(dummyGgufBytes(1024, 0x22)) }
+        val projFile = tempFolder.newFile("mmproj-test.gguf").apply { writeBytes(dummyGgufBytes(512, 0x33)) }
 
         val shard1 = ModelArtifact(
             role = ArtifactRole.Main,

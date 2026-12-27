@@ -35,6 +35,22 @@ class ChatScrollController(
     private var lastScrollTime = 0L
     private var lastMessageAnchor = -1
     private var wasStreaming = false
+    @Volatile private var isUserTouchingList = false
+    @Volatile private var isTextSelectionActive = false
+
+    fun onListTouchActive(active: Boolean) {
+        isUserTouchingList = active
+    }
+
+    fun onTextSelectionActive(active: Boolean) {
+        isTextSelectionActive = active
+        if (active) {
+            followLatest = false
+            activeScrollJobId++
+            activeScrollJob?.cancel()
+            activeScrollJob = null
+        }
+    }
 
     fun cancelPendingScroll() {
         activeScrollJobId++
@@ -47,6 +63,8 @@ class ChatScrollController(
         if (lastSessionKey != currentKey) {
             lastSessionKey = currentKey
             followLatest = true
+            isUserTouchingList = false
+            isTextSelectionActive = false
             lastMessageAnchor = -1
             wasStreaming = false
             activeScrollJobId++
@@ -65,7 +83,7 @@ class ChatScrollController(
                 followLatest = false
             } else if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
                 // A drag that finishes at the bottom may not change the observed bottom boolean.
-                if (!listState.canScrollForward) followLatest = true
+                if (!listState.canScrollForward && !isTextSelectionActive) followLatest = true
             }
         }
     }
@@ -74,7 +92,7 @@ class ChatScrollController(
         snapshotFlow { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
             .collect { isAtBottom ->
                 if (activeScrollJob?.isActive == true) return@collect
-                if (isAtBottom) {
+                if (isAtBottom && !isTextSelectionActive && !isUserTouchingList) {
                     followLatest = true
                 }
             }
@@ -151,14 +169,14 @@ class ChatScrollController(
         }
         .conflate()
         .collect { (anchorIndex, _, _) ->
-            if (activeScrollJob?.isActive == true) return@collect
+            if (activeScrollJob?.isActive == true || isUserTouchingList || isTextSelectionActive) return@collect
             if (anchorIndex > 0 && followLatest) {
                 val now = android.os.SystemClock.uptimeMillis()
                 val elapsed = now - lastScrollTime
                 if (elapsed < 100L) {
                     delay(100L - elapsed)
                 }
-                if (activeScrollJob?.isActive == true) return@collect
+                if (activeScrollJob?.isActive == true || isUserTouchingList || isTextSelectionActive) return@collect
                 if (followLatest && anchorIndex > 0) {
                     val lastVisibleItem = listState.layoutInfo.visibleItemsInfo.lastOrNull()
                     if (lastVisibleItem != null && lastVisibleItem.index >= anchorIndex - 2) {

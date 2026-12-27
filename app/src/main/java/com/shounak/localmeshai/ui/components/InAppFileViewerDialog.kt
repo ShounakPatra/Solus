@@ -277,9 +277,18 @@ internal fun InAppFileViewerDialog(
     val mono = InAppFileViewer.isMonospace(file)
     val isMarkdown = remember(file.absolutePath) { InAppFileViewer.isMarkdownPreviewable(file) }
     var renderMarkdown by remember(file.absolutePath) { mutableStateOf(isMarkdown) }
+    var enteredSelectFromMarkdown by remember(file.absolutePath) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     // Non-null start index enters smooth bounded multi-line SelectionContainer mode.
     var selectionStartLine by remember(file.absolutePath) { mutableStateOf<Int?>(null) }
+
+    fun exitSelectionMode() {
+        selectionStartLine = null
+        if (enteredSelectFromMarkdown) {
+            renderMarkdown = true
+            enteredSelectFromMarkdown = false
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -289,7 +298,7 @@ internal fun InAppFileViewerDialog(
         )
     ) {
         BackHandler {
-            if (selectionStartLine != null) selectionStartLine = null else onDismiss()
+            if (selectionStartLine != null) exitSelectionMode() else onDismiss()
         }
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -316,7 +325,7 @@ internal fun InAppFileViewerDialog(
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f))
                             .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
                             .clickable {
-                                if (selectionStartLine != null) selectionStartLine = null else onDismiss()
+                                if (selectionStartLine != null) exitSelectionMode() else onDismiss()
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -367,6 +376,7 @@ internal fun InAppFileViewerDialog(
                             compact = true,
                             onClick = {
                                 selectionStartLine = null
+                                enteredSelectFromMarkdown = false
                                 renderMarkdown = !renderMarkdown
                             }
                         )
@@ -639,8 +649,9 @@ internal fun InAppFileViewerDialog(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 if (selectionStartLine != null) {
-                                    selectionStartLine = null
+                                    exitSelectionMode()
                                 } else {
+                                    enteredSelectFromMarkdown = isMarkdown && renderMarkdown
                                     renderMarkdown = false
                                     selectionStartLine = listState.firstVisibleItemIndex
                                 }

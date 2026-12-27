@@ -6,8 +6,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -542,6 +545,79 @@ fun HighlightedMessageText(
             modifier = modifier.fillMaxWidth(),
             textAlign = TextAlign.Start
         )
+    }
+}
+
+val LocalOnTextSelectionActive = compositionLocalOf<((Boolean) -> Unit)?> { null }
+
+/**
+ * Keeps [androidx.compose.foundation.text.selection.SelectionContainer] usable even while a model is
+ * actively streaming tokens. Normal streaming renders live updates with zero delay; as soon as
+ * the user presses the message or Android's Copy/Select toolbar is open, the rendered text snapshot
+ * holds steady so Compose does not cancel the long-press or clear selection handles.
+ */
+@Composable
+fun StreamingSelectableContent(
+    isStreaming: Boolean,
+    displayText: String,
+    segments: List<ModelAnswerSegment>,
+    modifier: Modifier = Modifier,
+    content: @Composable (displayText: String, segments: List<ModelAnswerSegment>) -> Unit
+) {
+    val onSelectionActiveChange = LocalOnTextSelectionActive.current
+    val textToolbar = androidx.compose.ui.platform.LocalTextToolbar.current
+    var isPointerDown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var isToolbarShown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(isStreaming, isPointerDown, textToolbar) {
+        if (!isStreaming && !isToolbarShown) {
+            isToolbarShown = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val shown = textToolbar.status == androidx.compose.ui.platform.TextToolbarStatus.Shown
+            if (isToolbarShown != shown) {
+                isToolbarShown = shown
+            }
+            if (!isStreaming && !isPointerDown && !shown) break
+            kotlinx.coroutines.delay(80L)
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(isToolbarShown, onSelectionActiveChange) {
+        onSelectionActiveChange?.invoke(isToolbarShown)
+    }
+    androidx.compose.runtime.DisposableEffect(onSelectionActiveChange) {
+        onDispose { onSelectionActiveChange?.invoke(false) }
+    }
+
+    val freezeUpdates = isStreaming && (isPointerDown || isToolbarShown)
+    var renderedText by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(displayText) }
+    var renderedSegments by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(segments) }
+    if (!freezeUpdates) {
+        renderedText = displayText
+        renderedSegments = segments
+    }
+
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier.pointerInput(isStreaming) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    val pressed = event.changes.any { it.pressed }
+                    if (isPointerDown != pressed) {
+                        isPointerDown = pressed
+                    }
+                    if (!pressed && textToolbar.status == androidx.compose.ui.platform.TextToolbarStatus.Shown) {
+                        isToolbarShown = true
+                    }
+                }
+            }
+        }
+    ) {
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            content(renderedText, renderedSegments)
+        }
     }
 }
 

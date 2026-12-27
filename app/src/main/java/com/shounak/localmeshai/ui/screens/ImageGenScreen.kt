@@ -2451,12 +2451,16 @@ fun VisionChatBubble(
                             }
                         }
                     } else if (!isStalePlaceholder) {
-                        val segmentRanges = remember(displayText, segments) {
-                            com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
-                        }
-                        val renderMessageContent: @Composable () -> Unit = {
+                        com.shounak.localmeshai.ui.components.StreamingSelectableContent(
+                            isStreaming = isStreaming,
+                            displayText = displayText,
+                            segments = segments
+                        ) { renderedDisplayText, renderedSegments ->
+                            val segmentRanges = remember(renderedDisplayText, renderedSegments) {
+                                com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(renderedDisplayText, renderedSegments)
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                segments.forEachIndexed { segIdx, segment ->
+                                renderedSegments.forEachIndexed { segIdx, segment ->
                                     when (segment) {
                                         is ModelAnswerSegment.Text -> {
                                             if (segment.text.isNotBlank() && (!segment.text.startsWith("⚠️ Error:") || errorMessage != null)) {
@@ -2489,7 +2493,6 @@ fun VisionChatBubble(
                                 }
                             }
                         }
-                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)
