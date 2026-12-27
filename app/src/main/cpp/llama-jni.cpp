@@ -180,7 +180,12 @@ static void llama_jni_log_callback(enum ggml_log_level level, const char * text,
     }
     if (!msg.empty()) {
         if (level == GGML_LOG_LEVEL_ERROR || msg.find("error") != std::string::npos || msg.find("failed") != std::string::npos) {
-            g_last_error_log = msg;
+            const bool isGenericLoadWrapper =
+                msg.find("llama_model_load_from_file_impl: failed to load model") != std::string::npos ||
+                msg == "llama_model_load: failed to load model";
+            if (!isGenericLoadWrapper || g_last_error_log.empty()) {
+                g_last_error_log = msg;
+            }
         }
         if (g_recent_logs.size() >= 60) {
             g_recent_logs.erase(g_recent_logs.begin());

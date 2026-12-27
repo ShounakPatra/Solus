@@ -309,6 +309,7 @@ struct llama_layer {
     struct ggml_tensor * wv_enc    = nullptr;
     struct ggml_tensor * wo_enc    = nullptr;
     struct ggml_tensor * wqkv_gate = nullptr;
+    struct ggml_tensor * wqkv_z    = nullptr; // qwen3.5 fused attn_qkv_gate
     // K2 Horizon MoVA
     struct ggml_tensor * attn_v_gate   = nullptr;
     struct ggml_tensor * attn_v_gate_b = nullptr;
@@ -405,6 +406,7 @@ struct llama_layer {
     struct ggml_tensor * ssm_beta_alpha = nullptr;
 
     // qwen3.5
+    struct ggml_tensor * ssm_beta_alpha_cat = nullptr;
     struct ggml_tensor * ssm_alpha = nullptr;
 
     // rwkv
