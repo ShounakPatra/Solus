@@ -1609,7 +1609,7 @@ fun SettingsDialog(
                                         ) {
                                             listOf(
                                                 "AUTO" to "Auto (NPU/GPU/CPU)",
-                                                "NPU" to (npuSnapshot?.primaryBadgeLabel ?: "Hardware NPU"),
+                                                "NPU" to (npuSnapshot?.takeIf { it.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE }?.primaryBadgeLabel ?: "NPU"),
                                                 "VULKAN" to "GPU (Vulkan / LiteRT)",
                                                 "CPU" to "CPU (Safe)"
                                             ).forEach { (backendPref, label) ->

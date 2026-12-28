@@ -393,7 +393,7 @@ private fun ModelProfilesDialog(models: List<ModelInfo>, hazeState: HazeState, o
                         color = androidx.compose.ui.graphics.Color(0xFFF59E0B)
                     )
                 }
-                val npuLabel = npuSnapshot?.primaryBadgeLabel ?: "NPU"
+                val npuLabel = npuSnapshot?.takeIf { it.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE }?.primaryBadgeLabel ?: "NPU"
                 val npuAvailable = npuSnapshot?.anyNpuSupported == true
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),

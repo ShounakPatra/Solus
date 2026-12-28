@@ -1410,13 +1410,20 @@ fun ModelManagerScreen(
                 scaleY = addFabScale
             }
             .clip(addFabShape)
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                addFabShape
+            )
             .hazeEffect(
                 state = hazeState,
                 style = HazeStyle(
-                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     blurRadius = 26.dp,
-                    tint = HazeTint(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                    noiseFactor = 0.08f
+                    tints = listOf(
+                        HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)),
+                        HazeTint(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                    ),
+                    noiseFactor = 0.06f
                 )
             )
             .border(
@@ -1553,16 +1560,30 @@ private fun ModelManagerFloatingTopBar(
 
     val barShape = RoundedCornerShape(21.dp)
     val glassStyle = HazeStyle(
-        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.50f),
-        tint = HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.28f)),
+        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.84f),
+        tint = HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.54f)),
         blurRadius = 24.dp,
         noiseFactor = 0.05f
     )
     val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    val headerScrimColor = MaterialTheme.colorScheme.background
 
     val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
     var isSearchFocused by remember { mutableStateOf(false) }
 
+    Box(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(statusBarTop + 74.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to headerScrimColor.copy(alpha = 0.94f),
+                        0.68f to headerScrimColor.copy(alpha = 0.80f),
+                        1f to Color.Transparent
+                    )
+                )
+        )
     androidx.compose.animation.AnimatedContent(
         targetState = isSearchExpanded,
         transitionSpec = {
@@ -1579,7 +1600,7 @@ private fun ModelManagerFloatingTopBar(
                         androidx.compose.animation.scaleOut(targetScale = 0.92f))
             }
         },
-        modifier = modifier,
+        modifier = Modifier.fillMaxWidth(),
         label = "model_manager_search_bar"
     ) { searchOpen ->
         if (searchOpen) {
@@ -1595,6 +1616,7 @@ private fun ModelManagerFloatingTopBar(
                     modifier = Modifier
                         .size(42.dp)
                         .liquidGlassTap(closeInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
                         .hazeEffect(state = hazeState, style = glassStyle)
                         .border(1.dp, borderColor, CircleShape)
                         .clickable(interactionSource = closeInteraction, indication = null, onClick = onCloseSearch),
@@ -1697,6 +1719,7 @@ private fun ModelManagerFloatingTopBar(
                     modifier = Modifier
                         .size(42.dp)
                         .liquidGlassTap(backInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
                         .hazeEffect(state = hazeState, style = glassStyle)
                         .border(1.dp, borderColor, CircleShape)
                         .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
@@ -1733,6 +1756,7 @@ private fun ModelManagerFloatingTopBar(
                     modifier = Modifier
                         .size(42.dp)
                         .liquidGlassTap(searchInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
                         .hazeEffect(state = hazeState, style = glassStyle)
                         .border(1.dp, borderColor, CircleShape)
                         .clickable(interactionSource = searchInteraction, indication = null, onClick = onOpenSearch),
@@ -1747,6 +1771,7 @@ private fun ModelManagerFloatingTopBar(
                 }
             }
         }
+    }
     }
 }
 

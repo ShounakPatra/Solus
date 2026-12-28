@@ -5741,10 +5741,10 @@ private fun ChatTopControlsOverlay(
         }
         val hardwareNames by produceState(
             initialValue = DeviceUtils.HardwareAcceleratorNames(
-                npuName = DeviceUtils.resolveManufacturerFallback(),
-                cpuName = DeviceUtils.resolveManufacturerFallback(),
-                gpuName = DeviceUtils.resolveManufacturerFallback(),
-                manufacturerName = DeviceUtils.resolveManufacturerFallback()
+                npuName = "NPU",
+                cpuName = "CPU",
+                gpuName = "GPU",
+                manufacturerName = "Unknown"
             ),
             key1 = npuSnapshot
         ) {

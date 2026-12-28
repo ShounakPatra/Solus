@@ -213,13 +213,13 @@ internal fun ModelAdvisorCard(
     }.value
 
     val deviceLine = device?.let {
+        val coreLabel = if (it.bigCores > 0) "${it.cpuCores} cores (${it.bigCores} big)" else "${it.cpuCores} cores"
         String.format(
             Locale.US,
-            "%.1f GB RAM · %s · %d cores (%d big) · %.0f GB/s%s",
+            "%.1f\u00A0GB RAM · %s · %s · %.0f\u00A0GB/s%s",
             it.totalRamGiB,
             it.socName,
-            it.cpuCores,
-            it.bigCores,
+            coreLabel,
             it.bandwidthGBs,
             if (it.bandwidthMeasured) "" else " (est.)"
         )

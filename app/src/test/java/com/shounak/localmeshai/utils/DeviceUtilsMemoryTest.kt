@@ -49,4 +49,15 @@ class DeviceUtilsMemoryTest {
         // 4 core device uses 3 threads
         assertEquals(3, DeviceUtils.recommendedThreadCountForCoresAndRam(cores = 4, totalRamGB = 8.0))
     }
+
+    @Test
+    fun sanitizeAcceleratorLabelRejectsNumericAndGenericLabels() {
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("0", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("123", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("Tinydroid", "Tinydroid", "GPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("AArch64 Processor", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("Unknown SoC", "Generic", "CPU"))
+        assertEquals("Adreno (TM) 750", DeviceUtils.sanitizeAcceleratorLabel("Adreno (TM) 750", "Qualcomm", "GPU"))
+        assertEquals("MediaTek MT6878", DeviceUtils.sanitizeAcceleratorLabel("MediaTek MT6878", "MediaTek", "CPU"))
+    }
 }

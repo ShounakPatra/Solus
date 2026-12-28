@@ -183,7 +183,7 @@ fun SpecializedModelsMenuCard(
                         border = BorderStroke(0.7.dp, if (isSearchInstalled) Color(0xFF10B981).copy(alpha = 0.60f) else colors.outlineVariant.copy(alpha = 0.40f))
                     ) {
                         Text(
-                            text = if (isSearchInstalled) "Search: Downloaded" else "Search: 7 MiB",
+                            text = if (isSearchInstalled) "Search: Downloaded" else "Search: 8 MB",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = if (isSearchInstalled) Color(0xFF10B981) else colors.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,

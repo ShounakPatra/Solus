@@ -112,6 +112,9 @@ fun RagKnowledgeBaseDialog(
         val dialogShape = RoundedCornerShape(24.dp)
         Box(
             modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(vertical = 8.dp)
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.88f)
                 .glassEffect(

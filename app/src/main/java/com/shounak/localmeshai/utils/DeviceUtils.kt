@@ -637,54 +637,56 @@ object DeviceUtils {
             ?: "Unknown"
     }
 
+    internal fun sanitizeAcceleratorLabel(
+        candidate: String?,
+        manufacturerFallback: String,
+        genericFallback: String
+    ): String? {
+        val trimmed = candidate?.trim().orEmpty()
+        if (trimmed.length < 3 || trimmed.all { it.isDigit() }) return null
+        val isGeneric = trimmed.equals("Unknown SoC", ignoreCase = true) ||
+            trimmed.equals("Generic ARM64 SoC", ignoreCase = true) ||
+            trimmed.equals("unknown", ignoreCase = true) ||
+            trimmed.equals("this chipset", ignoreCase = true) ||
+            trimmed.equals("AArch64 Processor", ignoreCase = true) ||
+            trimmed.equals(manufacturerFallback, ignoreCase = true) ||
+            trimmed.equals(genericFallback, ignoreCase = true)
+        return if (isGeneric) null else trimmed
+    }
+
     fun getExactCpuName(context: Context? = null): String {
-        val fallback = resolveManufacturerFallback()
+        val mfr = resolveManufacturerFallback()
         val soc = getDeviceSoCInfo(context)
-        val candidate = soc.title.trim()
-        val isGeneric = candidate.isBlank() ||
-            candidate.equals("Unknown SoC", ignoreCase = true) ||
-            candidate.equals("Generic ARM64 SoC", ignoreCase = true) ||
-            candidate.equals("unknown", ignoreCase = true) ||
-            candidate.equals("this chipset", ignoreCase = true)
-        if (!isGeneric) return candidate
+        sanitizeAcceleratorLabel(soc.title, mfr, "CPU")?.let { return it }
 
         val cpuInfoProcessor = runCatching {
             java.io.File("/proc/cpuinfo").useLines { lines ->
-                lines.firstOrNull { line ->
-                    line.startsWith("model name", ignoreCase = true) ||
+                lines.mapNotNull { line ->
+                    val matchesKey = line.startsWith("model name", ignoreCase = true) ||
                         line.startsWith("Processor", ignoreCase = true) ||
                         line.startsWith("Hardware", ignoreCase = true)
-                }?.substringAfter(":")?.trim().orEmpty()
+                    if (!matchesKey) null
+                    else sanitizeAcceleratorLabel(line.substringAfter(":", ""), mfr, "CPU")
+                }.firstOrNull()
             }
-        }.getOrDefault("")
-        if (cpuInfoProcessor.isNotBlank() &&
-            !cpuInfoProcessor.equals("unknown", ignoreCase = true) &&
-            !cpuInfoProcessor.equals("AArch64 Processor", ignoreCase = true)
-        ) {
-            return cpuInfoProcessor
-        }
-        return fallback
+        }.getOrNull()
+        return cpuInfoProcessor ?: "CPU"
     }
 
     fun getExactGpuName(): String {
-        val fallback = resolveManufacturerFallback()
+        val mfr = resolveManufacturerFallback()
         val vulkanGpu = runCatching {
             com.shounak.localmeshai.ai.LlamaCppEngine.getVulkanDeviceInfo()
                 ?.devices
                 ?.firstOrNull()
                 ?.name
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
         }.getOrNull()
-        if (!vulkanGpu.isNullOrBlank()) return vulkanGpu
+        sanitizeAcceleratorLabel(vulkanGpu, mfr, "GPU")?.let { return it }
 
         val glGpu = cachedGlRendererName ?: probeEglGpuRenderer().also {
             if (!it.isNullOrBlank()) cachedGlRendererName = it
         }
-        if (!glGpu.isNullOrBlank() && !glGpu.equals("unknown", ignoreCase = true)) {
-            return glGpu
-        }
-        return fallback
+        return sanitizeAcceleratorLabel(glGpu, mfr, "GPU") ?: "GPU"
     }
 
     private fun probeEglGpuRenderer(): String? = runCatching {
@@ -744,7 +746,11 @@ object DeviceUtils {
     ): HardwareAcceleratorNames {
         val mfr = resolveManufacturerFallback()
         val snap = npuSnapshot ?: runCatching { com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(context) }.getOrNull()
-        val npuName = snap?.exactNpuName?.takeIf { it.isNotBlank() && !it.equals("NPU", ignoreCase = true) } ?: mfr
+        val npuName = if (snap != null && snap.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE) {
+            snap.exactNpuName.takeIf { it.isNotBlank() } ?: "NPU"
+        } else {
+            "NPU"
+        }
         val cpuName = getExactCpuName(context)
         val gpuName = getExactGpuName()
         return HardwareAcceleratorNames(

@@ -1092,19 +1092,13 @@ fun GlassDropdownMenu(
         )
     } else {
         listOf(
-            colors.surfaceContainerHigh.copy(alpha = 0.96f),
-            colors.surfaceContainer.copy(alpha = 0.93f),
-            colors.surfaceContainerHigh.copy(alpha = 0.96f)
+            colors.surfaceContainerHighest,
+            colors.surfaceContainerHigh,
+            colors.surfaceContainerHighest
         )
     }
 
-    val glassModifier = modifier
-        .graphicsLayer {
-            scaleX = menuScale
-            scaleY = menuScale
-            alpha = menuAlpha
-            this.transformOrigin = transformOrigin
-        }
+    val surfaceModifier = modifier
         .clip(shape)
         .background(
             brush = Brush.linearGradient(gradientColors),
@@ -1124,6 +1118,14 @@ fun GlassDropdownMenu(
         )
 
     if (centerUnderAnchor) {
+        val animatedGlassModifier = Modifier
+            .graphicsLayer {
+                scaleX = menuScale
+                scaleY = menuScale
+                alpha = menuAlpha
+                this.transformOrigin = transformOrigin
+            }
+            .then(surfaceModifier)
         val density = LocalDensity.current
         val horizontalMarginPx = with(density) { 12.dp.roundToPx() }
         val offsetXPx = with(density) { offset.x.roundToPx() }
@@ -1158,15 +1160,15 @@ fun GlassDropdownMenu(
             properties = properties
         ) {
             Column(
-                modifier = glassModifier.padding(vertical = 8.dp),
+                modifier = animatedGlassModifier.padding(vertical = 8.dp),
                 content = content
             )
         }
     } else {
         DropdownMenu(
-            expanded = true,
+            expanded = expanded,
             onDismissRequest = onDismissRequest,
-            modifier = glassModifier,
+            modifier = surfaceModifier,
             shape = shape,
             containerColor = Color.Transparent,
             tonalElevation = 0.dp,
