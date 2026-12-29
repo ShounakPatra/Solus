@@ -1940,12 +1940,17 @@ fun ChatScreen(
                 ComposerAttachmentTray(
                     visible = attachmentMenuExpanded,
                     hazeState = hazeState,
-                    supportsVision = effectiveSupportsAttachments &&
-                        runtimeSnapshot?.capabilities?.supportsVision == true,
-                    supportsAudio = effectiveSupportsAttachments && selectedSupportsAudio,
+                    supportsVision = effectiveSupportsAttachments && (
+                        runtimeSnapshot?.capabilities?.supportsVision == true ||
+                            (selectedModel?.isMultimodal == true && !isCurrentModelReady)
+                        ),
+                    supportsAudio = effectiveSupportsAttachments && (
+                        selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady)
+                        ),
                     visionDisabledReason = when {
                         selectedModel == null -> "Select a model"
                         !effectiveSupportsAttachments -> "Start a multimodal chat to use images or audio"
+                        !isCurrentModelReady && selectedModel.isMultimodal -> null
                         !isCurrentModelReady -> "Initialize the model to use images"
                         runtimeSnapshot?.capabilities?.supportsVision != true ->
                             "Image input unavailable in this runtime"

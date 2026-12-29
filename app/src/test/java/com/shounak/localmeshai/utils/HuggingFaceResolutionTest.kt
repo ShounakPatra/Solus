@@ -1,6 +1,7 @@
 package com.shounak.localmeshai.utils
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -176,5 +177,51 @@ class HuggingFaceResolutionTest {
         assertNull("Folder link must require explicit variant selection", folderSelection.preselectedVariant)
         assertEquals(1, folderSelection.variants.size)
         assertEquals("folder-A/model1.gguf", folderSelection.variants.first().mainFiles.first().path)
+    }
+
+    @Test
+    fun testVisionAutoDetectionAndGenericProjectorMatching() {
+        assertTrue(HuggingFaceModelResolver.detectIsVision(pipelineTag = "image-text-to-text", repoId = "org/model"))
+        assertTrue(HuggingFaceModelResolver.detectIsVision(repoId = "unsloth/gemma-4-E2B-it-GGUF"))
+        assertTrue(
+            HuggingFaceModelResolver.detectIsVision(
+                repoId = "org/custom",
+                files = listOf(RepoFile("model.gguf"), RepoFile("mmproj-Q8_0.gguf"))
+            )
+        )
+        assertFalse(HuggingFaceModelResolver.detectIsVision(pipelineTag = "text-to-image", repoId = "org/flux-vision"))
+        assertFalse(HuggingFaceModelResolver.detectIsVision(pipelineTag = "text-generation", repoId = "org/llama-3.2-1b"))
+
+        val gemmaRepo = ResolvedRepoInfo(
+            repoId = "unsloth/gemma-4-E2B-it-GGUF",
+            requestedRevision = "main",
+            commitSha = "abc123",
+            files = listOf(
+                RepoFile("gemma-4-E2B-it-IQ4_NL.gguf", 4_030_000_000L),
+                RepoFile("mmproj-BF16.gguf", 900_000_000L),
+                RepoFile("mmproj-Q8_0.gguf", 600_000_000L)
+            )
+        )
+        val gemmaVariant = HuggingFaceModelResolver.groupVariants(gemmaRepo).single()
+        assertEquals("mmproj-Q8_0.gguf", gemmaVariant.projectorFile?.fileName)
+        assertTrue(gemmaVariant.hasVisionCapability)
+        val gemmaSpec = HuggingFaceModelResolver.createDownloadSpec(gemmaRepo, gemmaVariant, "gemma-v", gemmaVariant.projectorFile)
+        assertTrue(gemmaSpec.capabilities.supportsVision)
+
+        val liteRtVisionRepo = ResolvedRepoInfo(
+            repoId = "google/gemma-4-E2B-it-litert",
+            requestedRevision = "main",
+            commitSha = "def456",
+            pipelineTag = "image-text-to-text",
+            files = listOf(RepoFile("gemma-4-E2B-it.litertlm", 2_500_000_000L))
+        )
+        val liteRtVariant = HuggingFaceModelResolver.groupVariants(liteRtVisionRepo).single()
+        assertTrue(liteRtVariant.hasVisionCapability)
+        val liteRtSpec = HuggingFaceModelResolver.createDownloadSpec(liteRtVisionRepo, liteRtVariant, "gemma-l")
+        assertTrue(liteRtSpec.capabilities.supportsVision)
+
+        assertEquals("2m", HuggingFaceModelResolver.formatCompactCount(2_000_000L))
+        assertEquals("173.95k", HuggingFaceModelResolver.formatCompactCount(173_950L))
+        assertEquals("404", HuggingFaceModelResolver.formatCompactCount(404L))
     }
 }

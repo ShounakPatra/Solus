@@ -623,6 +623,11 @@ private fun HuggingFaceImportSection(
     val coroutineScope = rememberCoroutineScope()
     val inputUrl by mainViewModel.hfInputUrl.collectAsState()
     val hfState by mainViewModel.hfResolutionState.collectAsState()
+    val searchResults by mainViewModel.hfSearchResults.collectAsState()
+    val isSearching by mainViewModel.isHfSearching.collectAsState()
+    val searchError by mainViewModel.hfSearchError.collectAsState()
+    val searchAuthor by mainViewModel.hfSearchAuthor.collectAsState()
+    val searchSort by mainViewModel.hfSearchSort.collectAsState()
 
     // Fallback direct URL state
     val directName by mainViewModel.directName.collectAsState()
@@ -633,16 +638,82 @@ private fun HuggingFaceImportSection(
     val submissionSummary by mainViewModel.hfSubmissionSummary.collectAsState()
     val repositoryDownloadStates by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
     val context = LocalContext.current
+    val totalRamGiB = remember(context) { com.shounak.localmeshai.utils.DeviceUtils.getTotalRamGB(context) }
     var previewTarget by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
+    var showAuthorDialog by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var authorDraft by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             com.shounak.localmeshai.utils.RepositoryFileDownloads.hydrate(context)
+        }
+    }
+    LaunchedEffect(inputUrl) {
+        val clean = inputUrl.trim()
+        if (clean.length >= 2 && mainViewModel.isHuggingFaceSearchQuery(clean) && hfState is HfResolutionUiState.Idle) {
+            kotlinx.coroutines.delay(450L)
+            mainViewModel.searchHuggingFace(clean)
         }
     }
     var fileFilter by rememberSaveable { mutableStateOf("") }
     val isSubmittingVariant by mainViewModel.isSubmittingVariantDownload.collectAsState()
     val variantSubmissionError by mainViewModel.variantSubmissionError.collectAsState()
     var actionError by remember { mutableStateOf<String?>(null) }
+
+    if (showAuthorDialog) {
+        com.shounak.localmeshai.ui.components.SolusDialog(
+            onDismissRequest = { showAuthorDialog = false }
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Filter by author",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedTextField(
+                        value = authorDraft,
+                        onValueChange = { authorDraft = it },
+                        label = { Text("Hugging Face author (e.g. unsloth, bartowski)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    ) {
+                        if (searchAuthor.isNotBlank()) {
+                            com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                onClick = {
+                                    mainViewModel.updateHfSearchAuthor("")
+                                    showAuthorDialog = false
+                                }
+                            ) { Text("Clear") }
+                        }
+                        com.shounak.localmeshai.utils.SolusGlassTextButton(
+                            onClick = { showAuthorDialog = false }
+                        ) { Text("Cancel") }
+                        LiquidGlassButton(
+                            onClick = {
+                                mainViewModel.updateHfSearchAuthor(authorDraft)
+                                showAuthorDialog = false
+                            },
+                            hazeState = hazeState,
+                            shape = RoundedCornerShape(10.dp),
+                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) { Text("Apply") }
+                    }
+                }
+            }
+        }
+    }
 
     previewTarget?.let { (fileToView, repoForView) ->
         com.shounak.localmeshai.ui.components.InAppFileViewerDialog(
@@ -663,7 +734,7 @@ private fun HuggingFaceImportSection(
             }
         }
         Text(
-            text = "Browse and download models directly from Hugging Face repositories. Required companions and shards are resolved automatically.",
+            text = "Search Hugging Face by model name, owner/repo, or URL. Text & vision models are detected automatically with memory estimates for this device (${String.format(Locale.US, "%.1f", totalRamGiB)} GB RAM).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -690,9 +761,10 @@ private fun HuggingFaceImportSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val isSearchInput = mainViewModel.isHuggingFaceSearchQuery(inputUrl)
             OutlinedTextField(
                 value = inputUrl,
                 onValueChange = {
@@ -703,19 +775,120 @@ private fun HuggingFaceImportSection(
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
                     .padding(horizontal = 2.dp),
-                label = { Text("Repository or model URL") },
-                leadingIcon = { Icon(AppIcons.Link, contentDescription = null) },
+                label = { Text("Search name, owner/repo, or URL") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isSearchInput || inputUrl.isBlank()) AppIcons.Search else AppIcons.Link,
+                        contentDescription = null
+                    )
+                },
+                trailingIcon = if (inputUrl.isNotBlank()) {
+                    {
+                        IconButton(onClick = {
+                            mainViewModel.updateHfInputUrl("")
+                            actionError = null
+                        }) {
+                            Icon(AppIcons.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp)
             )
 
+            // Author filter + Sort chips (like PocketPal AI) shown when browsing/searching
+            if (hfState is HfResolutionUiState.Idle) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (searchAuthor.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                        border = BorderStroke(
+                            0.7.dp,
+                            if (searchAuthor.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                authorDraft = searchAuthor
+                                showAuthorDialog = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (searchAuthor.isNotBlank()) "Author: $searchAuthor" else "Author",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (searchAuthor.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Icon(AppIcons.ExpandMore, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                    }
+
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { showSortMenu = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = searchSort.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Icon(AppIcons.ExpandMore, contentDescription = null, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        com.shounak.localmeshai.utils.GlassDropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false },
+                            hazeState = hazeState
+                        ) {
+                            com.shounak.localmeshai.utils.HfSearchSort.entries.forEach { option ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            option.label,
+                                            fontWeight = if (option == searchSort) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (option == searchSort) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showSortMenu = false
+                                        mainViewModel.updateHfSearchSort(option)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val inputClass = mainViewModel.classifyModelInput(inputUrl)
             LiquidGlassButton(
                 onClick = {
                     actionError = null
                     mainViewModel.submitLinkImport(inputUrl, sheetSessionId)
                 },
                 hazeState = hazeState,
-                enabled = inputUrl.isNotBlank() && hfState !is HfResolutionUiState.Loading,
+                enabled = (inputUrl.isNotBlank() || searchAuthor.isNotBlank()) &&
+                    hfState !is HfResolutionUiState.Loading && !isSearching,
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp),
@@ -723,7 +896,15 @@ private fun HuggingFaceImportSection(
                 tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
             ) {
-                Text(if (mainViewModel.classifyModelInput(inputUrl) == com.shounak.localmeshai.ui.viewmodels.ModelInputClassification.HuggingFace) "Browse repository files" else "Add & download")
+                Text(
+                    when {
+                        inputClass == com.shounak.localmeshai.ui.viewmodels.ModelInputClassification.HuggingFace ->
+                            "Browse repository files"
+                        inputClass == com.shounak.localmeshai.ui.viewmodels.ModelInputClassification.DirectDownload ->
+                            "Add & download"
+                        else -> "Search Hugging Face"
+                    }
+                )
             }
         }
 
@@ -810,16 +991,156 @@ private fun HuggingFaceImportSection(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Repository: ${repoInfo.repoId}", style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text("Revision: ${repoInfo.commitSha.take(10)} (${repoInfo.requestedRevision})", style = MaterialTheme.typography.bodySmall)
+                        if (searchResults.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { mainViewModel.backToHfSearchResults() },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(AppIcons.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text("Search results", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        val visionAccent = Color(0xFF2DD4BF)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (repoInfo.author.isNotBlank()) {
+                                Text(
+                                    text = repoInfo.author,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            when {
+                                repoInfo.isVision -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = visionAccent.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.7.dp, visionAccent.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(12.dp))
+                                            Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = visionAccent)
+                                        }
+                                    }
+                                }
+                                repoInfo.isTextToImage -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(AppIcons.Image, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(12.dp))
+                                            Text("Image Gen", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                    ) {
+                                        Text(
+                                            "Text",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = repoInfo.modelName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val relAge = remember(repoInfo.lastModified) {
+                            com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatRelativeAge(repoInfo.lastModified)
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (relAge != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(AppIcons.Schedule, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Updated $relAge", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            if (repoInfo.downloads > 0L) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatCompactCount(repoInfo.downloads), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            if (repoInfo.likes > 0L) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        "♥ ${com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatCompactCount(repoInfo.likes)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text("Revision: ${repoInfo.commitSha.take(10)} (${repoInfo.requestedRevision}) • Device RAM: ${String.format(Locale.US, "%.1f", totalRamGiB)} GB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Repository files (${state.browseFiles.size})",
+                                text = "Available files (${state.browseFiles.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
@@ -997,12 +1318,89 @@ private fun HuggingFaceImportSection(
                                             unsupportedReason != null -> "Unsupported • won't download"
                                             else -> "Files only / companion"
                                         }
-                                        Text("${repositoryFileSize(file.sizeBytes)} • $category", style = MaterialTheme.typography.labelSmall,
-                                            color = when {
-                                                unsupportedReason != null -> MaterialTheme.colorScheme.error
-                                                automatic -> MaterialTheme.colorScheme.primary
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            })
+                                        val memoryLevel = remember(totalRamGiB, file.sizeBytes, variant?.totalSizeBytes, variant?.format, variant?.hasVisionCapability) {
+                                            if (variant != null && !file.isProjector) {
+                                                com.shounak.localmeshai.utils.ModelMemoryAssessment.assessFileForDeviceRam(
+                                                    totalRamGiB = totalRamGiB,
+                                                    fileSizeBytes = variant.totalSizeBytes.takeIf { it > 0L } ?: file.sizeBytes,
+                                                    format = variant.format,
+                                                    includeVisionOverhead = variant.hasVisionCapability
+                                                )
+                                            } else {
+                                                com.shounak.localmeshai.utils.ModelMemoryAssessment.MemoryWarningLevel.Ok
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "${repositoryFileSize(file.sizeBytes)} • $category",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = when {
+                                                    unsupportedReason != null -> MaterialTheme.colorScheme.error
+                                                    automatic -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                            if (memoryLevel == com.shounak.localmeshai.utils.ModelMemoryAssessment.MemoryWarningLevel.Low) {
+                                                val lowColor = MaterialTheme.colorScheme.error
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = lowColor.copy(alpha = 0.18f),
+                                                    border = BorderStroke(0.6.dp, lowColor.copy(alpha = 0.50f))
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(AppIcons.Memory, contentDescription = null, tint = lowColor, modifier = Modifier.size(11.dp))
+                                                        Text("Low memory", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = lowColor)
+                                                    }
+                                                }
+                                            } else if (memoryLevel == com.shounak.localmeshai.utils.ModelMemoryAssessment.MemoryWarningLevel.Tight) {
+                                                val tightColor = Color(0xFFF59E0B)
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = tightColor.copy(alpha = 0.16f),
+                                                    border = BorderStroke(0.6.dp, tightColor.copy(alpha = 0.45f))
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(AppIcons.Memory, contentDescription = null, tint = tightColor, modifier = Modifier.size(11.dp))
+                                                        Text("Memory tight", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = tightColor)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (variant != null && variant.hasVisionCapability && !file.isProjector) {
+                                            val visionColor = Color(0xFF2DD4BF)
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = visionColor.copy(alpha = 0.14f),
+                                                border = BorderStroke(0.6.dp, visionColor.copy(alpha = 0.42f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(AppIcons.Visibility, contentDescription = null, tint = visionColor, modifier = Modifier.size(11.dp))
+                                                    Text(
+                                                        text = variant.projectorFile?.let { "Includes vision (${it.fileName})" } ?: "Includes vision capability",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                        color = visionColor,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (isModelDownloading) {
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
@@ -1296,6 +1694,161 @@ private fun HuggingFaceImportSection(
                             )
                         }
                     )
+                } else {
+                    if (isSearching) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Searching Hugging Face…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else if (searchError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = searchError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else if (searchResults.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Results (${searchResults.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val visionAccent = Color(0xFF2DD4BF)
+                            searchResults.forEach { item ->
+                                val relAge = remember(item.lastModified) {
+                                    com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatRelativeAge(item.lastModified)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            actionError = null
+                                            mainViewModel.openHuggingFaceRepoFromSearch(item.repoId)
+                                        }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = item.author,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.modelName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            when {
+                                                item.isVision -> {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = visionAccent.copy(alpha = 0.16f),
+                                                        border = BorderStroke(0.6.dp, visionAccent.copy(alpha = 0.45f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(11.dp))
+                                                            Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = visionAccent)
+                                                        }
+                                                    }
+                                                }
+                                                item.isTextToImage -> {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                                                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Image, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(11.dp))
+                                                            Text("Image Gen", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.tertiary)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (relAge != null) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(AppIcons.Schedule, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(relAge, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                            if (item.downloads > 0L) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatCompactCount(item.downloads),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            if (item.likes > 0L) {
+                                                Text(
+                                                    "♥ ${com.shounak.localmeshai.utils.HuggingFaceModelResolver.formatCompactCount(item.likes)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (cleanUrl.isNotBlank() && mainViewModel.isHuggingFaceSearchQuery(cleanUrl)) {
+                        Text(
+                            text = "No matching Hugging Face models found. Try another name, author filter, or paste a repo URL.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
                 }
             }
         }

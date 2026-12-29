@@ -151,11 +151,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _directSha256 = MutableStateFlow("")
     val directSha256 = _directSha256.asStateFlow()
 
+    private val _hfSearchResults = MutableStateFlow<List<com.shounak.localmeshai.utils.HfSearchResult>>(emptyList())
+    val hfSearchResults = _hfSearchResults.asStateFlow()
+
+    private val _isHfSearching = MutableStateFlow(false)
+    val isHfSearching = _isHfSearching.asStateFlow()
+
+    private val _hfSearchError = MutableStateFlow<String?>(null)
+    val hfSearchError = _hfSearchError.asStateFlow()
+
+    private val _hfSearchAuthor = MutableStateFlow("")
+    val hfSearchAuthor = _hfSearchAuthor.asStateFlow()
+
+    private val _hfSearchSort = MutableStateFlow(com.shounak.localmeshai.utils.HfSearchSort.Relevance)
+    val hfSearchSort = _hfSearchSort.asStateFlow()
+
+    private var hfSearchJob: Job? = null
+
     fun updateHfInputUrl(url: String) {
         if (_hfInputUrl.value != url) {
             _hfInputUrl.value = url
             resetHfResolution()
+            if (url.isBlank() && _hfSearchAuthor.value.isBlank()) {
+                hfSearchJob?.cancel()
+                _hfSearchResults.value = emptyList()
+                _hfSearchError.value = null
+                _isHfSearching.value = false
+            }
         }
+    }
+
+    fun updateHfSearchAuthor(author: String) {
+        _hfSearchAuthor.value = author.trim()
+        val query = if (isHuggingFaceSearchQuery(_hfInputUrl.value)) _hfInputUrl.value.trim() else ""
+        if (query.isNotBlank() || _hfSearchAuthor.value.isNotBlank()) {
+            searchHuggingFace(query)
+        } else {
+            _hfSearchResults.value = emptyList()
+            _hfSearchError.value = null
+        }
+    }
+
+    fun updateHfSearchSort(sort: com.shounak.localmeshai.utils.HfSearchSort) {
+        _hfSearchSort.value = sort
+        val query = if (isHuggingFaceSearchQuery(_hfInputUrl.value)) _hfInputUrl.value.trim() else ""
+        if (query.isNotBlank() || _hfSearchAuthor.value.isNotBlank()) {
+            searchHuggingFace(query)
+        }
+    }
+
+    fun isHuggingFaceSearchQuery(input: String): Boolean {
+        val clean = input.trim()
+        if (clean.isBlank()) return false
+        if (clean.contains("://")) return false
+        if (classifyModelInput(clean) != ModelInputClassification.Invalid) return false
+        return true
+    }
+
+    fun searchHuggingFace(query: String = _hfInputUrl.value) {
+        val cleanQuery = query.trim()
+        val cleanAuthor = _hfSearchAuthor.value.trim()
+        if (cleanQuery.isBlank() && cleanAuthor.isBlank()) {
+            hfSearchJob?.cancel()
+            _hfSearchResults.value = emptyList()
+            _hfSearchError.value = null
+            _isHfSearching.value = false
+            return
+        }
+        hfSearchJob?.cancel()
+        hfSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            _isHfSearching.value = true
+            _hfSearchError.value = null
+            val token = appSettingsData.value.huggingFaceToken.ifBlank { null }
+            val result = HuggingFaceModelResolver.searchRepositories(
+                query = cleanQuery,
+                author = cleanAuthor.ifBlank { null },
+                sort = _hfSearchSort.value,
+                limit = 25,
+                token = token
+            )
+            result.onSuccess { list ->
+                _hfSearchResults.value = list
+                _hfSearchError.value = null
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                _hfSearchError.value = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    err,
+                    target = "Hugging Face",
+                    fallback = "Search failed."
+                )
+            }
+            _isHfSearching.value = false
+        }
+    }
+
+    fun openHuggingFaceRepoFromSearch(repoId: String) {
+        val clean = repoId.trim()
+        if (clean.isBlank()) return
+        submitLinkImport(clean, "")
+    }
+
+    fun backToHfSearchResults() {
+        resetHfResolution()
     }
 
     fun updateDirectName(name: String) {
@@ -2727,8 +2824,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val classification = classifyModelInput(clean)
         when (classification) {
             ModelInputClassification.Invalid -> {
+                if (isHuggingFaceSearchQuery(clean)) {
+                    resetHfResolution()
+                    searchHuggingFace(clean)
+                    return
+                }
                 _hfResolutionState.value = HfResolutionUiState.Error(
-                    "Please enter a valid Hugging Face repository or a direct model URL (.gguf, .task, .litertlm, .onnx, .tflite, .safetensors)."
+                    "Please enter a model name, a Hugging Face repository (owner/repo or URL), or a direct model URL (.gguf, .task, .litertlm, .onnx, .tflite, .safetensors)."
                 )
                 return
             }
@@ -2926,7 +3028,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext Result.failure(IllegalStateException("Store recovery required"))
         }
 
-        val effectiveType = if (selectedProjector != null) ModelType.Vision else ModelType.Text
+        val isAutoVision = !variant.isImageDiffusion && (
+            selectedProjector != null ||
+                (variant.format != ModelFormat.GGUF && repoInfo.isVision)
+            )
+        val effectiveType = if (isAutoVision) ModelType.Vision else ModelType.Text
         val mainPathsKey = variant.mainFiles.joinToString(";") { it.path }
         val projPathKey = selectedProjector?.path.orEmpty()
         val identityKey = "hf://${repoInfo.repoId}@${repoInfo.commitSha}/$mainPathsKey:$projPathKey"
