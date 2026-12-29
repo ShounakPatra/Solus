@@ -800,7 +800,12 @@ fun ModelManagerScreen(
             item(key = "repository_file_downloads") {
                 RepositoryFilesExpandableCard(
                     hazeState = hazeState,
-                    onFindOnHf = { showAddModelSheet = true }
+                    onFindOnHf = { showAddModelSheet = true },
+                    ggufModels = mainViewModel.availableModels.filter {
+                        it.status == ModelStatus.Available &&
+                            (it.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(it.fileName))
+                    },
+                    onPairMmprojFile = { modelId, file -> mainViewModel.attachMmprojFileToModel(modelId, file) }
                 )
             }
 
@@ -882,6 +887,7 @@ fun ModelManagerScreen(
                         },
                         onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
                         onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
                         onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                         isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                         onOpenSettings = { mainViewModel.openSettings(false) },
@@ -960,6 +966,7 @@ fun ModelManagerScreen(
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
                     onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
                     onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
@@ -1283,6 +1290,7 @@ fun ModelManagerScreen(
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
                     onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
                     onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
@@ -2266,6 +2274,7 @@ fun ModelItem(
     onUnsafeTry: (() -> Unit)? = null,
     onRelinkBundle: ((LocalModelImporter.ImportResult) -> Result<Unit>)? = null,
     onAttachMmproj: (suspend (Uri) -> Result<String>)? = null,
+    onAttachMmprojFile: (suspend (File) -> Result<String>)? = null,
     onDetachMmproj: (suspend () -> Result<Unit>)? = null,
     isHfTokenBlank: Boolean = false,
     onOpenSettings: (() -> Unit)? = null,
@@ -3132,10 +3141,34 @@ fun ModelItem(
                 }
 
                 val isGgufForMmproj = model.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(model.fileName)
-                if (model.status == ModelStatus.Available && isGgufForMmproj && (onAttachMmproj != null || onDetachMmproj != null)) {
-                    if (onAttachMmproj != null) {
+                if (model.status == ModelStatus.Available && isGgufForMmproj && (onAttachMmproj != null || onAttachMmprojFile != null || onDetachMmproj != null)) {
+                    val repoStatesForCard by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
+                    val savedMmprojFiles = remember(repoStatesForCard, model.fileName) {
+                        val basePrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(model.fileName)
+                        repoStatesForCard.values
+                            .filter { it.isCompleted && !it.localPath.isNullOrBlank() }
+                            .mapNotNull { st ->
+                                val f = File(st.localPath!!)
+                                if (f.isFile && com.shounak.localmeshai.utils.GgufBundleInspector.isLikelyMmprojFileName(f.name)) f to st.repoId else null
+                            }
+                            .distinctBy { it.first.absolutePath }
+                            .sortedByDescending { (f, _) ->
+                                val pPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(f.name)
+                                basePrefix.isNotEmpty() && pPrefix.isNotEmpty() &&
+                                    (pPrefix.startsWith(basePrefix) || basePrefix.startsWith(pPrefix))
+                            }
+                    }
+                    var showMmprojChooser by remember { mutableStateOf(false) }
+
+                    if (onAttachMmproj != null || onAttachMmprojFile != null) {
                         LiquidGlassButton(
-                            onClick = { mmprojPickerLauncher.launch(arrayOf("*/*")) },
+                            onClick = {
+                                if (savedMmprojFiles.isNotEmpty() && onAttachMmprojFile != null) {
+                                    showMmprojChooser = true
+                                } else if (onAttachMmproj != null) {
+                                    mmprojPickerLauncher.launch(arrayOf("*/*"))
+                                }
+                            },
                             hazeState = hazeState,
                             modifier = Modifier.height(38.dp),
                             shape = RoundedCornerShape(12.dp),
@@ -3149,6 +3182,102 @@ fun ModelItem(
                                 text = if (model.hasPairedMmproj) "Replace mmproj" else "Attach mmproj",
                                 style = MaterialTheme.typography.labelMedium
                             )
+                        }
+                    }
+                    if (showMmprojChooser && onAttachMmprojFile != null) {
+                        val basePrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(model.fileName)
+                        val dialogColors = MaterialTheme.colorScheme
+                        com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { showMmprojChooser = false }) {
+                            val cardShape = RoundedCornerShape(24.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .widthIn(max = 400.dp)
+                                    .clip(cardShape)
+                                    .background(dialogColors.surfaceContainerHigh.copy(alpha = 0.96f))
+                                    .border(1.dp, dialogColors.outlineVariant.copy(alpha = 0.45f), cardShape)
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Attach mmproj", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = dialogColors.onSurface)
+                                    Text("Pick a saved vision projector from Repository Files or browse device storage. Pairing persists across app restarts.", style = MaterialTheme.typography.bodySmall, color = dialogColors.onSurfaceVariant)
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    savedMmprojFiles.forEach { (projFile, repoId) ->
+                                        val projPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(projFile.name)
+                                        val isMatch = basePrefix.isNotEmpty() && projPrefix.isNotEmpty() &&
+                                            (projPrefix.startsWith(basePrefix) || basePrefix.startsWith(projPrefix))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (isMatch) dialogColors.primary.copy(alpha = 0.14f) else dialogColors.surfaceContainerLow.copy(alpha = 0.72f))
+                                                .border(0.8.dp, if (isMatch) dialogColors.primary.copy(alpha = 0.48f) else dialogColors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    showMmprojChooser = false
+                                                    coroutineScope.launch {
+                                                        onAttachMmprojFile(projFile)
+                                                            .onSuccess { projName ->
+                                                                relinkError = null
+                                                                android.widget.Toast.makeText(context, "Paired vision projector: $projName", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .onFailure { err ->
+                                                                val msg = err.message ?: "Failed to attach mmproj"
+                                                                relinkError = msg
+                                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                                            }
+                                                    }
+                                                }
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(AppIcons.Image, contentDescription = null, tint = if (isMatch) dialogColors.primary else dialogColors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(projFile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = dialogColors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    text = buildString {
+                                                        append(formatBytes(projFile.length()))
+                                                        if (repoId.isNotBlank()) append(" • $repoId")
+                                                        if (isMatch) append(" • Recommended")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isMatch) dialogColors.primary else dialogColors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { showMmprojChooser = false }) {
+                                        Text("Cancel", color = dialogColors.onSurfaceVariant)
+                                    }
+                                    if (onAttachMmproj != null) {
+                                        LiquidGlassButton(
+                                            onClick = {
+                                                showMmprojChooser = false
+                                                mmprojPickerLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            hazeState = hazeState,
+                                            shape = RoundedCornerShape(14.dp),
+                                            tintColor = dialogColors.primary.copy(alpha = 0.22f),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text("Browse files…", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if (model.hasPairedMmproj && onDetachMmproj != null) {
@@ -4406,6 +4535,8 @@ private fun RepoFileActionPill(
 private fun RepositoryFilesExpandableCard(
     hazeState: HazeState,
     onFindOnHf: () -> Unit,
+    ggufModels: List<ModelInfo> = emptyList(),
+    onPairMmprojFile: (suspend (String, File) -> Result<String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -4419,6 +4550,7 @@ private fun RepositoryFilesExpandableCard(
     val repoStates by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
     var previewTarget by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
     var confirmDeleteKey by remember { mutableStateOf<String?>(null) }
+    var pairTargetFile by remember { mutableStateOf<java.io.File?>(null) }
 
     val visibleRepoDownloads = remember(repoStates) {
         repoStates.entries
@@ -4694,7 +4826,8 @@ private fun RepositoryFilesExpandableCard(
                                 }
 
                                 val speedPart = if (st.isActive && st.bytesPerSecond > 0L) " • ${formatBytes(st.bytesPerSecond)}/s" else ""
-                                val etaText = if (st.isActive) com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(st.etaSeconds) else ""
+                                val etaAlreadyShown = st.description.contains("ETA", ignoreCase = true)
+                                val etaText = if (st.isActive && !etaAlreadyShown) com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(st.etaSeconds) else ""
                                 val etaPart = if (etaText.isNotEmpty()) " • ~$etaText left" else ""
                                 val progressPart = if (st.isActive && st.totalBytes > 0L && st.bytesDownloaded > 0L) {
                                     " • ${formatBytes(st.bytesDownloaded)} / ${formatBytes(st.totalBytes)}"
@@ -4722,11 +4855,22 @@ private fun RepositoryFilesExpandableCard(
                                         }
                                         st.isCompleted -> {
                                             val localFile = java.io.File(st.localPath!!)
+                                            val isMmprojFile = com.shounak.localmeshai.utils.GgufBundleInspector.isLikelyMmprojFileName(displayName) &&
+                                                localFile.isFile
+                                            if (isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()) {
+                                                RepoFileActionPill(
+                                                    label = "Pair with model",
+                                                    icon = AppIcons.Image,
+                                                    accentColor = Color(0xFF10B981),
+                                                    filled = true,
+                                                    onClick = { pairTargetFile = localFile }
+                                                )
+                                            }
                                             RepoFileActionPill(
                                                 label = "Open",
                                                 icon = AppIcons.Description,
                                                 accentColor = colors.primary,
-                                                filled = true,
+                                                filled = !(isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()),
                                                 onClick = {
                                                     com.shounak.localmeshai.ui.components.InAppFileViewer.openOrLaunchExternal(
                                                         context = context,
@@ -4766,6 +4910,90 @@ private fun RepositoryFilesExpandableCard(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pairTargetFile?.let { projFile ->
+        if (onPairMmprojFile != null) {
+            val projPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(projFile.name)
+            val sortedModels = remember(ggufModels, projPrefix) {
+                ggufModels.sortedByDescending { m ->
+                    val mPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(m.fileName)
+                    projPrefix.isNotEmpty() && mPrefix.isNotEmpty() &&
+                        (projPrefix.startsWith(mPrefix) || mPrefix.startsWith(projPrefix))
+                }
+            }
+            com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { pairTargetFile = null }) {
+                val cardShape = RoundedCornerShape(24.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 400.dp)
+                        .clip(cardShape)
+                        .background(colors.surfaceContainerHigh.copy(alpha = 0.96f))
+                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), cardShape)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Pair vision projector", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                        Text("Attach ${projFile.name} to a downloaded GGUF model. Pairing stays saved across app restarts.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sortedModels.forEach { targetModel ->
+                            val mPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(targetModel.fileName)
+                            val isMatch = projPrefix.isNotEmpty() && mPrefix.isNotEmpty() &&
+                                (projPrefix.startsWith(mPrefix) || mPrefix.startsWith(projPrefix))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isMatch) Color(0xFF10B981).copy(alpha = 0.14f) else colors.surfaceContainerLow.copy(alpha = 0.72f))
+                                    .border(0.8.dp, if (isMatch) Color(0xFF10B981).copy(alpha = 0.48f) else colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        pairTargetFile = null
+                                        repoScope.launch {
+                                            onPairMmprojFile(targetModel.id, projFile)
+                                                .onSuccess { projName ->
+                                                    android.widget.Toast.makeText(context, "Paired $projName with ${targetModel.cleanDisplayName}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { err ->
+                                                    android.widget.Toast.makeText(context, err.message ?: "Failed to pair mmproj", android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                        }
+                                    }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(AppIcons.Memory, contentDescription = null, tint = if (isMatch) Color(0xFF10B981) else colors.primary, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(targetModel.cleanDisplayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = buildString {
+                                            append(targetModel.size)
+                                            if (targetModel.hasPairedMmproj) append(" • replaces current mmproj")
+                                            if (isMatch) append(" • Recommended")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMatch) Color(0xFF10B981) else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pairTargetFile = null }) {
+                            Text("Cancel", color = colors.onSurfaceVariant)
                         }
                     }
                 }

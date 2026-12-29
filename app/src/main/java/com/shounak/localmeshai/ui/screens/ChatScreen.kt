@@ -7391,7 +7391,10 @@ private fun ChatBubble(
                         onCancel = { onCancelImageGeneration?.invoke() }
                     )
                 } else if (!isUser && progress != null && displayText.isStreamingPlaceholderText()) {
-                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(progress = progress)
+                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(
+                        progress = progress,
+                        turnKey = messageId
+                    )
                 } else if (showStreamingDots) {
                     StreamingDotsIndicator(
                         color = MaterialTheme.colorScheme.onSurface

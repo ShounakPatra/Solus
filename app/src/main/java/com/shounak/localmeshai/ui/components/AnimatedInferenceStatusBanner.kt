@@ -83,20 +83,23 @@ private val USING_TOOLS_MESSAGES = listOf(
 @Composable
 fun AnimatedInferenceStatusBanner(
     progress: RequestProgress,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    turnKey: Any = Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = LocalWorkspaceVisuals.current.reduceMotion
 
-    var messageIdx by remember(progress::class) { mutableIntStateOf(0) }
-    var elapsedMs by remember(progress::class) { mutableLongStateOf(0L) }
+    // Key timer state on the message/turn (not progress::class) so the elapsed pill
+    // never resets back to 0s when phases or rotating status messages change.
+    var elapsedMs by remember(turnKey) { mutableLongStateOf(0L) }
+    var messageIdx by remember(turnKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(progress::class) {
-        val t0 = System.currentTimeMillis()
+    LaunchedEffect(turnKey) {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         while (true) {
             delay(500L)
-            elapsedMs = System.currentTimeMillis() - t0
-            val nextIdx = ((elapsedMs / 3500L).toInt())
+            elapsedMs = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
+            val nextIdx = (elapsedMs / 3500L).toInt()
             if (nextIdx != messageIdx) messageIdx = nextIdx
         }
     }
@@ -162,13 +165,19 @@ fun AnimatedInferenceStatusBanner(
         }
 
         if (elapsedMs >= 1500L) {
+            val totalSeconds = elapsedMs / 1000L
+            val formattedElapsed = if (totalSeconds >= 60L) {
+                String.format(Locale.US, "%dm %02ds", totalSeconds / 60L, totalSeconds % 60L)
+            } else {
+                String.format(Locale.US, "%ds", totalSeconds)
+            }
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = colors.primary.copy(alpha = 0.12f),
                 border = BorderStroke(0.6.dp, colors.primary.copy(alpha = 0.30f))
             ) {
                 Text(
-                    text = String.format(Locale.US, "%.0fs", elapsedMs / 1000.0),
+                    text = formattedElapsed,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = colors.primary,

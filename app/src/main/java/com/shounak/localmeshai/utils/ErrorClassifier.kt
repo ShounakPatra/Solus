@@ -392,6 +392,8 @@ object ErrorClassifier {
             lower.contains("enospc") ||
             lower.contains("sigkill") ||
             lower.contains("sigterm") ||
+            lower.contains("stopped making progress") ||
+            lower.contains("timed out") ||
             lower.contains("finished without an answer") ||
             rawError.trim() == com.shounak.localmeshai.ai.ResponseFinalizer.FAILED_NO_ANSWER_MESSAGE
         ) {

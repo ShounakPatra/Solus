@@ -84,8 +84,8 @@ object DeviceUtils {
 
     fun recommendedBatchSizeForRam(totalRamGB: Double): Pair<Int, Int> {
         return when {
-            totalRamGB < 4.5 -> 128 to 64
-            totalRamGB < 7.0 -> 256 to 128
+            totalRamGB < 4.5 -> 256 to 128
+            totalRamGB < 7.0 -> 512 to 256
             else -> 512 to 256
         }
     }

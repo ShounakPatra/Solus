@@ -59,9 +59,10 @@ internal class PromptDeadline(private val timeoutMillis: Long = 120_000L) {
     }
 
     companion object {
-        /** CPU prefill cost grows with input; keep short stalled turns bounded too. */
-        fun forPrompt(promptChars: Int) = PromptDeadline(budgetMillis(promptChars))
-        internal fun budgetMillis(promptChars: Int): Long =
-            (120_000L + promptChars.coerceAtLeast(0).toLong() * 65L).coerceAtMost(1_800_000L)
+        /** CPU prefill cost grows with input and attached media; keep short stalled turns bounded too. */
+        fun forPrompt(promptChars: Int, mediaCount: Int = 0) = PromptDeadline(budgetMillis(promptChars, mediaCount))
+        internal fun budgetMillis(promptChars: Int, mediaCount: Int = 0): Long =
+            (120_000L + promptChars.coerceAtLeast(0).toLong() * 65L + mediaCount.coerceAtLeast(0).toLong() * 60_000L)
+                .coerceAtMost(1_800_000L)
     }
 }

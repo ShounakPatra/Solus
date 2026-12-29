@@ -1256,12 +1256,14 @@ class ChatInferenceManager(context: Context) {
             RuntimeKind.LiteRtLm -> {
                 val kvBefore = runCatching { liteRtConversation?.getTokenCount() ?: 0 }.getOrDefault(0).coerceAtLeast(0)
                 val requestedOut = configuredLiteRtMaxOutputTokens() ?: MAX_RESPONSE_TOKENS
+                val liteRtMinReserve = if (effectiveContextWindow >= 1024) 256 else PortableHistoryBudget.MIN_OUTPUT_RESERVE
                 var budget = PortableHistoryBudget.enforce(
                     contextWindow = effectiveContextWindow,
                     requestedOutputTokens = requestedOut,
                     messages = null,
                     prompt = liteRtUserText,
-                    priorSessionTokens = kvBefore
+                    priorSessionTokens = kvBefore,
+                    minOutputReserve = liteRtMinReserve
                 )
                 if (budget is PortableHistoryBudget.BudgetResult.ExceedsContextLimit && kvBefore > 0) {
                     val freshPrompt = if (memoryPrefix.isNotBlank()) "$memoryPrefix$inferenceUserText" else inferenceUserText
@@ -1270,9 +1272,11 @@ class ChatInferenceManager(context: Context) {
                         requestedOutputTokens = requestedOut,
                         messages = null,
                         prompt = freshPrompt,
-                        priorSessionTokens = 0
+                        priorSessionTokens = 0,
+                        minOutputReserve = liteRtMinReserve
                     )
                     if (freshBudget is PortableHistoryBudget.BudgetResult.Fit) {
+                        Log.i(TAG, "LiteRT-LM chat KV cache near full ($kvBefore/$effectiveContextWindow); resetting conversation up front to avoid overflow retry")
                         resetConversation(thinkingMode = thinkingMode)
                         liteRtMessageCount = 1
                         budget = freshBudget

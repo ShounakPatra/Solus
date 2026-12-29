@@ -781,12 +781,16 @@ class VisionInferenceManager(context: Context) {
             val mediaReserve = imageCount * 512 + if (hasAudio) 512 else 0
             val requestedOut = com.shounak.localmeshai.utils.AppSettings.getInstance(context).settings.value.defaultMaxLength
                 .takeIf { it > 0 } ?: 1024
+            // Reserve extra headroom on >=1k contexts so nearly-full sessions (e.g. 3801/4k)
+            // reset up front instead of paying a slow prefill that overflows inside LiteRT-LM and retries.
+            val liteRtMinReserve = if (effectiveContextWindow >= 1024) 256 else PortableHistoryBudget.MIN_OUTPUT_RESERVE
             var budget = PortableHistoryBudget.enforce(
                 contextWindow = effectiveContextWindow,
                 requestedOutputTokens = requestedOut,
                 messages = null,
                 prompt = prompt,
-                priorSessionTokens = kvBefore + mediaReserve
+                priorSessionTokens = kvBefore + mediaReserve,
+                minOutputReserve = liteRtMinReserve
             )
             if (budget is PortableHistoryBudget.BudgetResult.ExceedsContextLimit && kvBefore > 0) {
                 val freshBudget = PortableHistoryBudget.enforce(
@@ -794,9 +798,11 @@ class VisionInferenceManager(context: Context) {
                     requestedOutputTokens = requestedOut,
                     messages = null,
                     prompt = prompt,
-                    priorSessionTokens = mediaReserve
+                    priorSessionTokens = mediaReserve,
+                    minOutputReserve = liteRtMinReserve
                 )
                 if (freshBudget is PortableHistoryBudget.BudgetResult.Fit) {
+                    Log.i(TAG, "LiteRT-LM vision KV cache near full ($kvBefore/$effectiveContextWindow, mediaReserve=$mediaReserve); resetting conversation up front to avoid overflow retry")
                     resetConversation(thinkingMode = thinkingMode, initialMessages = null)
                     budget = freshBudget
                 }
@@ -819,7 +825,14 @@ class VisionInferenceManager(context: Context) {
             }
         }
 
-        val promptDeadline = PromptDeadline.forPrompt(budgetedPrompt.length)
+        val hasCurrentImage = effectiveBitmap != null || preparedImageFile != null
+        val currentExtraImages = extraImageFiles.distinctBy { it.absolutePath }.take(2).count { it.isFile }
+        val hasCurrentAudio = audioFile != null || audioBytes?.isNotEmpty() == true
+        val priorGgufMediaCount = if (runtime == RuntimeKind.LlamaCpp && !hasCurrentImage && !hasCurrentAudio) {
+            (if (multiTurnImageFiles.isNotEmpty()) 1 else 0) + (if (multiTurnAudioFiles.isNotEmpty()) 1 else 0)
+        } else 0
+        val deadlineMediaCount = (if (hasCurrentImage) 1 else 0) + currentExtraImages + (if (hasCurrentAudio) 1 else 0) + priorGgufMediaCount
+        val promptDeadline = PromptDeadline.forPrompt(budgetedPrompt.length, mediaCount = deadlineMediaCount)
         val reportProgress: (RequestProgress) -> Unit = {
             promptDeadline.onProgress(it)
             onProgress?.invoke(it)
@@ -2304,17 +2317,27 @@ class VisionInferenceManager(context: Context) {
             runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
             var sample = 1
-            val maxDim = 1536
+            val maxDim = 768
             while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull() ?: return
+            val srcBitmap = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height)
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
             try {
-                val width = decoded.width
-                val height = decoded.height
+                val width = srcBitmap.width
+                val height = srcBitmap.height
                 val pixels = IntArray(width * height)
-                decoded.getPixels(pixels, 0, width, 0, 0, width, height)
+                srcBitmap.getPixels(pixels, 0, width, 0, 0, width, height)
                 val rgb = ByteArray(width * height * 3)
                 var outIdx = 0
                 for (pixel in pixels) {
@@ -2324,30 +2347,49 @@ class VisionInferenceManager(context: Context) {
                 }
                 mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = msgIdx))
             } finally {
-                decoded.recycle()
+                srcBitmap.recycle()
             }
         }
 
-        // Multi-turn prior images
-        for ((msgIdx, file) in multiTurnImageFiles) {
-            if (msgIdx != targetMessageIndex) {
-                appendImageFile(file, msgIdx)
-            }
+        val hasNewImage = bitmap != null || extraImageFiles.any { it.isFile }
+        // Only re-encode at most the single most recent prior image from the immediately preceding turn
+        // when this message is text-only; older images already live as text summaries in history,
+        // and re-encoding every historical image wipes KV cache and causes timeouts on mobile CPUs.
+        if (!hasNewImage) {
+            multiTurnImageFiles.entries
+                .filter { (msgIdx, file) ->
+                    msgIdx < targetMessageIndex && msgIdx >= targetMessageIndex - 2 && file.isFile
+                }
+                .maxByOrNull { it.key }
+                ?.let { (msgIdx, file) -> appendImageFile(file, msgIdx) }
         }
 
         if (bitmap != null) {
-            val width = bitmap.width
-            val height = bitmap.height
-            val pixels = IntArray(width * height)
-            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-            val rgb = ByteArray(width * height * 3)
-            var outIdx = 0
-            for (pixel in pixels) {
-                rgb[outIdx++] = ((pixel shr 16) and 0xFF).toByte()
-                rgb[outIdx++] = ((pixel shr 8) and 0xFF).toByte()
-                rgb[outIdx++] = (pixel and 0xFF).toByte()
+            val maxDim = 768
+            val scaledPrimary = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(bitmap.width, bitmap.height)
+                val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            } else {
+                bitmap
             }
-            mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = targetMessageIndex))
+            try {
+                val width = scaledPrimary.width
+                val height = scaledPrimary.height
+                val pixels = IntArray(width * height)
+                scaledPrimary.getPixels(pixels, 0, width, 0, 0, width, height)
+                val rgb = ByteArray(width * height * 3)
+                var outIdx = 0
+                for (pixel in pixels) {
+                    rgb[outIdx++] = ((pixel shr 16) and 0xFF).toByte()
+                    rgb[outIdx++] = ((pixel shr 8) and 0xFF).toByte()
+                    rgb[outIdx++] = (pixel and 0xFF).toByte()
+                }
+                mediaInputs.add(MultimodalMediaInput.Image(rgb, width, height, messageIndex = targetMessageIndex))
+            } finally {
+                if (scaledPrimary !== bitmap) scaledPrimary.recycle()
+            }
         }
 
         extraImageFiles
@@ -2357,12 +2399,17 @@ class VisionInferenceManager(context: Context) {
 
         val targetSampleRate = engine.getMetadata()?.audioSampleRate?.takeIf { it > 0 } ?: AudioUtils.TARGET_SAMPLE_RATE
 
-        // Multi-turn prior audio
-        for ((msgIdx, file) in multiTurnAudioFiles) {
-            if (msgIdx != targetMessageIndex && file.exists() && file.isFile) {
-                val floatPcm = AudioUtils.decodeAudioToFloatPcm(context, Uri.fromFile(file), targetSampleRate = targetSampleRate)
-                mediaInputs.add(MultimodalMediaInput.Audio(floatPcm, messageIndex = msgIdx))
-            }
+        val hasNewAudio = (audioBytes != null && audioBytes.isNotEmpty()) || (audioFile != null && audioFile.exists())
+        if (!hasNewAudio) {
+            multiTurnAudioFiles.entries
+                .filter { (msgIdx, file) ->
+                    msgIdx < targetMessageIndex && msgIdx >= targetMessageIndex - 2 && file.exists() && file.isFile
+                }
+                .maxByOrNull { it.key }
+                ?.let { (msgIdx, file) ->
+                    val floatPcm = AudioUtils.decodeAudioToFloatPcm(context, Uri.fromFile(file), targetSampleRate = targetSampleRate)
+                    mediaInputs.add(MultimodalMediaInput.Audio(floatPcm, messageIndex = msgIdx))
+                }
         }
 
         if (audioBytes != null && audioBytes.isNotEmpty()) {

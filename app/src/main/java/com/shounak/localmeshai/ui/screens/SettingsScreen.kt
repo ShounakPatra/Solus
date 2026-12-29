@@ -1671,10 +1671,13 @@ fun SettingsDialog(
                                         val perfCores = remember {
                                             com.shounak.localmeshai.ai.RuntimeExecutionPolicy.detectPerformanceCoreCount()
                                         }
+                                        val resolvedAutoThreads = remember(context, settingsData.cpuThreadsOverride) {
+                                            com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(context).cpuThreads
+                                        }
                                         val configuredOverride = settingsData.cpuThreadsOverride
                                         val configuredBatch = settingsData.cpuBatchThreadsOverride
                                         val isAutoMode = configuredOverride <= 0 && configuredBatch <= 0
-                                        val displayedThreads = (if (configuredOverride <= 0) perfCores else configuredOverride).coerceIn(1, maxCores)
+                                        val displayedThreads = (if (configuredOverride <= 0) resolvedAutoThreads else configuredOverride).coerceIn(1, maxCores)
                                         val displayedBatch = (if (configuredBatch <= 0) displayedThreads else configuredBatch).coerceIn(1, maxCores)
                                         val modeLabel = when {
                                             isAutoMode -> "${displayedThreads}T (Auto · $perfCores perf)"

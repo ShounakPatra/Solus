@@ -691,6 +691,69 @@ object LocalModelImporter {
         }
     }
 
+    /**
+     * Validates an app-managed local `mmproj*.gguf` file (for example one downloaded into
+     * Repository Files) via native GGUF inspection and returns an AppManaged artifact so
+     * pairing persists permanently across app restarts without SAF URI grants.
+     */
+    suspend fun inspectProjectorFile(file: File): Result<ProjectorInspectionResult> = withContext(Dispatchers.IO) {
+        try {
+            val displayName = file.name.ifBlank { "mmproj.gguf" }
+            if (!file.isFile || !file.canRead()) {
+                return@withContext Result.failure(
+                    IllegalStateException("'$displayName' could not be found on disk.")
+                )
+            }
+            if (!displayName.lowercase(Locale.ROOT).endsWith(".gguf")) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' is not a .gguf file. Please select an mmproj*.gguf vision projector.")
+                )
+            }
+            val inspection = try {
+                LlamaCppEngine.inspectModel(file.absolutePath)
+            } catch (_: Throwable) {
+                null
+            }
+            if (inspection == null || !inspection.valid) {
+                val detail = inspection?.error?.takeIf { it.isNotBlank() } ?: "Invalid or corrupted GGUF header."
+                return@withContext Result.failure(IllegalArgumentException("'$displayName' cannot be used as a projector: $detail"))
+            }
+            val lowerArch = inspection.architecture.lowercase(Locale.ROOT)
+            val isProj = inspection.isProjector || lowerArch == "clip" || lowerArch == "projector" ||
+                GgufBundleInspector.isLikelyMmprojFileName(displayName)
+            if (!isProj || inspection.isDiffusion) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' appears to be a base model (arch: ${inspection.architecture}), not an mmproj vision projector.")
+                )
+            }
+            val hasVision = inspection.clipHasVisionEncoder
+            val hasAudio = inspection.clipHasAudioEncoder
+            if (!hasVision && !hasAudio) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' does not advertise a vision or audio encoder in its GGUF metadata.")
+                )
+            }
+            val artifact = ModelArtifact(
+                role = ArtifactRole.Projector,
+                displayName = displayName,
+                source = ArtifactSource.AppManaged(file.absolutePath),
+                sizeBytes = file.length().coerceAtLeast(0L),
+                lastModified = file.lastModified().coerceAtLeast(0L)
+            )
+            Result.success(
+                ProjectorInspectionResult(
+                    artifact = artifact,
+                    supportsVision = hasVision,
+                    supportsAudio = hasAudio,
+                    newlyAcquiredGrant = null
+                )
+            )
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Result.failure(t)
+        }
+    }
+
     fun rollbackPermissions(context: Context, uris: List<Uri>) {
         for (uri in uris) {
             runCatching {

@@ -44,7 +44,8 @@ class PromptDeadlineTest {
     @Test fun inputBudgetScalesAndIsBounded() {
         assertEquals(120_000L, PromptDeadline.budgetMillis(0))
         assertTrue(PromptDeadline.budgetMillis(8_000) > PromptDeadline.budgetMillis(1_000))
-        assertEquals(1_800_000L, PromptDeadline.budgetMillis(Int.MAX_VALUE))
+        assertEquals(180_000L, PromptDeadline.budgetMillis(0, mediaCount = 1))
+        assertEquals(1_800_000L, PromptDeadline.budgetMillis(Int.MAX_VALUE, mediaCount = 10))
     }
 
     @Test fun healthyToolRoundsRenewTheIdleDeadline() = runBlocking {

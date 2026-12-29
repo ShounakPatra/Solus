@@ -24,13 +24,13 @@ class DeviceUtilsMemoryTest {
     fun recommendedBatchSizeAdaptsToDeviceRam() {
         // Low RAM tier
         val (lowBatch, lowUbatch) = DeviceUtils.recommendedBatchSizeForRam(3.5)
-        assertEquals(128, lowBatch)
-        assertEquals(64, lowUbatch)
+        assertEquals(256, lowBatch)
+        assertEquals(128, lowUbatch)
 
         // Mid RAM tier
         val (midBatch, midUbatch) = DeviceUtils.recommendedBatchSizeForRam(6.0)
-        assertEquals(256, midBatch)
-        assertEquals(128, midUbatch)
+        assertEquals(512, midBatch)
+        assertEquals(256, midUbatch)
 
         // High RAM tier
         val (highBatch, highUbatch) = DeviceUtils.recommendedBatchSizeForRam(8.0)

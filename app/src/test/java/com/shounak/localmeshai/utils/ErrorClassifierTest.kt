@@ -202,6 +202,7 @@ class ErrorClassifierTest {
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("ENOSPC: No space left on device"))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Generation was interrupted; retry available."))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError(com.shounak.localmeshai.ai.ResponseFinalizer.FAILED_NO_ANSWER_MESSAGE))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError(com.shounak.localmeshai.ai.PromptTimeoutException().message))
         assertTrue(ErrorClassifier.shouldAllowRepoReportForInlineError("OrtException: Invalid graph node shape mismatch"))
     }
 

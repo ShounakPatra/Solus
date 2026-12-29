@@ -983,6 +983,8 @@ private fun HuggingFaceImportSection(
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(file.path, style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                             fontWeight = if (checked || isAlreadyDownloaded || isModelDownloading || isModelPaused) FontWeight.Bold else FontWeight.Normal)
                                         val variant = variantByMainPath[file.path]
                                         val unsupportedReason = if (!automatic && variant == null) {
@@ -1070,7 +1072,32 @@ private fun HuggingFaceImportSection(
                                                 }
                                             }
                                         } else {
-                                            download?.let { Text(it.description, style = MaterialTheme.typography.labelSmall) }
+                                            download?.let { st ->
+                                                if (st.isActive) {
+                                                    val repoProgress = if (st.totalBytes > 0L) {
+                                                        (st.bytesDownloaded.toFloat() / st.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                                    } else -1f
+                                                    if (repoProgress >= 0f) {
+                                                        LinearProgressIndicator(
+                                                            progress = { repoProgress },
+                                                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp).height(3.5.dp).clip(RoundedCornerShape(999.dp)),
+                                                            color = downloadingColor,
+                                                            trackColor = downloadingColor.copy(alpha = 0.18f)
+                                                        )
+                                                    } else {
+                                                        LinearProgressIndicator(
+                                                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp).height(3.5.dp).clip(RoundedCornerShape(999.dp)),
+                                                            color = downloadingColor,
+                                                            trackColor = downloadingColor.copy(alpha = 0.18f)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    st.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (st.isActive) downloadingColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                     if (download?.isActive == true) {

@@ -398,8 +398,8 @@ struct LlamaContextHolder {
     int n_threads = 4;
     int n_threads_batch = 4;
     int n_ctx = 2048;
-    int n_batch = 256;
-    int n_ubatch = 128;
+    int n_batch = 512;
+    int n_ubatch = 256;
     std::vector<llama_token> cached_tokens;
 
     std::atomic<uint64_t> active_generation_id{0};
@@ -1627,6 +1627,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     llama_model_params mparams = llama_model_default_params();
     llama_context_params cparams = llama_context_default_params();
     mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    mparams.use_extra_bufts = true;
 
     if (op_control) {
         op_control->set_stage(requested_backend == SOLUS_BACKEND_VULKAN ? "GpuLoading" : "CpuLoading");
@@ -1747,8 +1748,8 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     int effective_threads_batch = n_threads_batch > 0 ? n_threads_batch : effective_threads;
     if (effective_threads_batch > max_allowed_threads) effective_threads_batch = max_allowed_threads;
 
-    uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 256;
-    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 128;
+    uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 512;
+    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 256;
     if (eff_batch > static_cast<uint32_t>(effective_ctx)) eff_batch = static_cast<uint32_t>(effective_ctx);
     if (eff_ubatch > eff_batch) eff_ubatch = eff_batch;
 
@@ -1778,6 +1779,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     cparams.n_ctx = static_cast<uint32_t>(effective_ctx);
     cparams.n_batch = eff_batch;
     cparams.n_ubatch = eff_ubatch;
+    cparams.n_seq_max = 1;
+    cparams.kv_unified = false;
+    cparams.no_perf = true;
     cparams.n_threads = effective_threads;
     cparams.n_threads_batch = effective_threads_batch;
     cparams.abort_callback = llama_jni_abort_callback;
@@ -1884,7 +1888,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         const bool mm_use_gpu = (holder->requested_backend == SOLUS_BACKEND_VULKAN &&
                                  holder->active_backend == SOLUS_BACKEND_VULKAN &&
                                  holder->n_gpu_layers > 0);
-        bool mm_ok = holder->multimodal->init(projector_path, model, mm_use_gpu, effective_threads, mm_err, op_control.get());
+        bool mm_ok = holder->multimodal->init(projector_path, model, mm_use_gpu, effective_threads_batch, mm_err, op_control.get());
         if (!mm_ok) {
             if (op_control && op_control->is_cancelled()) {
                 set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Multimodal projector loading cancelled by user");
@@ -2043,6 +2047,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         holder->stop_requested.store(false, std::memory_order_release);
         holder->op_control.reset(); // The initialization token must not own later turns.
         already_cancelled = gid != 0 && holder->cancelled_generation_id.load(std::memory_order_acquire) >= gid;
+        if (holder->multimodal) {
+            if (already_cancelled) holder->multimodal->request_cancel();
+            else holder->multimodal->clear_cancel();
+        }
     }
     if (already_cancelled) {
         if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
@@ -2137,7 +2145,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     size_t prompt_tokens_count = 0;
     size_t reused_tokens_count = 0;
 
-    int batch_size = holder->n_batch > 0 ? holder->n_batch : 256;
+    int batch_size = holder->n_batch > 0 ? holder->n_batch : 512;
     lease_guard.batch = llama_batch_init(batch_size, 0, 1);
     lease_guard.batch_initialized = true;
     llama_batch & batch = lease_guard.batch;
@@ -2597,6 +2605,8 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     bool emitted_any_structured = false;
     std::string last_accepted_content;
     std::string last_accepted_reasoning;
+    bool last_sent_thinking_active = false;
+    bool sent_any_structured_frame = false;
     if (chat_session && !chat_session->thinking_start_tag().empty()) {
         ReasoningPrefixState prefix_state = inspect_prefix_reasoning_state(
             chat_session->generation_prompt(),
@@ -2629,7 +2639,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             break;
         }
 
-        if (!audit_logits_numerics(holder->ctx, "PRE_SAMPLE", n_cur) || solus_has_numerical_anomaly()) {
+        const bool audit_full_logits =
+            (n_generated == 0) ||
+            (holder->active_backend == SOLUS_BACKEND_VULKAN && (n_generated & 31) == 0);
+        if (solus_has_numerical_anomaly() || (audit_full_logits && !audit_logits_numerics(holder->ctx, "PRE_SAMPLE", n_cur))) {
             set_last_failure(SOLUS_FAILURE_NUMERICAL_INSTABILITY, -2, "Numerical anomaly before sample");
             clear_prompt_cache(holder);
             if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Numerical anomaly before sample");
@@ -2688,6 +2701,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 chat_session->feed(token_chunk);
                 consecutive_parser_failures = 0;
                 const auto & cmsg = chat_session->msg();
+                const bool structured_changed =
+                    !sent_any_structured_frame ||
+                    cmsg.content != last_accepted_content ||
+                    cmsg.reasoning_content != last_accepted_reasoning;
                 last_accepted_content = cmsg.content;
                 last_accepted_reasoning = cmsg.reasoning_content;
                 const bool has_visible_output = !cmsg.content.empty() || !cmsg.reasoning_content.empty();
@@ -2710,7 +2727,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (has_visible_output || (is_thinking_active && emitted_any_structured)) {
+                if ((has_visible_output || (is_thinking_active && emitted_any_structured)) &&
+                    (structured_changed || is_thinking_active != last_sent_thinking_active)) {
+                    sent_any_structured_frame = true;
+                    last_sent_thinking_active = is_thinking_active;
                     if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                             cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
                         aborted = true;
@@ -2943,6 +2963,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeStop(
     if (gid == 0) gid = active;
     if (gid > holder->cancelled_generation_id.load(std::memory_order_relaxed)) holder->cancelled_generation_id.store(gid, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
+    if (holder->multimodal) {
+        holder->multimodal->request_cancel();
+    }
 }
 
 JNIEXPORT jboolean JNICALL
@@ -3463,6 +3486,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFree(
     {
         std::unique_lock<std::mutex> lock(holder->state_mutex);
         holder->is_closed.store(true, std::memory_order_release);
+        if (holder->multimodal) {
+            holder->multimodal->request_cancel();
+        }
         holder->gen_cv.wait(lock, [&holder]() {
             return holder->active_leases.load(std::memory_order_acquire) == 0 &&
                    !holder->is_generating.load(std::memory_order_acquire);

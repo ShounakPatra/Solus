@@ -2463,6 +2463,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val parsed = runCatching { org.json.JSONObject(jsonStr) }.getOrNull() ?: continue
             val projJson = parsed.optJSONObject("projector") ?: continue
             val projectorArtifact = runCatching { com.shounak.localmeshai.models.ModelArtifact.fromJson(projJson) }.getOrNull() ?: continue
+            val projSrc = projectorArtifact.source
+            if (projSrc is com.shounak.localmeshai.models.ArtifactSource.AppManaged && !java.io.File(projSrc.path).isFile) {
+                continue
+            }
             val hasVision = parsed.optBoolean("supportsVision", false)
             val hasAudio = parsed.optBoolean("supportsAudio", false)
             val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
@@ -2519,17 +2523,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!isGguf) {
             return@withContext Result.failure(IllegalArgumentException("mmproj pairing is only supported for GGUF models."))
         }
-
         val inspected = LocalModelImporter.inspectProjectorUri(app, uri).getOrElse {
             return@withContext Result.failure(it)
         }
+        applyInspectedMmprojToModel(app, existingModel, inspected)
+    }
+
+    /**
+     * Attaches a locally saved `mmproj*.gguf` file (e.g. downloaded into Repository Files)
+     * directly to a GGUF model without SAF URI grants, persisting permanently across restarts.
+     */
+    suspend fun attachMmprojFileToModel(modelId: String, file: java.io.File): Result<String> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val isGguf = existingModel.bundle?.isGguf ?: com.shounak.localmeshai.utils.ChatRuntimePolicy.isGgufModel(existingModel.fileName)
+        if (!isGguf) {
+            return@withContext Result.failure(IllegalArgumentException("mmproj pairing is only supported for GGUF models."))
+        }
+        val inspected = LocalModelImporter.inspectProjectorFile(file).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        applyInspectedMmprojToModel(app, existingModel, inspected)
+    }
+
+    private suspend fun applyInspectedMmprojToModel(
+        app: android.app.Application,
+        existingModel: ModelInfo,
+        inspected: LocalModelImporter.ProjectorInspectionResult
+    ): Result<String> {
+        val modelId = existingModel.id
         val primaryPath = existingModel.localPath ?: existingModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location
         if (primaryPath.isNullOrBlank()) {
             inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
-            return@withContext Result.failure(IllegalStateException("Base GGUF model file path is missing."))
+            return Result.failure(IllegalStateException("Base GGUF model file path is missing."))
         }
 
         val oldProjectorUri = (existingModel.bundle?.projectorArtifact?.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val newProjectorUri = (inspected.artifact.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
         val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
             id = existingModel.id,
             displayName = existingModel.name,
@@ -2562,7 +2593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (existingDef != null) {
             if (!customModelStore.updateBundle(modelId, updatedBundle)) {
                 inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
-                return@withContext Result.failure(IllegalStateException("Failed to persist paired mmproj metadata."))
+                return Result.failure(IllegalStateException("Failed to persist paired mmproj metadata."))
             }
         }
         val prefs = app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
@@ -2574,7 +2605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString(modelId, savedJson).apply()
 
         // Release old URI grant if replaced and unused elsewhere
-        if (!oldProjectorUri.isNullOrBlank() && oldProjectorUri != uri.toString()) {
+        if (!oldProjectorUri.isNullOrBlank() && oldProjectorUri != newProjectorUri) {
             val otherUris = getActiveBundleUriStrings(excludeModelId = modelId)
             if (!otherUris.contains(oldProjectorUri)) {
                 LocalModelImporter.rollbackPermissions(app, listOf(android.net.Uri.parse(oldProjectorUri)))
@@ -2608,7 +2639,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        Result.success(inspected.artifact.displayName)
+        return Result.success(inspected.artifact.displayName)
     }
 
     /**
