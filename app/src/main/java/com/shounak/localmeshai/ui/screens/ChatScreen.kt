@@ -1826,6 +1826,25 @@ fun ChatScreen(
                     }
                 }
 
+                // Soft edge-to-edge fade scrim behind the floating composer & system navigation bar
+                // so scrolling messages dissolve cleanly instead of clashing with 3-button nav icons.
+                val bottomScrimColor = MaterialTheme.colorScheme.background
+                val bottomScrimHeight = floatingBottomInset + (if (isKeyboardOpen) 0.dp else bottomContentInset) + 28.dp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(bottomScrimHeight)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.38f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.42f else 0.72f),
+                                0.72f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.62f else 0.90f),
+                                1f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.72f else 0.96f)
+                            )
+                        )
+                )
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -8813,11 +8832,14 @@ private fun FullscreenAnswerPanel(
                         }
                         answerSegments.forEach { segment ->
                             when (segment) {
-                                is ModelAnswerSegment.Text -> Text(
-                                    text = segment.text.toAsteriskEmphasisText(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                is ModelAnswerSegment.Text -> {
+                                    if (segment.text.isNotBlank()) {
+                                        com.shounak.localmeshai.ui.components.HighlightedMessageText(
+                                            text = segment.text.trim('\n'),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
                                 is ModelAnswerSegment.Code -> CodeBlock(
                                     code = segment.code,
                                     language = segment.language,

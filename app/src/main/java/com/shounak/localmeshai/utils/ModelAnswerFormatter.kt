@@ -30,13 +30,24 @@ object ModelAnswerFormatter {
         "\\equiv" to "≡", "\\neq" to "≠", "\\ne" to "≠", "\\leq" to "≤",
         "\\geq" to "≥", "\\le" to "≤", "\\ge" to "≥", "\\times" to "×",
         "\\div" to "÷", "\\cdot" to "·", "\\pm" to "±", "\\mp" to "∓",
+        "\\degree" to "°", "\\circ" to "°", "\\to" to "→", "\\gets" to "←",
+        "\\propto" to "∝", "\\simeq" to "≃", "\\cong" to "≅", "\\sim" to "∼",
+        "\\angle" to "∠", "\\perp" to "⊥", "\\parallel" to "∥",
+        "\\triangle" to "△", "\\dots" to "…", "\\cdots" to "…", "\\ldots" to "…",
+        "\\notin" to "∉", "\\in" to "∈", "\\subseteq" to "⊆", "\\subset" to "⊂",
+        "\\cup" to "∪", "\\cap" to "∩", "\\forall" to "∀", "\\exists" to "∃",
+        "\\sin" to "sin", "\\cos" to "cos", "\\tan" to "tan",
+        "\\cot" to "cot", "\\sec" to "sec", "\\csc" to "csc",
+        "\\log" to "log", "\\ln" to "ln", "\\exp" to "exp",
         "\\infty" to "∞", "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫",
         "\\partial" to "∂", "\\nabla" to "∇", "\\alpha" to "α", "\\beta" to "β",
-        "\\gamma" to "γ", "\\delta" to "δ", "\\epsilon" to "ε", "\\theta" to "θ",
-        "\\lambda" to "λ", "\\mu" to "μ", "\\pi" to "π", "\\rho" to "ρ",
-        "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω", "\\Delta" to "Δ",
-        "\\Theta" to "Θ", "\\Lambda" to "Λ", "\\Pi" to "Π", "\\Sigma" to "Σ",
-        "\\Phi" to "Φ", "\\Omega" to "Ω"
+        "\\gamma" to "γ", "\\delta" to "δ", "\\varepsilon" to "ε", "\\epsilon" to "ε",
+        "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν",
+        "\\pi" to "π", "\\rho" to "ρ", "\\sigma" to "σ", "\\tau" to "τ",
+        "\\varphi" to "φ", "\\phi" to "φ", "\\omega" to "ω", "\\eta" to "η",
+        "\\kappa" to "κ", "\\zeta" to "ζ", "\\psi" to "ψ", "\\chi" to "χ",
+        "\\xi" to "ξ", "\\Delta" to "Δ", "\\Theta" to "Θ", "\\Lambda" to "Λ",
+        "\\Pi" to "Π", "\\Sigma" to "Σ", "\\Phi" to "Φ", "\\Omega" to "Ω"
     )
     private val structuralCommands = listOf(
         "\\begin", "\\frac", "\\dfrac", "\\tfrac", "\\sqrt", "\\binom", "\\sum",
@@ -54,20 +65,27 @@ object ModelAnswerFormatter {
     private val subscriptCharacters = mapOf(
         '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄', '5' to '₅',
         '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉', '+' to '₊', '-' to '₋',
-        '=' to '₌', '(' to '₍', ')' to '₎'
+        '=' to '₌', '(' to '₍', ')' to '₎',
+        'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ',
+        'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ', 'p' to 'ₚ', 'r' to 'ᵣ',
+        's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ', 'v' to 'ᵥ', 'x' to 'ₓ'
     )
 
-    fun parse(text: String, isStreaming: Boolean = false): List<ModelAnswerSegment> {
+    fun parse(
+        text: String,
+        isStreaming: Boolean = false,
+        preserveBoldMarkers: Boolean = false
+    ): List<ModelAnswerSegment> {
         val normalizedText = normalizeEscapedModelText(text)
         val result = mutableListOf<ModelAnswerSegment>()
         var cursor = 0
         while (cursor < normalizedText.length) {
             val fence = findNextCodeFence(normalizedText, cursor)
             if (fence == null) {
-                appendRichText(normalizedText.substring(cursor), result, isStreaming)
+                appendRichText(normalizedText.substring(cursor), result, isStreaming, preserveBoldMarkers)
                 break
             }
-            appendRichText(normalizedText.substring(cursor, fence.start), result, isStreaming)
+            appendRichText(normalizedText.substring(cursor, fence.start), result, isStreaming, preserveBoldMarkers)
             val headerEnd = normalizedText.indexOf('\n', fence.markerEnd)
             if (headerEnd < 0) {
                 appendRawText(normalizedText.substring(fence.start), result)
@@ -154,8 +172,12 @@ object ModelAnswerFormatter {
     }
 
     /** Never allows malformed model formatting to crash composition. */
-    fun parseSafely(text: String, isStreaming: Boolean = false): List<ModelAnswerSegment> =
-        runCatching { parse(text, isStreaming) }.getOrElse { listOf(ModelAnswerSegment.Text(text)) }
+    fun parseSafely(
+        text: String,
+        isStreaming: Boolean = false,
+        preserveBoldMarkers: Boolean = false
+    ): List<ModelAnswerSegment> =
+        runCatching { parse(text, isStreaming, preserveBoldMarkers) }.getOrElse { listOf(ModelAnswerSegment.Text(text)) }
 
     /** Decodes only unambiguous escaped line breaks and double-escaped LaTeX. */
     fun normalizeEscapedModelText(text: String): String {
@@ -247,13 +269,14 @@ object ModelAnswerFormatter {
     private fun appendRichText(
         source: String,
         result: MutableList<ModelAnswerSegment>,
-        isStreaming: Boolean
+        isStreaming: Boolean,
+        preserveBoldMarkers: Boolean = false
     ) {
         val prose = StringBuilder()
         var cursor = 0
         fun flushProse() {
             if (prose.isNotEmpty()) {
-                appendText(prose.toString(), result)
+                appendText(prose.toString(), result, preserveBoldMarkers)
                 prose.clear()
             }
         }
@@ -265,7 +288,7 @@ object ModelAnswerFormatter {
                 appendRawText(source.substring(cursor), result)
                 break
             }
-            val listItem = readInlineMathListItemAt(source, cursor, isStreaming)
+            val listItem = readInlineMathListItemAt(source, cursor, isStreaming, preserveBoldMarkers)
             if (listItem != null) {
                 flushProse()
                 result += ModelAnswerSegment.InlineMathListItem(listItem.parts)
@@ -301,9 +324,12 @@ object ModelAnswerFormatter {
             // Rendering that fragment natively creates a misleading empty card
             // (or a lone radical).  Present a readable text fallback until the
             // model emits a complete expression instead.
+            val renderInlineDisplay = !math.isInline &&
+                !requiresNativeRenderer(math.latex) &&
+                isEmbeddedInlineDisplayMath(source, cursor, math)
             if (!isRenderableMath(math.latex)) {
                 prose.append(readableMalformedMath(math.latex))
-            } else if (math.isInline && !requiresNativeRenderer(math.latex)) {
+            } else if ((math.isInline && !requiresNativeRenderer(math.latex)) || renderInlineDisplay) {
                 prose.append(formatMath(math.latex))
             } else {
                 flushProse()
@@ -312,6 +338,23 @@ object ModelAnswerFormatter {
             cursor = math.endExclusive
         }
         flushProse()
+    }
+
+    /**
+     * Small models sometimes emit `$$n_1 \to n_2$$` inside a sentence or parentheses.
+     * Keep short single-line non-structural formulas inline instead of ripping them out
+     * into a full-width card between `(` and `)`.
+     */
+    private fun isEmbeddedInlineDisplayMath(source: String, start: Int, math: ParsedMath): Boolean {
+        val trimmed = math.latex.trim()
+        if (trimmed.isEmpty() || trimmed.length > 48 || trimmed.contains('\n')) return false
+        var left = start - 1
+        while (left >= 0 && (source[left] == ' ' || source[left] == '\t')) left--
+        val hasInlineLeft = left >= 0 && source[left] != '\n' && source[left] != '\r'
+        var right = math.endExclusive
+        while (right < source.length && (source[right] == ' ' || source[right] == '\t')) right++
+        val hasInlineRight = right < source.length && source[right] != '\n' && source[right] != '\r'
+        return hasInlineLeft || hasInlineRight
     }
 
     private fun startsMath(source: String, start: Int): Boolean =
@@ -360,21 +403,30 @@ object ModelAnswerFormatter {
         return null
     }
 
-    private fun readInlineMathListItemAt(source: String, start: Int, isStreaming: Boolean): ParsedListItem? {
+    private fun readInlineMathListItemAt(
+        source: String,
+        start: Int,
+        isStreaming: Boolean,
+        preserveBoldMarkers: Boolean = false
+    ): ParsedListItem? {
         val markerEnd = markdownBulletEnd(source, start) ?: return null
         val lineEnd = source.indexOf('\n', markerEnd).let { if (it < 0) source.length else it }
-        val parts = parseListParts(source.substring(markerEnd, lineEnd), isStreaming)
+        val parts = parseListParts(source.substring(markerEnd, lineEnd), isStreaming, preserveBoldMarkers)
         return if (parts.any { it is ModelAnswerListPart.Math || it is ModelAnswerListPart.Code }) {
             ParsedListItem(parts = parts, endExclusive = lineEnd)
         } else null
     }
 
-    private fun parseListParts(source: String, isStreaming: Boolean): List<ModelAnswerListPart> {
+    private fun parseListParts(
+        source: String,
+        isStreaming: Boolean,
+        preserveBoldMarkers: Boolean = false
+    ): List<ModelAnswerListPart> {
         val result = mutableListOf<ModelAnswerListPart>()
         val prose = StringBuilder()
         var cursor = 0
         fun flushProse() {
-            val formatted = displayText(prose.toString())
+            val formatted = displayText(prose.toString(), preserveBoldMarkers)
             if (formatted.isNotBlank()) result += ModelAnswerListPart.Text(formatted)
             prose.clear()
         }
@@ -410,9 +462,13 @@ object ModelAnswerFormatter {
         return result
     }
 
-    private fun appendText(source: String, result: MutableList<ModelAnswerSegment>) {
+    private fun appendText(
+        source: String,
+        result: MutableList<ModelAnswerSegment>,
+        preserveBoldMarkers: Boolean = false
+    ) {
         if (source.isEmpty()) return
-        val formatted = displayText(source)
+        val formatted = displayText(source, preserveBoldMarkers)
         if (formatted.isEmpty()) return
         val previous = result.lastOrNull()
         if (previous is ModelAnswerSegment.Text) {
@@ -431,18 +487,32 @@ object ModelAnswerFormatter {
         }
     }
 
-    private fun displayText(source: String): String = stripMarkdownEmphasis(formatInlineMath(source))
+    private fun displayText(source: String, preserveBoldMarkers: Boolean = false): String {
+        val inline = formatInlineMath(source)
+        return if (preserveBoldMarkers) stripUnpairedBoldMarkers(inline) else stripMarkdownEmphasis(inline)
+    }
 
     /**
-     * Identifies actual Markdown list markers without interpreting leading
-     * mathematical negatives such as -x, - cos(x), or -4 as bullets.
+     * Identifies actual Markdown list markers (`- `, `* `, `+ `) without interpreting
+     * leading mathematical negatives/positives such as `-x`, `- cos(x)`, or `-4` as bullets,
+     * and without mistaking `*italic*` or `* * *` horizontal rules for bullets.
      */
     private fun markdownBulletEnd(source: String, start: Int): Int? {
-        if (source.getOrNull(start) != '-') return null
+        val marker = source.getOrNull(start) ?: return null
+        if (marker != '-' && marker != '*' && marker != '+') return null
         if (start > 0 && source[start - 1] != '\n' && source[start - 1] != '\r') return null
         var cursor = start + 1
         if (source.getOrNull(cursor) != ' ' && source.getOrNull(cursor) != '\t') return null
         while (source.getOrNull(cursor) == ' ' || source.getOrNull(cursor) == '\t') cursor++
+        val lineEnd = source.indexOf('\n', cursor).let { if (it < 0) source.length else it }
+        if (cursor >= lineEnd) return null
+        if (marker == '*') {
+            // Leave horizontal rules like "* * *" untouched for the Markdown renderer.
+            val rest = source.substring(cursor, lineEnd)
+            val onlyRuleChars = rest.all { it == '*' || it == ' ' || it == '\t' || it == '\r' }
+            if (onlyRuleChars && rest.count { it == '*' } >= 2) return null
+            return cursor
+        }
         var contentStart = cursor
         while (source.startsWith("**", contentStart) || source.startsWith("__", contentStart)) contentStart += 2
         val firstContent = source.getOrNull(contentStart) ?: return null
@@ -455,6 +525,37 @@ object ModelAnswerFormatter {
     /** Removes Markdown bold/underline markers after code sections are isolated. */
     private fun stripMarkdownEmphasis(value: String): String =
         value.replace("**", "").replace("__", "")
+
+    /**
+     * Preserves properly paired `**bold**` / `__bold__` spans on each line so
+     * [HighlightedMessageText] renders real bold typography, while stripping orphan
+     * markers left behind when a `DisplayMath` formula splits a line.
+     */
+    private fun stripUnpairedBoldMarkers(value: String): String =
+        value.split('\n').joinToString("\n") { line ->
+            stripUnpairedMarkerOnLine(stripUnpairedMarkerOnLine(line, "**"), "__")
+        }
+
+    private fun stripUnpairedMarkerOnLine(line: String, marker: String): String {
+        val positions = mutableListOf<Int>()
+        var idx = line.indexOf(marker, 0)
+        while (idx >= 0) {
+            positions += idx
+            idx = line.indexOf(marker, idx + marker.length)
+        }
+        if (positions.isEmpty() || positions.size % 2 == 0) return line
+        // Drop the trailing unpaired marker (Wait: if leading is unpaired like "**: **foo**",
+        // check whether pairing from the right leaves a clean non-empty span).
+        val dropPos = if (positions.size >= 3 &&
+            positions[0] + marker.length < line.length &&
+            line[positions[0] + marker.length] in ".,:;!? "
+        ) {
+            positions.first()
+        } else {
+            positions.last()
+        }
+        return line.removeRange(dropPos, dropPos + marker.length)
+    }
 
     private fun replaceInvisibleLayoutCommands(source: String, replacement: String): String {
         val commands = listOf("\\phantom", "\\hphantom", "\\vphantom")
@@ -592,12 +693,77 @@ object ModelAnswerFormatter {
             val readable = formatCommands(content, false)
             if (decorateBoxes) "⟦ $readable ⟧" else readable
         }
-        commandReplacements.forEach { (command, replacement) -> value = value.replace(command, replacement) }
+        value = replaceLatexCommands(value)
+        value = normalizeDegreeMarkers(value)
         value = value.replace("\\left", "").replace("\\right", "")
             .replace("\\qquad", "   ").replace("\\quad", "  ")
             .replace("\\,", " ").replace("\\;", " ").replace("\\:", " ")
             .replace("\\!", "").replace("\\%", "%").replace("\\ ", " ")
         return stripUnknownCommands(convertScripts(value))
+    }
+
+    /**
+     * Replaces known `\command` tokens using TeX word-boundary rules so short commands
+     * like `\in`, `\to`, `\le`, `\ge`, `\ne` never corrupt longer ones like `\int`, `\top`,
+     * `\left`, `\geq`, or `\neq`.
+     */
+    private fun replaceLatexCommands(input: String): String {
+        val output = StringBuilder(input.length)
+        var cursor = 0
+        while (cursor < input.length) {
+            if (input[cursor] == '\\' && cursor + 1 < input.length && input[cursor + 1].isLetter()) {
+                var end = cursor + 1
+                while (end < input.length && input[end].isLetter()) end++
+                val cmd = input.substring(cursor, end)
+                val replacement = commandReplacements[cmd]
+                if (replacement != null) {
+                    output.append(replacement)
+                    // Keep trailing whitespace intact for readable formulas like "sin i" or "a × b".
+                    cursor = end
+                    continue
+                }
+                output.append(cmd)
+                cursor = end
+                continue
+            }
+            output.append(input[cursor++])
+        }
+        return output.toString()
+    }
+
+    /** Normalizes `^{°}`, `^°`, `^{circ}`, and bare `^circ` (when not a word prefix) to `°`. */
+    private fun normalizeDegreeMarkers(input: String): String {
+        val output = StringBuilder(input.length)
+        var cursor = 0
+        while (cursor < input.length) {
+            if (input[cursor] == '^') {
+                when {
+                    input.startsWith("^{°}", cursor) -> {
+                        output.append('°')
+                        cursor += 4
+                        continue
+                    }
+                    input.startsWith("^°", cursor) -> {
+                        output.append('°')
+                        cursor += 2
+                        continue
+                    }
+                    input.startsWith("^{circ}", cursor) -> {
+                        output.append('°')
+                        cursor += 7
+                        continue
+                    }
+                    input.startsWith("^circ", cursor) &&
+                        (cursor + 5 >= input.length || !input[cursor + 5].isLetter()) -> {
+                        output.append('°')
+                        cursor += 5
+                        continue
+                    }
+                }
+            }
+            output.append(input[cursor++])
+        }
+        return output.toString()
     }
 
     private fun replaceOneArgumentCommands(
@@ -673,8 +839,17 @@ object ModelAnswerFormatter {
                 cursor++
                 continue
             }
-            val (content, next) = if (value[contentStart] == '{') {
+            val isBraced = value[contentStart] == '{'
+            val (rawContent, next) = if (isBraced) {
                 val close = matchingBrace(value, contentStart)
+                if (close < 0) {
+                    output.append(marker)
+                    cursor++
+                    continue
+                }
+                value.substring(contentStart + 1, close) to close + 1
+            } else if (value[contentStart] == '(') {
+                val close = matchingParen(value, contentStart)
                 if (close < 0) {
                     output.append(marker)
                     cursor++
@@ -683,7 +858,32 @@ object ModelAnswerFormatter {
                 value.substring(contentStart + 1, close) to close + 1
             } else {
                 var end = contentStart
-                while (end < value.length && value[end] in "+-=()0123456789ni") end++
+                while (end < value.length && value[end] in "+-=0123456789") end++
+                if (end == contentStart && value[contentStart].isLetter()) {
+                    // Guard snake_case identifiers like my_var_name / user_id from subscript conversion:
+                    // only treat an unbraced letter after `_` as a math subscript when it stands alone
+                    // after a single-character / Greek / non-ASCII-word base.
+                    val prev = value.getOrNull(cursor - 1)
+                    val prevPrev = value.getOrNull(cursor - 2)
+                    val partOfAsciiWord = !isSuper &&
+                        prev != null && prev.isAsciiLetter() &&
+                        prevPrev != null && prevPrev.isAsciiLetter()
+                    val followedByAsciiLetter = value.getOrNull(contentStart + 1)?.isAsciiLetter() == true
+                    if (partOfAsciiWord || (!isSuper && followedByAsciiLetter)) {
+                        output.append(marker)
+                        cursor++
+                        continue
+                    }
+                    // Consume a single math script letter (e.g. \theta_i, n_r, x^n) without swallowing ')'
+                    val ch = value[contentStart]
+                    val allowedSingle = if (isSuper) ch in superscriptCharacters else (ch in subscriptCharacters || ch == 'c')
+                    if (!allowedSingle) {
+                        output.append(marker)
+                        cursor++
+                        continue
+                    }
+                    end = contentStart + 1
+                }
                 if (end == contentStart) {
                     output.append(marker)
                     cursor++
@@ -691,13 +891,40 @@ object ModelAnswerFormatter {
                 }
                 value.substring(contentStart, end) to end
             }
+            val content = unwrapRedundantOuterParens(rawContent)
             val mapping = if (isSuper) superscriptCharacters else subscriptCharacters
             val converted = content.map { mapping[it] }
-            if (converted.all { it != null }) output.append(converted.joinToString(""))
-            else output.append(if (isSuper) "^($content)" else "_($content)")
+            when {
+                content.isEmpty() -> output.append(marker)
+                converted.all { it != null } -> output.append(converted.joinToString(""))
+                content.length == 1 && content[0].isLetterOrDigit() -> output.append(marker).append(content)
+                else -> output.append(if (isSuper) "^($content)" else "_($content)")
+            }
             cursor = next
         }
         return output.toString()
+    }
+
+    private fun Char.isAsciiLetter(): Boolean = (this in 'a'..'z') || (this in 'A'..'Z')
+
+    private fun unwrapRedundantOuterParens(raw: String): String {
+        var s = raw
+        while (s.length >= 2 && s.first() == '(' && matchingParen(s, 0) == s.lastIndex) {
+            s = s.substring(1, s.lastIndex)
+        }
+        return s
+    }
+
+    private fun matchingParen(value: String, open: Int): Int {
+        if (open !in value.indices || value[open] != '(') return -1
+        var depth = 0
+        for (index in open until value.length) {
+            when (value[index]) {
+                '(' -> depth++
+                ')' -> if (--depth == 0) return index
+            }
+        }
+        return -1
     }
 
     private fun stripUnknownCommands(value: String): String {

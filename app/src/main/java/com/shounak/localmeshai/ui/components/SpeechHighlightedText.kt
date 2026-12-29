@@ -218,8 +218,140 @@ internal fun formatMarkdownSegmentWithOffsetMap(
 
     var i = 0
     val n = source.length
+    var headingLevel = 0
+    var headingOutStart = -1
+    var headingContentEndSrc = -1
+    var isBlockquoteLine = false
+    var blockquoteOutStart = -1
+
+    fun flushLineBlockStyles(lineEndSrc: Int) {
+        if (headingLevel > 0 && headingOutStart >= 0) {
+            val headingStyle = when (headingLevel) {
+                1 -> SpanStyle(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = androidx.compose.ui.unit.TextUnit(21f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(-0.3f, androidx.compose.ui.unit.TextUnitType.Sp)
+                )
+                2 -> SpanStyle(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = androidx.compose.ui.unit.TextUnit(19f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(-0.2f, androidx.compose.ui.unit.TextUnitType.Sp)
+                )
+                3 -> SpanStyle(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = androidx.compose.ui.unit.TextUnit(17.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(-0.15f, androidx.compose.ui.unit.TextUnitType.Sp)
+                )
+                else -> SpanStyle(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = androidx.compose.ui.unit.TextUnit(16.5f, androidx.compose.ui.unit.TextUnitType.Sp)
+                )
+            }
+            if (outLen > headingOutStart) {
+                builder.addStyle(headingStyle, headingOutStart, outLen)
+            }
+            headingLevel = 0
+            headingOutStart = -1
+            headingContentEndSrc = -1
+        }
+        if (isBlockquoteLine && blockquoteOutStart >= 0 && outLen > blockquoteOutStart) {
+            builder.addStyle(SpanStyle(fontStyle = FontStyle.Italic), blockquoteOutStart, outLen)
+            isBlockquoteLine = false
+            blockquoteOutStart = -1
+        }
+        @Suppress("UNUSED_EXPRESSION") lineEndSrc
+    }
+
     while (i < n) {
+        val atLineStart = i == 0 || source[i - 1] == '\n'
+
+        if (atLineStart) {
+            // Optional up to 3 leading spaces for ATX headings / horizontal rules / blockquotes
+            var p = i
+            while (p < n && p - i < 3 && source[p] == ' ') p++
+            if (p < n && source[p] == '#') {
+                var hashesEnd = p
+                while (hashesEnd < n && source[hashesEnd] == '#') hashesEnd++
+                val level = hashesEnd - p
+                if (level in 1..6 && hashesEnd < n && (source[hashesEnd] == ' ' || source[hashesEnd] == '\t')) {
+                    var contentStart = hashesEnd
+                    while (contentStart < n && (source[contentStart] == ' ' || source[contentStart] == '\t')) contentStart++
+                    val lineEnd = findLineEnd(source, contentStart)
+                    if (lineEnd > contentStart) {
+                        var trimEnd = lineEnd
+                        while (trimEnd > contentStart && (source[trimEnd - 1] == ' ' || source[trimEnd - 1] == '\t')) trimEnd--
+                        var stripHashStart = trimEnd
+                        while (stripHashStart > contentStart && source[stripHashStart - 1] == '#') stripHashStart--
+                        val hasClosingHashes = stripHashStart < trimEnd &&
+                            (stripHashStart == contentStart || source[stripHashStart - 1] == ' ' || source[stripHashStart - 1] == '\t')
+                        headingContentEndSrc = if (hasClosingHashes) {
+                            var cEnd = stripHashStart
+                            while (cEnd > contentStart && (source[cEnd - 1] == ' ' || source[cEnd - 1] == '\t')) cEnd--
+                            cEnd
+                        } else {
+                            trimEnd
+                        }
+                        skipRange(i, contentStart)
+                        headingLevel = level
+                        headingOutStart = outLen
+                        i = contentStart
+                        continue
+                    }
+                }
+            }
+            // Horizontal rule: ---, ***, ___, * * *
+            if (p < n && (source[p] == '-' || source[p] == '*' || source[p] == '_')) {
+                val lineEnd = findLineEnd(source, p)
+                if (isMarkdownHorizontalRule(source, p, lineEnd)) {
+                    skipRange(i, lineEnd)
+                    val ruleStart = outLen
+                    val rule = "────────────────"
+                    builder.append(rule)
+                    outLen += rule.length
+                    builder.addStyle(
+                        SpanStyle(color = linkColor.copy(alpha = 0.28f)),
+                        ruleStart,
+                        outLen
+                    )
+                    i = lineEnd
+                    continue
+                }
+            }
+            // Blockquote: > text
+            if (p < n && source[p] == '>' && (p + 1 < n && (source[p + 1] == ' ' || source[p + 1] == '\t'))) {
+                skipRange(i, p)
+                val barStart = outLen
+                emitChar(p, '│')
+                builder.addStyle(SpanStyle(color = linkColor.copy(alpha = 0.72f), fontWeight = FontWeight.Bold), barStart, outLen)
+                emitChar(p + 1, ' ')
+                var after = p + 2
+                while (after < n && (source[after] == ' ' || source[after] == '\t')) {
+                    map[after] = outLen
+                    after++
+                }
+                isBlockquoteLine = true
+                blockquoteOutStart = outLen
+                i = after
+                continue
+            }
+        }
+
+        // Skip optional closing ### on ATX headings before emitting newline
+        if (headingLevel > 0 && headingContentEndSrc >= 0 && i == headingContentEndSrc) {
+            val lineEnd = findLineEnd(source, i)
+            skipRange(i, lineEnd)
+            flushLineBlockStyles(lineEnd)
+            i = lineEnd
+            continue
+        }
+
         val ch = source[i]
+        if (ch == '\n') {
+            flushLineBlockStyles(i)
+            emitChar(i, '\n')
+            i++
+            continue
+        }
 
         // Inline code: `...` (also clickable when the whole span is a URL or domain like `example.com`)
         if (ch == '`') {
@@ -425,6 +557,7 @@ internal fun formatMarkdownSegmentWithOffsetMap(
         emitChar(i, ch)
         i++
     }
+    flushLineBlockStyles(n)
     map[n] = outLen
 
     return FormattedSegmentWithMap(
@@ -630,6 +763,28 @@ private fun findClosingCharOnLine(text: String, start: Int, target: Char): Int {
         i++
     }
     return -1
+}
+
+private fun findLineEnd(text: String, start: Int): Int {
+    var i = start
+    while (i < text.length && text[i] != '\n' && text[i] != '\r') i++
+    return i
+}
+
+private fun isMarkdownHorizontalRule(text: String, start: Int, endExclusive: Int): Boolean {
+    if (start >= endExclusive) return false
+    val marker = text[start]
+    if (marker != '-' && marker != '*' && marker != '_') return false
+    var count = 0
+    for (k in start until endExclusive) {
+        val ch = text[k]
+        when {
+            ch == marker -> count++
+            ch == ' ' || ch == '\t' -> Unit
+            else -> return false
+        }
+    }
+    return count >= 3
 }
 
 private fun findApproximateStart(

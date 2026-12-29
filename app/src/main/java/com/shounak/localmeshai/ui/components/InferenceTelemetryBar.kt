@@ -157,7 +157,11 @@ fun InferenceTelemetryBar(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = "${lastInferenceMs}ms",
+                        text = if (lastInferenceMs >= 10_000L) {
+                            String.format(Locale.US, "%.1fs", lastInferenceMs / 1000.0)
+                        } else {
+                            "${lastInferenceMs}ms"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFFC084FC),
