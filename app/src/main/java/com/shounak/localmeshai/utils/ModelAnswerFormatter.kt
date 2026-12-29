@@ -1,5 +1,7 @@
 package com.shounak.localmeshai.utils
 
+enum class TableAlignment { Left, Center, Right }
+
 /** Structured pieces of a model answer that need different native UI treatment. */
 sealed interface ModelAnswerSegment {
     data class Text(val text: String) : ModelAnswerSegment
@@ -7,6 +9,12 @@ sealed interface ModelAnswerSegment {
     data class DisplayMath(val latex: String) : ModelAnswerSegment
     /** A Markdown bullet with text, code, and formula fragments kept in one flow. */
     data class InlineMathListItem(val parts: List<ModelAnswerListPart>) : ModelAnswerSegment
+    /** A GitHub-Flavored Markdown table with parsed header, body rows, and column alignment. */
+    data class Table(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<TableAlignment> = emptyList()
+    ) : ModelAnswerSegment
 }
 
 sealed interface ModelAnswerListPart {
@@ -288,6 +296,13 @@ object ModelAnswerFormatter {
                 appendRawText(source.substring(cursor), result)
                 break
             }
+            val table = readMarkdownTableAt(source, cursor, preserveBoldMarkers)
+            if (table != null) {
+                flushProse()
+                result += table.segment
+                cursor = table.endExclusive
+                continue
+            }
             val listItem = readInlineMathListItemAt(source, cursor, isStreaming, preserveBoldMarkers)
             if (listItem != null) {
                 flushProse()
@@ -338,6 +353,131 @@ object ModelAnswerFormatter {
             cursor = math.endExclusive
         }
         flushProse()
+    }
+
+    private data class ParsedTable(val segment: ModelAnswerSegment.Table, val endExclusive: Int)
+
+    private fun readMarkdownTableAt(
+        source: String,
+        start: Int,
+        preserveBoldMarkers: Boolean
+    ): ParsedTable? {
+        if (start > 0 && source[start - 1] != '\n' && source[start - 1] != '\r') return null
+        val headerLineEnd = source.indexOf('\n', start).let { if (it < 0) source.length else it }
+        val headerLine = source.substring(start, headerLineEnd).trimEnd('\r')
+        if (!headerLine.contains('|')) return null
+        if (headerLineEnd >= source.length) return null
+        val delimStart = headerLineEnd + 1
+        val delimLineEnd = source.indexOf('\n', delimStart).let { if (it < 0) source.length else it }
+        val delimLine = source.substring(delimStart, delimLineEnd).trimEnd('\r')
+        if (!delimLine.contains('|') || !delimLine.contains('-')) return null
+
+        val rawHeaders = splitMarkdownTableRow(headerLine)
+        val rawDelims = splitMarkdownTableRow(delimLine)
+        if (rawHeaders.size < 2 || rawDelims.size != rawHeaders.size) return null
+        val alignments = rawDelims.map { parseTableAlignment(it) ?: return null }
+
+        val headers = rawHeaders.map { formatTableCell(it, preserveBoldMarkers) }
+        val rows = mutableListOf<List<String>>()
+        var cursor = if (delimLineEnd < source.length) delimLineEnd + 1 else source.length
+        while (cursor < source.length) {
+            val rowEnd = source.indexOf('\n', cursor).let { if (it < 0) source.length else it }
+            val rowLine = source.substring(cursor, rowEnd).trimEnd('\r')
+            if (rowLine.isBlank() || !rowLine.contains('|')) break
+            val rawCells = splitMarkdownTableRow(rowLine)
+            if (rawCells.isEmpty()) break
+            val normalized = MutableList(headers.size) { col ->
+                rawCells.getOrNull(col)?.let { formatTableCell(it, preserveBoldMarkers) }.orEmpty()
+            }
+            rows += normalized
+            cursor = if (rowEnd < source.length) rowEnd + 1 else source.length
+        }
+        // Keep trailing newline boundary clean so surrounding prose doesn't get glued to the table card.
+        val endExclusive = if (cursor > delimLineEnd + 1 && cursor <= source.length && source[cursor - 1] == '\n') {
+            cursor - 1
+        } else {
+            cursor
+        }
+        return ParsedTable(
+            segment = ModelAnswerSegment.Table(headers = headers, rows = rows, alignments = alignments),
+            endExclusive = endExclusive
+        )
+    }
+
+    private fun splitMarkdownTableRow(line: String): List<String> {
+        val trimmed = line.trim()
+        val innerStart = if (trimmed.startsWith('|')) 1 else 0
+        val innerEnd = if (trimmed.endsWith('|') && !trimmed.endsWith("\\|") && trimmed.length > innerStart) {
+            trimmed.length - 1
+        } else {
+            trimmed.length
+        }
+        val cells = mutableListOf<String>()
+        val current = StringBuilder()
+        var inCode = false
+        var i = innerStart
+        while (i < innerEnd) {
+            val ch = trimmed[i]
+            if (ch == '\\' && i + 1 < innerEnd && trimmed[i + 1] == '|') {
+                current.append('|')
+                i += 2
+                continue
+            }
+            if (ch == '`') {
+                inCode = !inCode
+                current.append(ch)
+                i++
+                continue
+            }
+            if (ch == '|' && !inCode) {
+                cells += current.toString().trim()
+                current.clear()
+                i++
+                continue
+            }
+            current.append(ch)
+            i++
+        }
+        cells += current.toString().trim()
+        return cells
+    }
+
+    private fun parseTableAlignment(cell: String): TableAlignment? {
+        val c = cell.trim()
+        if (c.isEmpty()) return null
+        val leftColon = c.startsWith(':')
+        val rightColon = c.endsWith(':')
+        val dashPart = c.substring(if (leftColon) 1 else 0, if (rightColon && c.length > 1) c.length - 1 else c.length)
+        if (dashPart.isEmpty() || !dashPart.all { it == '-' }) return null
+        return when {
+            leftColon && rightColon -> TableAlignment.Center
+            rightColon -> TableAlignment.Right
+            else -> TableAlignment.Left
+        }
+    }
+
+    private fun formatTableCell(raw: String, preserveBoldMarkers: Boolean): String {
+        val out = StringBuilder(raw.length)
+        var cursor = 0
+        while (cursor < raw.length) {
+            if (raw[cursor] == '`') {
+                val end = raw.indexOf('`', cursor + 1)
+                if (end > cursor + 1) {
+                    out.append(raw.substring(cursor, end + 1))
+                    cursor = end + 1
+                    continue
+                }
+            }
+            val math = readMathAt(raw, cursor)
+            if (math != null) {
+                out.append(formatMath(math.latex))
+                cursor = math.endExclusive
+                continue
+            }
+            out.append(raw[cursor++])
+        }
+        val formatted = formatInlineMath(out.toString())
+        return if (preserveBoldMarkers) stripUnpairedBoldMarkers(formatted) else stripMarkdownEmphasis(formatted)
     }
 
     /**
@@ -412,7 +552,14 @@ object ModelAnswerFormatter {
         val markerEnd = markdownBulletEnd(source, start) ?: return null
         val lineEnd = source.indexOf('\n', markerEnd).let { if (it < 0) source.length else it }
         val parts = parseListParts(source.substring(markerEnd, lineEnd), isStreaming, preserveBoldMarkers)
-        return if (parts.any { it is ModelAnswerListPart.Math || it is ModelAnswerListPart.Code }) {
+        // Only split into InlineMathListItem when the bullet truly needs inline code or a native
+        // LaTeX renderer (\frac, \sqrt, etc.). Simple inline math (θ_c = 42°, n₁ → n₂, θᵢ > θ_c)
+        // stays right inside prose so bullets, bold/italic, and inline math never wrap onto broken lines.
+        val needsDedicatedLayout = parts.any {
+            it is ModelAnswerListPart.Code ||
+                (it is ModelAnswerListPart.Math && requiresNativeRenderer(it.latex))
+        }
+        return if (needsDedicatedLayout) {
             ParsedListItem(parts = parts, endExclusive = lineEnd)
         } else null
     }
@@ -598,9 +745,17 @@ object ModelAnswerFormatter {
         return output.toString()
     }
 
-    private fun requiresNativeRenderer(latex: String): Boolean =
-        latex.contains("\\\\") || latex.count { it == '{' } > 2 ||
-            structuralCommands.any { latex.contains(it) }
+    private fun requiresNativeRenderer(latex: String): Boolean {
+        if (latex.contains("\\\\") || structuralCommands.any { latex.contains(it) }) return true
+        var unwrapped = latex
+        repeat(2) {
+            unwrapped = replaceOneArgumentCommands(
+                unwrapped,
+                listOf("\\text", "\\textbf", "\\mathrm", "\\mathbf", "\\mathit")
+            ) { it }
+        }
+        return unwrapped.count { it == '{' } > 2
+    }
 
     /**
      * Only hand structurally complete TeX to the native renderer.  It is much

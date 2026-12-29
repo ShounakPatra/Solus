@@ -710,19 +710,20 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
         }
-        // Apply CPU thread changes live to LLM and reload idle paired mmproj so mtmd n_threads stays in sync
+        // Apply CPU decode/batch thread changes live to LLM and reload idle paired mmproj when decode threads change
         viewModelScope.launch {
             appSettings.settings
-                .map { it.cpuThreadsOverride }
+                .map { it.cpuThreadsOverride to it.cpuBatchThreadsOverride }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
+                .collect { (decodeOverride, _) ->
                     val path = currentModelPath
                     if (path != null && _isModelReady.value) {
                         val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
-                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveThreads)
-                        Log.i("VisionViewModel", "CPU threads updated to $effectiveThreads (appliedLive=$appliedLive) for $path")
-                        if (appliedLive && currentBundle?.projectorArtifact != null && !_isAnalyzing.value) {
+                        val effectiveBatch = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveBatchThreads(getApplication(), effectiveThreads)
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveBatch)
+                        Log.i("VisionViewModel", "CPU threads updated to $effectiveThreads/$effectiveBatch (appliedLive=$appliedLive) for $path")
+                        if (appliedLive && currentBundle?.projectorArtifact != null && !_isAnalyzing.value && decodeOverride >= 0) {
                             initModel(
                                 path = path,
                                 modelId = currentModelId,

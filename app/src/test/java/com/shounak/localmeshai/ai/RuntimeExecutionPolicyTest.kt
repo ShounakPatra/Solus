@@ -114,6 +114,11 @@ class RuntimeExecutionPolicyTest {
         assertEquals(8, RuntimeExecutionPolicy.resolve(8, 8.0, false, frequencies, userThreadsOverride = 8).cpuThreads)
         assertEquals(4, RuntimeExecutionPolicy.resolve(8, 3.0, true, frequencies, userThreadsOverride = 4).cpuThreads)
         assertEquals(4, RuntimeExecutionPolicy.resolve(4, 8.0, false, emptyList(), userThreadsOverride = 12).cpuThreads)
+        assertEquals("Auto", RuntimeExecutionPolicy.formatThreadPresetBadge(0, 0))
+        assertEquals("4C/4T", RuntimeExecutionPolicy.formatThreadPresetBadge(4, 4))
+        assertEquals("4C/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(4, 8))
+        assertEquals("8C/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(8, 8))
+        assertEquals("Auto/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(0, 8))
     }
 
     @Test

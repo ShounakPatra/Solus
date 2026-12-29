@@ -352,4 +352,47 @@ class ModelAnswerFormatterTest {
         assertEquals("6. ", (segments[0] as ModelAnswerSegment.Text).text)
         assertEquals(": **This is the discriminant root.**", (segments[2] as ModelAnswerSegment.Text).text)
     }
+
+    @Test
+    fun keepsSimpleInlineMathBulletsInProseFlowSoBoldAndBulletsStayInline() {
+        val source = """
+            * **Example 20 (Reflection/TIR Focus):** This deals with **critical angle** (\(\theta_c = 42^\circ\)).
+            * **Refraction:** Occurs when light passes *between* two media (__DD__n_1 \to n_2__DD__) where (__DD__n_1 \neq n_2__DD__).
+            * **Total Internal Reflection (TIR):** Denser (__DD__n_{\text{incident}} > n_{\text{transmitted}}__DD__) and (\(\theta_i > \theta_c\)).
+        """.trimIndent().replace("__DD__", "\$\$")
+        val segments = ModelAnswerFormatter.parse(source, preserveBoldMarkers = true)
+
+        assertFalse("Must not break simple inline-math bullets into InlineMathListItem", segments.any { it is ModelAnswerSegment.InlineMathListItem })
+        assertFalse("Must not break embedded math into DisplayMath cards", segments.any { it is ModelAnswerSegment.DisplayMath })
+        val text = segments.filterIsInstance<ModelAnswerSegment.Text>().joinToString("") { it.text }
+        assertTrue(text.contains("• **Example 20 (Reflection/TIR Focus):**"))
+        assertTrue(text.contains("(θ_c = 42°)"))
+        assertTrue(text.contains("• **Refraction:** Occurs when light passes *between* two media (n₁ → n₂) where (n₁ ≠ n₂)."))
+        assertTrue(text.contains("(n_(incident) > n_(transmitted))"))
+        assertTrue(text.contains("(θᵢ > θ_c)"))
+    }
+
+    @Test
+    fun parsesGfmMarkdownTableWithInlineMathAndAlignmentsWithoutBreakingRow() {
+        val source = """
+            Summary:
+            | Feature | Example 19 | Example 20 |
+            | :--- | :---: | ---: |
+            | **Primary Phenomenon** | **Refraction:** (n₁ to n₂) | **TIR:** trapped |
+            | **Governing Law** | Snell's Law | Critical angle: __DD__\sin i = \sin \theta_c = 1/\sqrt{n_2/n_1}__DD__ |
+            | **Critical Angle** | — | (\(\theta_c = 42^\circ\)) |
+            Done.
+        """.trimIndent().replace("__DD__", "\$\$")
+        val segments = ModelAnswerFormatter.parse(source, preserveBoldMarkers = true)
+
+        val table = segments.filterIsInstance<ModelAnswerSegment.Table>().single()
+        assertEquals(listOf("Feature", "Example 19", "Example 20"), table.headers)
+        assertEquals(listOf(TableAlignment.Left, TableAlignment.Center, TableAlignment.Right), table.alignments)
+        assertEquals(3, table.rows.size)
+        assertEquals("**Primary Phenomenon**", table.rows[0][0])
+        assertTrue(table.rows[1][2].contains("sin i = sin θ_c = 1/√(n₂/n₁)"))
+        assertEquals("(θ_c = 42°)", table.rows[2][2])
+        assertTrue(segments.last() is ModelAnswerSegment.Text)
+        assertTrue((segments.last() as ModelAnswerSegment.Text).text.contains("Done."))
+    }
 }

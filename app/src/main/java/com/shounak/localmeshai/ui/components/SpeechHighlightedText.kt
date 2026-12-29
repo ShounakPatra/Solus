@@ -160,6 +160,17 @@ fun computeSegmentRangesInDisplayText(
                 cursor = if (nl >= 0) nl + 1 else displayText.length
                 ranges.add(IntRange.EMPTY)
             }
+            is ModelAnswerSegment.Table -> {
+                var pos = cursor
+                while (pos < displayText.length) {
+                    val nl = displayText.indexOf('\n', startIndex = pos).let { if (it < 0) displayText.length else it }
+                    val line = displayText.substring(pos, nl)
+                    if (line.isBlank() || !line.contains('|')) break
+                    pos = if (nl < displayText.length) nl + 1 else displayText.length
+                }
+                cursor = pos
+                ranges.add(IntRange.EMPTY)
+            }
         }
     }
     return ranges
@@ -554,6 +565,58 @@ internal fun formatMarkdownSegmentWithOffsetMap(
             }
         }
 
+        // Native typographic subscripts/superscripts for math fallback forms:
+        // e.g. n_(incident), e^(iπ), and Greek-base θ_c (never touches snake_case identifiers).
+        if ((ch == '_' || ch == '^') && i + 1 < n) {
+            val isSuper = ch == '^'
+            val nextCh = source[i + 1]
+            if (nextCh == '(') {
+                val close = findClosingCharOnLine(source, i + 2, ')')
+                if (close > i + 2) {
+                    skipRange(i, i + 2)
+                    val annStart = outLen
+                    var k = i + 2
+                    while (k < close) {
+                        emitChar(k, source[k])
+                        k++
+                    }
+                    val annEnd = outLen
+                    skipRange(close, close + 1)
+                    if (annEnd > annStart) {
+                        builder.addStyle(
+                            SpanStyle(
+                                baselineShift = if (isSuper) androidx.compose.ui.text.style.BaselineShift.Superscript
+                                    else androidx.compose.ui.text.style.BaselineShift.Subscript,
+                                fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
+                            ),
+                            annStart,
+                            annEnd
+                        )
+                    }
+                    i = close + 1
+                    continue
+                }
+            } else if (!isSuper && i > 0 && isGreekLetter(source[i - 1]) &&
+                (nextCh in 'a'..'z' || nextCh in '0'..'9') &&
+                (i + 2 >= n || !source[i + 2].isLetter())
+            ) {
+                skipRange(i, i + 1)
+                val annStart = outLen
+                emitChar(i + 1, nextCh)
+                val annEnd = outLen
+                builder.addStyle(
+                    SpanStyle(
+                        baselineShift = androidx.compose.ui.text.style.BaselineShift.Subscript,
+                        fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
+                    ),
+                    annStart,
+                    annEnd
+                )
+                i += 2
+                continue
+            }
+        }
+
         emitChar(i, ch)
         i++
     }
@@ -811,6 +874,9 @@ private fun findApproximateStart(
     return idx.coerceIn(cursor, displayText.length)
 }
 
+private fun isGreekLetter(ch: Char): Boolean =
+    ch in '\u0370'..'\u03FF' || ch in '\u1F00'..'\u1FFF'
+
 private fun findNextStructuralBoundary(
     displayText: String,
     segments: List<ModelAnswerSegment>,
@@ -836,6 +902,10 @@ private fun findNextStructuralBoundary(
                 }
             }
             is ModelAnswerSegment.InlineMathListItem -> Unit
+            is ModelAnswerSegment.Table -> {
+                val pipeIdx = displayText.indexOf('|', startIndex = searchFrom)
+                if (pipeIdx >= searchFrom) return pipeIdx
+            }
         }
     }
     return displayText.length

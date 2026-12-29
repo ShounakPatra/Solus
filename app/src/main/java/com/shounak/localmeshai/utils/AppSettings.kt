@@ -27,7 +27,8 @@ data class AppSettingsData(
     val huggingFaceToken: String = "",
     val autoCheckUpdates: Boolean = true,
     val llamaBackendPreference: String = "AUTO",
-    val cpuThreadsOverride: Int = 0, // 0 = Auto (performance cores)
+    val cpuThreadsOverride: Int = 0, // 0 = Auto (previous default)
+    val cpuBatchThreadsOverride: Int = 0, // 0 = Match decode / Auto
     val enableToolCalling: Boolean = false,
     val warmupAfterLoading: Boolean = false,
     val enabledToolSkills: Set<String> = emptySet(),
@@ -112,6 +113,10 @@ class AppSettings internal constructor(
                 if (it.uppercase() in listOf("AUTO", "NPU", "CPU", "VULKAN")) it.uppercase() else "AUTO"
             } ?: "AUTO",
             cpuThreadsOverride = prefs.getInt(KEY_CPU_THREADS_OVERRIDE, 0).let {
+                val maxCores = maxOf(1, Runtime.getRuntime().availableProcessors())
+                if (it <= 0) 0 else it.coerceIn(1, maxCores)
+            },
+            cpuBatchThreadsOverride = prefs.getInt(KEY_CPU_BATCH_THREADS_OVERRIDE, 0).let {
                 val maxCores = maxOf(1, Runtime.getRuntime().availableProcessors())
                 if (it <= 0) 0 else it.coerceIn(1, maxCores)
             },
@@ -218,7 +223,8 @@ class AppSettings internal constructor(
                     com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken()
                 },
                 approvedMcpTools = it.approvedMcpTools.toSet(),
-                cpuThreadsOverride = if (it.cpuThreadsOverride <= 0) 0 else it.cpuThreadsOverride.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
+                cpuThreadsOverride = if (it.cpuThreadsOverride <= 0) 0 else it.cpuThreadsOverride.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors())),
+                cpuBatchThreadsOverride = if (it.cpuBatchThreadsOverride <= 0) 0 else it.cpuBatchThreadsOverride.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
             )
         }
         if (updated == previous) return
@@ -248,6 +254,7 @@ class AppSettings internal constructor(
         if (updated.autoCheckUpdates != previous.autoCheckUpdates) { editor.putBoolean(KEY_AUTO_CHECK_UPDATES, updated.autoCheckUpdates); dirty = true }
         if (updated.llamaBackendPreference != previous.llamaBackendPreference) { editor.putString(KEY_LLAMA_BACKEND_PREF, updated.llamaBackendPreference); dirty = true }
         if (updated.cpuThreadsOverride != previous.cpuThreadsOverride) { editor.putInt(KEY_CPU_THREADS_OVERRIDE, updated.cpuThreadsOverride); dirty = true }
+        if (updated.cpuBatchThreadsOverride != previous.cpuBatchThreadsOverride) { editor.putInt(KEY_CPU_BATCH_THREADS_OVERRIDE, updated.cpuBatchThreadsOverride); dirty = true }
         if (updated.enableToolCalling != previous.enableToolCalling) { editor.putBoolean(KEY_ENABLE_TOOL_CALLING, updated.enableToolCalling); dirty = true }
         if (updated.warmupAfterLoading != previous.warmupAfterLoading) { editor.putBoolean("warmup_after_loading", updated.warmupAfterLoading); dirty = true }
         if (updated.enabledToolSkills != previous.enabledToolSkills) { editor.putStringSet(KEY_TOOL_SKILLS, updated.enabledToolSkills.toSet()); dirty = true }
@@ -391,6 +398,7 @@ class AppSettings internal constructor(
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LLAMA_BACKEND_PREF = "llama_backend_pref"
         internal const val KEY_CPU_THREADS_OVERRIDE = "cpu_threads_override"
+        internal const val KEY_CPU_BATCH_THREADS_OVERRIDE = "cpu_batch_threads_override"
         private const val KEY_ENABLE_TOOL_CALLING = "enable_tool_calling"
         private const val KEY_TOOL_SKILLS = "enabled_tool_skills"
         private const val KEY_CUSTOM_SKILLS = "custom_tool_skills"

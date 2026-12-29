@@ -1672,24 +1672,27 @@ fun SettingsDialog(
                                             com.shounak.localmeshai.ai.RuntimeExecutionPolicy.detectPerformanceCoreCount()
                                         }
                                         val configuredOverride = settingsData.cpuThreadsOverride
-                                        val isAutoMode = configuredOverride <= 0
-                                        val displayedThreads = (if (isAutoMode) perfCores else configuredOverride).coerceIn(1, maxCores)
-                                        val modeLabel = if (isAutoMode) {
-                                            "$displayedThreads thread${if (displayedThreads == 1) "" else "s"} (Auto · $perfCores perf core${if (perfCores == 1) "" else "s"})"
-                                        } else {
-                                            "$displayedThreads thread${if (displayedThreads == 1) "" else "s"} (Custom)"
+                                        val configuredBatch = settingsData.cpuBatchThreadsOverride
+                                        val isAutoMode = configuredOverride <= 0 && configuredBatch <= 0
+                                        val displayedThreads = (if (configuredOverride <= 0) perfCores else configuredOverride).coerceIn(1, maxCores)
+                                        val displayedBatch = (if (configuredBatch <= 0) displayedThreads else configuredBatch).coerceIn(1, maxCores)
+                                        val modeLabel = when {
+                                            isAutoMode -> "${displayedThreads}T (Auto · $perfCores perf)"
+                                            displayedBatch != displayedThreads -> "${displayedThreads}C/${displayedBatch}T"
+                                            else -> "$displayedThreads thread${if (displayedThreads == 1) "" else "s"}"
                                         }
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
                                                 text = "Active thread target",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
-                                                color = colors.onSurface
+                                                color = colors.onSurface,
+                                                modifier = Modifier.weight(1f)
                                             )
                                             Text(
                                                 text = modeLabel,
@@ -1727,23 +1730,26 @@ fun SettingsDialog(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            FilterChip(
-                                                selected = isAutoMode,
-                                                onClick = { appSettings.updateSettings { it.copy(cpuThreadsOverride = 0) } },
-                                                label = { Text("Auto (Performance Cores)", style = MaterialTheme.typography.labelSmall) },
-                                                shape = RoundedCornerShape(12.dp),
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = colors.primary.copy(alpha = 0.28f),
-                                                    selectedLabelColor = Color.White,
-                                                    containerColor = colors.surfaceContainerLow,
-                                                    labelColor = colors.onSurfaceVariant
-                                                )
-                                            )
-                                            if (maxCores >= 4) {
+                                            val activeBatch = settingsData.cpuBatchThreadsOverride
+                                            val chips = buildList {
+                                                add(Triple("Auto (Default)", 0, 0))
+                                                if (maxCores >= 4) add(Triple("4C/4T", 4, 4))
+                                                if (maxCores >= 8) add(Triple("4C/8T", 4, 8))
+                                                if (maxCores >= 6) add(Triple("6C/6T", 6, 6))
+                                                if (maxCores >= 8) add(Triple("8C/8T", 8, 8))
+                                            }
+                                            chips.forEach { (label, dec, bat) ->
                                                 FilterChip(
-                                                    selected = configuredOverride == 4,
-                                                    onClick = { appSettings.updateSettings { it.copy(cpuThreadsOverride = 4) } },
-                                                    label = { Text("Recommended (4)", style = MaterialTheme.typography.labelSmall) },
+                                                    selected = configuredOverride == dec && activeBatch == bat,
+                                                    onClick = {
+                                                        appSettings.updateSettings {
+                                                            it.copy(
+                                                                cpuThreadsOverride = dec,
+                                                                cpuBatchThreadsOverride = bat
+                                                            )
+                                                        }
+                                                    },
+                                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                                                     shape = RoundedCornerShape(12.dp),
                                                     colors = FilterChipDefaults.filterChipColors(
                                                         selectedContainerColor = colors.primary.copy(alpha = 0.28f),
@@ -1756,7 +1762,7 @@ fun SettingsDialog(
                                         }
 
                                         Text(
-                                            text = "Recommended: 4 threads on 8-core phones. Targets the performance cores (e.g., Cortex-A78) — using all 8 drags in slower efficiency cores (Cortex-A55) and slows token generation.",
+                                            text = "Auto uses Solus's default dynamic core/thread policy. Switch presets (like 4C/4T, 4C/8T, or 8C/8T) right here or from the top telemetry bar to tune decode vs. prompt speed on your SoC.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant.copy(alpha = 0.85f)
                                         )

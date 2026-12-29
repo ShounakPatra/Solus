@@ -1,5 +1,6 @@
 package com.shounak.localmeshai.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -142,10 +144,12 @@ fun InlineMathListItem(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    FlowRow(
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val linkColor = MaterialTheme.colorScheme.primary
+    androidx.compose.foundation.layout.Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top
     ) {
         androidx.compose.material3.Text(
             text = "•",
@@ -153,45 +157,177 @@ fun InlineMathListItem(
             fontWeight = FontWeight.Bold,
             color = color
         )
-        parts.forEach { part ->
-            when (part) {
-                is ModelAnswerListPart.Text -> if (part.text.isNotBlank()) {
-                    androidx.compose.material3.Text(
-                        text = part.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = color
-                    )
-                }
-                is ModelAnswerListPart.Math -> {
-                    val preparedLatex = remember(part.latex) {
-                        ModelAnswerFormatter.prepareLatexForRenderer(part.latex)
-                    }
-                    val readableFallback = remember(part.latex) {
-                        ModelAnswerFormatter.formatMath(part.latex)
-                    }
-                    // If the prepared latex collapses to blank after normalisation, skip the
-                    // native renderer and show the readable text form (e.g. "(□⁄□)") instead.
-                    if (preparedLatex.isNotBlank()) {
-                        Latex(
-                            latex = preparedLatex,
-                            config = LatexConfig(fontSize = 18.sp, theme = LatexTheme.auto())
-                        )
-                    } else if (readableFallback.isNotBlank()) {
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            parts.forEach { part ->
+                when (part) {
+                    is ModelAnswerListPart.Text -> if (part.text.isNotBlank()) {
+                        val formatted = remember(part.text, linkColor, context) {
+                            formatMarkdownSegmentWithOffsetMap(
+                                source = part.text,
+                                linkColor = linkColor,
+                                onOpenUrl = { url -> openReleaseNotesUrl(context, url) }
+                            ).annotatedString
+                        }
                         androidx.compose.material3.Text(
-                            text = readableFallback,
+                            text = formatted,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = color
+                        )
+                    }
+                    is ModelAnswerListPart.Math -> {
+                        val preparedLatex = remember(part.latex) {
+                            ModelAnswerFormatter.prepareLatexForRenderer(part.latex)
+                        }
+                        val readableFallback = remember(part.latex) {
+                            ModelAnswerFormatter.formatMath(part.latex)
+                        }
+                        if (preparedLatex.isNotBlank()) {
+                            Latex(
+                                latex = preparedLatex,
+                                config = LatexConfig(fontSize = 18.sp, theme = LatexTheme.auto())
+                            )
+                        } else if (readableFallback.isNotBlank()) {
+                            androidx.compose.material3.Text(
+                                text = readableFallback,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = color
+                            )
+                        }
+                    }
+                    is ModelAnswerListPart.Code -> {
+                        androidx.compose.material3.Text(
+                            text = part.code,
                             style = MaterialTheme.typography.bodyLarge,
                             fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
                             color = color
                         )
                     }
                 }
-                is ModelAnswerListPart.Code -> {
+            }
+        }
+    }
+}
+
+/**
+ * Renders a parsed GitHub-Flavored Markdown table inside an Aurora Glass horizontally
+ * scrollable card, using [HighlightedMessageText] in every cell so bold, italic, code,
+ * links, and inline math/subscripts all render consistently.
+ */
+@Composable
+fun ModelMarkdownTable(
+    table: com.shounak.localmeshai.utils.ModelAnswerSegment.Table,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val shape = RoundedCornerShape(14.dp)
+    val scrollState = rememberScrollState()
+    val columnCount = table.headers.size.coerceAtLeast(1)
+    fun widthForColumn(colIdx: Int): androidx.compose.ui.unit.Dp = when {
+        columnCount <= 2 -> 175.dp
+        colIdx == 0 -> 136.dp
+        else -> 196.dp
+    }
+    val dividerColor = colors.outlineVariant.copy(alpha = 0.42f)
+    val headerBg = colors.primary.copy(alpha = 0.16f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .glassEffect(
+                hazeState = hazeState,
+                shape = shape,
+                blurRadius = 14.dp,
+                tintColor = colors.surfaceContainerLow,
+                borderAlpha = 0.34f
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+        ) {
+            // Header row
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier
+                    .background(headerBg)
+                    .padding(vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                table.headers.forEachIndexed { colIdx, header ->
+                    val align = when (table.alignments.getOrNull(colIdx)) {
+                        com.shounak.localmeshai.utils.TableAlignment.Center -> androidx.compose.ui.text.style.TextAlign.Center
+                        com.shounak.localmeshai.utils.TableAlignment.Right -> androidx.compose.ui.text.style.TextAlign.End
+                        else -> androidx.compose.ui.text.style.TextAlign.Start
+                    }
+                    val formattedHeader = remember(header, colors.primary, context) {
+                        formatMarkdownSegmentWithOffsetMap(
+                            source = header,
+                            linkColor = colors.primary,
+                            onOpenUrl = { url -> openReleaseNotesUrl(context, url) }
+                        ).annotatedString
+                    }
                     androidx.compose.material3.Text(
-                        text = part.code,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                        color = color
+                        text = formattedHeader,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        textAlign = align,
+                        modifier = Modifier
+                            .width(widthForColumn(colIdx))
+                            .padding(horizontal = 12.dp)
+                    )
+                }
+            }
+            androidx.compose.material3.HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
+
+            // Body rows
+            table.rows.forEachIndexed { rowIdx, row ->
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier
+                        .background(
+                            if (rowIdx % 2 == 1) colors.surfaceContainerHigh.copy(alpha = 0.22f)
+                            else Color.Transparent
+                        )
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    for (colIdx in 0 until columnCount) {
+                        val cell = row.getOrElse(colIdx) { "" }
+                        val align = when (table.alignments.getOrNull(colIdx)) {
+                            com.shounak.localmeshai.utils.TableAlignment.Center -> androidx.compose.ui.text.style.TextAlign.Center
+                            com.shounak.localmeshai.utils.TableAlignment.Right -> androidx.compose.ui.text.style.TextAlign.End
+                            else -> androidx.compose.ui.text.style.TextAlign.Start
+                        }
+                        val formattedCell = remember(cell, colors.primary, context) {
+                            formatMarkdownSegmentWithOffsetMap(
+                                source = cell,
+                                linkColor = colors.primary,
+                                onOpenUrl = { url -> openReleaseNotesUrl(context, url) }
+                            ).annotatedString
+                        }
+                        androidx.compose.material3.Text(
+                            text = formattedCell,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                            textAlign = align,
+                            modifier = Modifier
+                                .width(widthForColumn(colIdx))
+                                .padding(horizontal = 12.dp)
+                        )
+                    }
+                }
+                if (rowIdx < table.rows.lastIndex) {
+                    androidx.compose.material3.HorizontalDivider(
+                        color = dividerColor.copy(alpha = 0.55f),
+                        thickness = 0.5.dp
                     )
                 }
             }

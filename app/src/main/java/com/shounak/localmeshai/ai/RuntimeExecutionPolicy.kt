@@ -216,6 +216,25 @@ data class RuntimeExecutionPolicy(
             )
         }
 
+        fun resolveBatchThreads(context: Context, decodeThreads: Int): Int {
+            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val appPrefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            val batchOverride = appPrefs.getInt(com.shounak.localmeshai.utils.AppSettings.KEY_CPU_BATCH_THREADS_OVERRIDE, 0)
+            return if (batchOverride > 0) batchOverride.coerceIn(MIN_CPU_THREADS, cores) else decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
+        }
+
+        fun formatThreadPresetBadge(decodeOverride: Int, batchOverride: Int): String {
+            if (decodeOverride <= 0 && batchOverride <= 0) return "Auto"
+            val d = if (decodeOverride > 0) decodeOverride else 0
+            val b = if (batchOverride > 0) batchOverride else d
+            return when {
+                d > 0 && b > 0 && d == b -> "${d}C/${d}T"
+                d > 0 && b > 0 -> "${d}C/${b}T"
+                b > 0 -> "Auto/${b}T"
+                else -> "${d}T"
+            }
+        }
+
         internal fun performanceCoreCount(frequencies: List<Long>): Int? {
             if (frequencies.isEmpty() || frequencies.any { it <= 0 }) return null
             val levels = frequencies.distinct().sorted()

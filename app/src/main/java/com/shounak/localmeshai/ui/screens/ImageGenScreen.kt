@@ -917,6 +917,11 @@ fun VisionFullscreenAnswerPanel(
                                         parts = segment.parts,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                is ModelAnswerSegment.Table ->
+                                    com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                        table = segment,
+                                        hazeState = hazeState
+                                    )
                             }
                         }
 
@@ -2487,6 +2492,12 @@ fun VisionChatBubble(
                                             InlineMathListItem(
                                                 parts = segment.parts,
                                                 color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        is ModelAnswerSegment.Table -> {
+                                            com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                                table = segment,
+                                                hazeState = hazeState
                                             )
                                         }
                                     }

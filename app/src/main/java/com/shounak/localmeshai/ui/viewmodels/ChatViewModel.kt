@@ -802,18 +802,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
-        // Apply CPU thread changes immediately to active GGUF model (llama_set_n_threads)
+        // Apply CPU decode/batch thread changes immediately to active GGUF model (llama_set_n_threads)
         viewModelScope.launch {
             appSettings.settings
-                .map { it.cpuThreadsOverride }
+                .map { it.cpuThreadsOverride to it.cpuBatchThreadsOverride }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
                     val path = currentModelPath
                     if (path != null && _isModelReady.value) {
                         val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
-                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveThreads)
-                        Log.i("ChatViewModel", "CPU threads updated to $effectiveThreads (appliedLive=$appliedLive) for $path")
+                        val effectiveBatch = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveBatchThreads(getApplication(), effectiveThreads)
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveBatch)
+                        Log.i("ChatViewModel", "CPU threads updated to $effectiveThreads/$effectiveBatch (appliedLive=$appliedLive) for $path")
                     }
                 }
         }

@@ -95,4 +95,18 @@ class FindInChatAndReleaseNotesTest {
         assertEquals(0, formatted.rawToAnnotatedOffsets[analysisRawIdx])
         assertEquals(rendered.length, formatted.rawToAnnotatedOffsets[source.length])
     }
+
+    @Test
+    fun `formatMarkdownSegmentWithOffsetMap styles math subscripts and preserves snake_case`() {
+        val source = "Critical angle (θ_c), media (n_(incident) > n_(transmitted)), user_id."
+        val formatted = formatMarkdownSegmentWithOffsetMap(source, Color.Cyan)
+        val rendered = formatted.annotatedString.text
+
+        assertTrue(rendered.contains("(θc)"))
+        assertTrue(rendered.contains("(nincident > ntransmitted)"))
+        assertTrue(rendered.contains("user_id"))
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.baselineShift == androidx.compose.ui.text.style.BaselineShift.Subscript
+        })
+    }
 }

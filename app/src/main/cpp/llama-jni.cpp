@@ -1742,7 +1742,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
 
     const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
     const int max_allowed_threads = std::min(32, std::max(8, hw_cores));
-    int effective_threads = n_threads > 0 ? n_threads : std::min(4, hw_cores);
+    int effective_threads = n_threads > 0 ? n_threads : std::min(8, hw_cores);
     if (effective_threads > max_allowed_threads) effective_threads = max_allowed_threads;
     int effective_threads_batch = n_threads_batch > 0 ? n_threads_batch : effective_threads;
     if (effective_threads_batch > max_allowed_threads) effective_threads_batch = max_allowed_threads;
@@ -2959,7 +2959,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSetThreads(
 
     const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
     const int max_allowed = std::min(32, std::max(8, hw_cores));
-    const int eff_threads = std::max(1, std::min(n_threads > 0 ? (int)n_threads : std::min(4, hw_cores), max_allowed));
+    const int eff_threads = std::max(1, std::min(n_threads > 0 ? (int)n_threads : std::min(8, hw_cores), max_allowed));
     const int eff_batch = std::max(1, std::min(n_threads_batch > 0 ? (int)n_threads_batch : eff_threads, max_allowed));
 
     std::lock_guard<std::mutex> lock(holder->state_mutex);

@@ -1826,25 +1826,6 @@ fun ChatScreen(
                     }
                 }
 
-                // Soft edge-to-edge fade scrim behind the floating composer & system navigation bar
-                // so scrolling messages dissolve cleanly instead of clashing with 3-button nav icons.
-                val bottomScrimColor = MaterialTheme.colorScheme.background
-                val bottomScrimHeight = floatingBottomInset + (if (isKeyboardOpen) 0.dp else bottomContentInset) + 28.dp
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(bottomScrimHeight)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.38f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.42f else 0.72f),
-                                0.72f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.62f else 0.90f),
-                                1f to bottomScrimColor.copy(alpha = if (hasCustomChatBg) 0.72f else 0.96f)
-                            )
-                        )
-                )
-
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -5872,6 +5853,16 @@ private fun ChatTopControlsOverlay(
                                 }
                                 chatAppSettings.updateSettings { it.copy(llamaBackendPreference = backendPref) }
                             },
+                            cpuThreadsOverride = appSettingsData.cpuThreadsOverride,
+                            cpuBatchThreadsOverride = appSettingsData.cpuBatchThreadsOverride,
+                            onSelectThreadPreset = { decodeOverride, batchOverride ->
+                                chatAppSettings.updateSettings {
+                                    it.copy(
+                                        cpuThreadsOverride = decodeOverride,
+                                        cpuBatchThreadsOverride = batchOverride
+                                    )
+                                }
+                            },
                             batteryTempC = batteryTempC,
                             availableRamMb = availableRamMb,
                             accentColor = modelAccentColor,
@@ -7472,6 +7463,12 @@ private fun ChatBubble(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+                                        is ModelAnswerSegment.Table -> {
+                                            com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                                table = segment,
+                                                hazeState = hazeState
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -8852,6 +8849,11 @@ private fun FullscreenAnswerPanel(
                                     InlineMathListItem(
                                         parts = segment.parts,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                is ModelAnswerSegment.Table ->
+                                    com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                        table = segment,
+                                        hazeState = hazeState
                                     )
                             }
                         }
