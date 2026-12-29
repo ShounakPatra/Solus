@@ -195,6 +195,19 @@ class VisionInferenceManager(context: Context) {
     private var currentGgufModelPath: String = ""
     private var currentGgufThreads: Int = 4
     private var currentGgufPrefillThreads: Int = 4
+
+    /**
+     * Applies updated CPU thread count immediately to an active llama.cpp GGUF context.
+     * Note: multimodal projector (`mtmd`) threads are fixed at init time and update on reload.
+     */
+    fun updateCpuThreads(nThreads: Int, nThreadsBatch: Int = nThreads): Boolean {
+        val eff = nThreads.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
+        val effBatch = nThreadsBatch.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
+        runtimeThreads = eff
+        currentGgufThreads = eff
+        currentGgufPrefillThreads = effBatch
+        return llamaCppEngine?.setThreads(eff, effBatch) == true
+    }
     private var currentGgufContext: Int = 2048
     private var currentGgufBatch: Int = 512
     private var currentGgufUbatch: Int = 256
@@ -211,7 +224,7 @@ class VisionInferenceManager(context: Context) {
                 ?: llamaCppEngine?.getMetadata()?.chatTemplate?.takeIf { it.isNotBlank() }
             snapshot.copy(initializedContextTokens = runtimeContextCapacity.tokens, capabilities = snapshot.capabilities.copy(
                 chatTemplate = resolvedTemplate,
-                supportsVision = snapshot.capabilities.supportsVision && (runtime != RuntimeKind.LlamaCpp || llamaCppEngine?.getMetadata()?.supportsVision == true),
+                supportsVision = snapshot.capabilities.supportsVision && (runtime != RuntimeKind.LlamaCpp || llamaCppEngine?.supportsVision() == true),
                 supportsAudio = modelSupportsAudioInput
             ))
         }

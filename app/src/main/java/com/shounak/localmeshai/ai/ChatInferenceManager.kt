@@ -171,6 +171,19 @@ class ChatInferenceManager(context: Context) {
     @Volatile private var currentGgufModelPath: String = ""
     @Volatile private var currentGgufThreads: Int = 4
     @Volatile private var currentGgufPrefillThreads: Int = 4
+
+    /**
+     * Applies updated CPU thread count immediately to an active llama.cpp GGUF context.
+     * Returns true if applied live, or false when no GGUF context is active.
+     */
+    fun updateCpuThreads(nThreads: Int, nThreadsBatch: Int = nThreads): Boolean {
+        val eff = nThreads.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
+        val effBatch = nThreadsBatch.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
+        runtimeThreads = eff
+        currentGgufThreads = eff
+        currentGgufPrefillThreads = effBatch
+        return llamaCppEngine?.setThreads(eff, effBatch) == true
+    }
     @Volatile private var currentGgufContext: Int = 2048
     @Volatile private var currentGgufBatch: Int = 256
     @Volatile private var currentGgufUbatch: Int = 128

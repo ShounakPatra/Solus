@@ -309,6 +309,8 @@ internal interface LlamaNativeBridge {
         callback: LlamaTokenCallback
     ): Int = generateStream(handle, generationId, prompt, roles, contents, temperature, topP, topK, minP, repeatPenalty, maxTokens, seed, enableThinking, callback)
     fun stop(handle: Long, generationId: Long)
+    fun setThreads(handle: Long, nThreads: Int, nThreadsBatch: Int = nThreads): Boolean = false
+    fun supportsVision(handle: Long): Boolean = false
     fun getMetadata(handle: Long): String?
     fun free(handle: Long)
     fun getLastFailureCategory(): String? = null
@@ -491,6 +493,14 @@ internal object DefaultLlamaNativeBridge : LlamaNativeBridge {
 
     override fun stop(handle: Long, generationId: Long) {
         if (isAvailable()) LlamaCppEngine.nativeStop(handle, generationId)
+    }
+
+    override fun setThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean {
+        return isAvailable() && LlamaCppEngine.nativeSetThreads(handle, nThreads, nThreadsBatch)
+    }
+
+    override fun supportsVision(handle: Long): Boolean {
+        return isAvailable() && LlamaCppEngine.nativeSupportsVision(handle)
     }
 
     override fun getMetadata(handle: Long): String? {
@@ -911,6 +921,8 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             callback: LlamaTokenCallback
         ): Int
         @JvmStatic external fun nativeStop(handle: Long, generationId: Long)
+        @JvmStatic external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean
+        @JvmStatic external fun nativeSupportsVision(handle: Long): Boolean
         @JvmStatic external fun nativeGetMetadata(handle: Long): String?
         @JvmStatic external fun nativeResetAfterValidation(handle: Long)
         @JvmStatic external fun nativeClearProbeReferences()
@@ -1567,6 +1579,53 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
         } catch (e: Exception) {
             safeLogW("Failed to parse model metadata: ${e.message}")
             null
+        } finally {
+            synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    /**
+     * Updates active LLM decode and batch thread counts immediately without reloading the model.
+     * Note: multimodal projector (`mtmd`) threads are fixed at projector init time.
+     */
+    fun setThreads(nThreads: Int, nThreadsBatch: Int = nThreads): Boolean {
+        var leaseHandle = 0L
+        synchronized(lifecycleLock) {
+            leaseHandle = acquireOperationLeaseUnlocked()
+            if (leaseHandle == 0L) return false
+        }
+        return try {
+            if (!nativeBridge.isAvailable()) return false
+            val ok = nativeBridge.setThreads(leaseHandle, nThreads, nThreadsBatch)
+            if (ok) {
+                _actualConfiguration = _actualConfiguration?.copy(
+                    threads = nThreads,
+                    prefillThreads = nThreadsBatch
+                )
+            }
+            ok
+        } catch (e: Exception) {
+            safeLogW("Failed to update thread count: ${e.message}")
+            false
+        } finally {
+            synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    /**
+     * Returns true only when the native `mtmd` vision projector initialized and reports vision support.
+     */
+    fun supportsVision(): Boolean {
+        var leaseHandle = 0L
+        synchronized(lifecycleLock) {
+            leaseHandle = acquireOperationLeaseUnlocked()
+            if (leaseHandle == 0L) return false
+        }
+        return try {
+            nativeBridge.isAvailable() && nativeBridge.supportsVision(leaseHandle)
+        } catch (e: Exception) {
+            safeLogW("Failed to query native supportsVision: ${e.message}")
+            false
         } finally {
             synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
         }

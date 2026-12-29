@@ -1740,10 +1740,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         effective_ctx = 2048;
     }
 
-    int effective_threads = n_threads > 0 ? n_threads : (int)std::max(1u, std::thread::hardware_concurrency());
-    if (effective_threads > 8) effective_threads = 8;
+    const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
+    const int max_allowed_threads = std::min(32, std::max(8, hw_cores));
+    int effective_threads = n_threads > 0 ? n_threads : std::min(4, hw_cores);
+    if (effective_threads > max_allowed_threads) effective_threads = max_allowed_threads;
     int effective_threads_batch = n_threads_batch > 0 ? n_threads_batch : effective_threads;
-    if (effective_threads_batch > 8) effective_threads_batch = 8;
+    if (effective_threads_batch > max_allowed_threads) effective_threads_batch = max_allowed_threads;
 
     uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 256;
     uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 128;
@@ -1878,7 +1880,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         }
         holder->multimodal = std::make_unique<LlamaMultimodalContext>();
         std::string mm_err;
-        bool mm_ok = holder->multimodal->init(projector_path, model, (holder->active_backend == SOLUS_BACKEND_VULKAN), effective_threads, mm_err, op_control.get());
+        // Safe mobile default: keep vision projector on CPU unless Vulkan offload is explicitly active.
+        const bool mm_use_gpu = (holder->requested_backend == SOLUS_BACKEND_VULKAN &&
+                                 holder->active_backend == SOLUS_BACKEND_VULKAN &&
+                                 holder->n_gpu_layers > 0);
+        bool mm_ok = holder->multimodal->init(projector_path, model, mm_use_gpu, effective_threads, mm_err, op_control.get());
         if (!mm_ok) {
             if (op_control && op_control->is_cancelled()) {
                 set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Multimodal projector loading cancelled by user");
@@ -2937,6 +2943,44 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeStop(
     if (gid == 0) gid = active;
     if (gid > holder->cancelled_generation_id.load(std::memory_order_relaxed)) holder->cancelled_generation_id.store(gid, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSetThreads(
+        JNIEnv * /* env */,
+        jclass /* clazz */,
+        jlong handle,
+        jint n_threads,
+        jint n_threads_batch) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->ctx) return JNI_FALSE;
+
+    const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
+    const int max_allowed = std::min(32, std::max(8, hw_cores));
+    const int eff_threads = std::max(1, std::min(n_threads > 0 ? (int)n_threads : std::min(4, hw_cores), max_allowed));
+    const int eff_batch = std::max(1, std::min(n_threads_batch > 0 ? (int)n_threads_batch : eff_threads, max_allowed));
+
+    std::lock_guard<std::mutex> lock(holder->state_mutex);
+    if (holder->is_closed.load() || !holder->ctx) return JNI_FALSE;
+    llama_set_n_threads(holder->ctx, eff_threads, eff_batch);
+    holder->n_threads = eff_threads;
+    holder->n_threads_batch = eff_batch;
+    LOGI("SolusLlamaJNI: Updated runtime thread count to n_threads=%d, n_threads_batch=%d", eff_threads, eff_batch);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsVision(
+        JNIEnv * /* env */,
+        jclass /* clazz */,
+        jlong handle) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->multimodal) return JNI_FALSE;
+    return holder->multimodal->supports_vision() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

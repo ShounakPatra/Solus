@@ -150,6 +150,19 @@ data class ModelInfo(
     val chatTemplate: String?
         get() = bundle?.capabilities?.chatTemplate ?: downloadSpec?.capabilities?.chatTemplate
 
+    val mmprojPath: String?
+        get() = bundle?.projectorArtifact?.source?.location
+
+    val mmprojDisplayName: String?
+        get() = bundle?.projectorArtifact?.displayName
+
+    val mmprojSizeBytes: Long
+        get() = bundle?.projectorArtifact?.sizeBytes ?: 0L
+
+    val hasPairedMmproj: Boolean
+        get() = bundle?.projectorArtifact != null &&
+            (bundle.isGguf || com.shounak.localmeshai.utils.ChatRuntimePolicy.isGgufModel(fileName))
+
     val isFutureBuild: Boolean
         get() = status == ModelStatus.NeedsConversion || status == ModelStatus.ComingSoon
 

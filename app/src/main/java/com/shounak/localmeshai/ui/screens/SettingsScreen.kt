@@ -1666,6 +1666,102 @@ fun SettingsDialog(
                                         }
                                     }
 
+                                    SettingsCategory(title = "CPU Threads", hazeState = hazeState) {
+                                        val maxCores = remember { maxOf(1, Runtime.getRuntime().availableProcessors()) }
+                                        val perfCores = remember {
+                                            com.shounak.localmeshai.ai.RuntimeExecutionPolicy.detectPerformanceCoreCount()
+                                        }
+                                        val configuredOverride = settingsData.cpuThreadsOverride
+                                        val isAutoMode = configuredOverride <= 0
+                                        val displayedThreads = (if (isAutoMode) perfCores else configuredOverride).coerceIn(1, maxCores)
+                                        val modeLabel = if (isAutoMode) {
+                                            "$displayedThreads thread${if (displayedThreads == 1) "" else "s"} (Auto · $perfCores perf core${if (perfCores == 1) "" else "s"})"
+                                        } else {
+                                            "$displayedThreads thread${if (displayedThreads == 1) "" else "s"} (Custom)"
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Active thread target",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.onSurface
+                                            )
+                                            Text(
+                                                text = modeLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary
+                                            )
+                                        }
+
+                                        if (maxCores > 1) {
+                                            AuroraGlassSlider(
+                                                value = displayedThreads.toFloat(),
+                                                onValueChange = { raw ->
+                                                    val snapped = kotlin.math.round(raw).toInt().coerceIn(1, maxCores)
+                                                    if (snapped != settingsData.cpuThreadsOverride) {
+                                                        appSettings.updateSettings { it.copy(cpuThreadsOverride = snapped) }
+                                                    }
+                                                },
+                                                valueRange = 1f..maxCores.toFloat(),
+                                                hazeState = hazeState,
+                                                contentDescription = "CPU Threads",
+                                                stateText = modeLabel
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text("1", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                                Text("$maxCores cores", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = isAutoMode,
+                                                onClick = { appSettings.updateSettings { it.copy(cpuThreadsOverride = 0) } },
+                                                label = { Text("Auto (Performance Cores)", style = MaterialTheme.typography.labelSmall) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = colors.primary.copy(alpha = 0.28f),
+                                                    selectedLabelColor = Color.White,
+                                                    containerColor = colors.surfaceContainerLow,
+                                                    labelColor = colors.onSurfaceVariant
+                                                )
+                                            )
+                                            if (maxCores >= 4) {
+                                                FilterChip(
+                                                    selected = configuredOverride == 4,
+                                                    onClick = { appSettings.updateSettings { it.copy(cpuThreadsOverride = 4) } },
+                                                    label = { Text("Recommended (4)", style = MaterialTheme.typography.labelSmall) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = colors.primary.copy(alpha = 0.28f),
+                                                        selectedLabelColor = Color.White,
+                                                        containerColor = colors.surfaceContainerLow,
+                                                        labelColor = colors.onSurfaceVariant
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "Recommended: 4 threads on 8-core phones. Targets the performance cores (e.g., Cortex-A78) — using all 8 drags in slower efficiency cores (Cortex-A55) and slows token generation.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.85f)
+                                        )
+                                    }
+
                                     SettingsCategory(title = "Runtime Speed Tuner", hazeState = hazeState) {
                                         val selectedTextPath by mainViewModel.selectedTextModelPath.collectAsState()
                                         val selectedVisionPath by mainViewModel.selectedVisionModelPath.collectAsState()

@@ -802,6 +802,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
+        // Apply CPU thread changes immediately to active GGUF model (llama_set_n_threads)
+        viewModelScope.launch {
+            appSettings.settings
+                .map { it.cpuThreadsOverride }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val path = currentModelPath
+                    if (path != null && _isModelReady.value) {
+                        val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveThreads)
+                        Log.i("ChatViewModel", "CPU threads updated to $effectiveThreads (appliedLive=$appliedLive) for $path")
+                    }
+                }
+        }
         // Reinitialize active model if user modifies chat defaults (Temperature, Top P, Top K, Max length) in settings
         viewModelScope.launch {
             appSettings.settings

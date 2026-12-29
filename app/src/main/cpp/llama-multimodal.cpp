@@ -57,6 +57,11 @@ bool LlamaMultimodalContext::init(const std::string & projector_path,
     }
 
     ctx = mtmd_init_from_file(projector_path.c_str(), model, mparams);
+    if (!ctx && use_gpu && !(op_control && op_control->is_cancelled())) {
+        LOGI("Retrying multimodal projector init on CPU after GPU init failed: %s", projector_path.c_str());
+        mparams.use_gpu = false;
+        ctx = mtmd_init_from_file(projector_path.c_str(), model, mparams);
+    }
     if (!ctx) {
         error_out = "Failed to initialize multimodal projector from file: " + projector_path;
         LOGE("%s", error_out.c_str());

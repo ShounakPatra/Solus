@@ -881,6 +881,8 @@ fun ModelManagerScreen(
                             onGoToChat?.invoke()
                         },
                         onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                        onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                        onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                         isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                         onOpenSettings = { mainViewModel.openSettings(false) },
                         onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -957,6 +959,8 @@ fun ModelManagerScreen(
                         onGoToChat?.invoke()
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                    onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
                     onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -1278,6 +1282,8 @@ fun ModelManagerScreen(
                         onGoToChat?.invoke()
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                    onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
                     onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -2259,6 +2265,8 @@ fun ModelItem(
     onUnsafeDownload: (() -> Unit)? = null,
     onUnsafeTry: (() -> Unit)? = null,
     onRelinkBundle: ((LocalModelImporter.ImportResult) -> Result<Unit>)? = null,
+    onAttachMmproj: (suspend (Uri) -> Result<String>)? = null,
+    onDetachMmproj: (suspend () -> Result<Unit>)? = null,
     isHfTokenBlank: Boolean = false,
     onOpenSettings: (() -> Unit)? = null,
     onOpenSettingsWithTarget: ((String) -> Unit)? = null,
@@ -2333,6 +2341,24 @@ fun ModelItem(
                     Log.e("ModelItem", "Exception relinking bundle", e)
                     relinkError = e.message ?: "Failed to relink model files"
                 }
+            }
+        }
+    }
+    val mmprojPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && onAttachMmproj != null) {
+            coroutineScope.launch {
+                onAttachMmproj(uri)
+                    .onSuccess { projName ->
+                        relinkError = null
+                        android.widget.Toast.makeText(context, "Paired vision projector: $projName", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: "Failed to attach mmproj"
+                        relinkError = msg
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
             }
         }
     }
@@ -2660,6 +2686,12 @@ fun ModelItem(
                     label = model.contextLengthLabel,
                     accentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (model.hasPairedMmproj) {
+                    GlassLabelChip(
+                        label = "Vision (mmproj)",
+                        accentColor = Color(0xFF10B981)
+                    )
+                }
                 if (model.isMultimodal) {
                     GlassLabelChip(
                         label = "Multimodal",
@@ -3096,6 +3128,55 @@ fun ModelItem(
                         Icon(AppIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Relink files")
+                    }
+                }
+
+                val isGgufForMmproj = model.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(model.fileName)
+                if (model.status == ModelStatus.Available && isGgufForMmproj && (onAttachMmproj != null || onDetachMmproj != null)) {
+                    if (onAttachMmproj != null) {
+                        LiquidGlassButton(
+                            onClick = { mmprojPickerLauncher.launch(arrayOf("*/*")) },
+                            hazeState = hazeState,
+                            modifier = Modifier.height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = if (model.hasPairedMmproj) Color(0xFF10B981).copy(alpha = 0.18f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(AppIcons.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (model.hasPairedMmproj) "Replace mmproj" else "Attach mmproj",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    if (model.hasPairedMmproj && onDetachMmproj != null) {
+                        LiquidGlassButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    onDetachMmproj()
+                                        .onSuccess {
+                                            relinkError = null
+                                            android.widget.Toast.makeText(context, "Detached mmproj projector", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            val msg = err.message ?: "Failed to detach mmproj"
+                                            relinkError = msg
+                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                }
+                            },
+                            hazeState = hazeState,
+                            modifier = Modifier.height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.25f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Detach mmproj", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
 

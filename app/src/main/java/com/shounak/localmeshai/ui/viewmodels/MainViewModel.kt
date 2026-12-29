@@ -1108,6 +1108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
                 checkLocalModels()
+                restorePersistedMmprojPairs()
                 reconcilePersistedDownloads()
             } finally {
                 _isLocalCatalogReady.value = true
@@ -2450,6 +2451,230 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return relinkModelBundle(existingModelId, LocalModelImporter.ImportResult(replacementBundle, emptyList()))
     }
 
+    private fun restorePersistedMmprojPairs() {
+        val app = getApplication<android.app.Application>()
+        val prefs = app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+        val entries = prefs.all
+        if (entries.isEmpty()) return
+        for ((modelId, rawValue) in entries) {
+            val jsonStr = rawValue as? String ?: continue
+            val existingModel = availableModels.firstOrNull { it.id == modelId } ?: continue
+            val primaryPath = existingModel.localPath ?: existingModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location ?: continue
+            val parsed = runCatching { org.json.JSONObject(jsonStr) }.getOrNull() ?: continue
+            val projJson = parsed.optJSONObject("projector") ?: continue
+            val projectorArtifact = runCatching { com.shounak.localmeshai.models.ModelArtifact.fromJson(projJson) }.getOrNull() ?: continue
+            val hasVision = parsed.optBoolean("supportsVision", false)
+            val hasAudio = parsed.optBoolean("supportsAudio", false)
+            val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
+                id = existingModel.id,
+                displayName = existingModel.name,
+                format = com.shounak.localmeshai.models.ModelFormat.GGUF,
+                mainArtifacts = listOf(
+                    com.shounak.localmeshai.models.ModelArtifact(
+                        role = com.shounak.localmeshai.models.ArtifactRole.Main,
+                        displayName = existingModel.fileName,
+                        source = com.shounak.localmeshai.models.ArtifactSource.AppManaged(primaryPath),
+                        sizeBytes = existingModel.totalBytes.coerceAtLeast(0L)
+                    )
+                ),
+                capabilities = com.shounak.localmeshai.models.ModelCapabilities(supportsText = true),
+                backend = existingModel.backend,
+                description = existingModel.description,
+                contextLength = existingModel.contextWindowTokens ?: 0
+            )
+            val updatedBundle = baseBundle.copy(
+                projectorArtifact = projectorArtifact,
+                capabilities = baseBundle.capabilities.copy(
+                    supportsText = true,
+                    supportsVision = hasVision,
+                    supportsAudio = hasAudio,
+                    visionProjectorMissing = false
+                )
+            )
+            val updatedType = if (updatedBundle.capabilities.isMediaModel) ModelType.Vision else existingModel.type
+            val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+            val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = updatedType,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = hasVision,
+                    supportsAudioInput = hasAudio
+                )
+            }
+        }
+    }
+
+    /**
+     * Attaches or replaces an external `mmproj*.gguf` vision projector on an already-imported
+     * or downloaded GGUF model, validates its GGUF header, unloads any active runtime for it,
+     * and persists the pairing.
+     */
+    suspend fun attachMmprojToModel(modelId: String, uri: android.net.Uri): Result<String> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val isGguf = existingModel.bundle?.isGguf ?: com.shounak.localmeshai.utils.ChatRuntimePolicy.isGgufModel(existingModel.fileName)
+        if (!isGguf) {
+            return@withContext Result.failure(IllegalArgumentException("mmproj pairing is only supported for GGUF models."))
+        }
+
+        val inspected = LocalModelImporter.inspectProjectorUri(app, uri).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val primaryPath = existingModel.localPath ?: existingModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location
+        if (primaryPath.isNullOrBlank()) {
+            inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
+            return@withContext Result.failure(IllegalStateException("Base GGUF model file path is missing."))
+        }
+
+        val oldProjectorUri = (existingModel.bundle?.projectorArtifact?.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
+            id = existingModel.id,
+            displayName = existingModel.name,
+            format = com.shounak.localmeshai.models.ModelFormat.GGUF,
+            mainArtifacts = listOf(
+                com.shounak.localmeshai.models.ModelArtifact(
+                    role = com.shounak.localmeshai.models.ArtifactRole.Main,
+                    displayName = existingModel.fileName,
+                    source = com.shounak.localmeshai.models.ArtifactSource.AppManaged(primaryPath),
+                    sizeBytes = existingModel.totalBytes.coerceAtLeast(0L)
+                )
+            ),
+            capabilities = com.shounak.localmeshai.models.ModelCapabilities(supportsText = true),
+            backend = existingModel.backend,
+            description = existingModel.description,
+            contextLength = existingModel.contextWindowTokens ?: 0
+        )
+
+        val updatedBundle = baseBundle.copy(
+            projectorArtifact = inspected.artifact,
+            capabilities = baseBundle.capabilities.copy(
+                supportsText = true,
+                supportsVision = inspected.supportsVision,
+                supportsAudio = inspected.supportsAudio,
+                visionProjectorMissing = false
+            )
+        )
+
+        val existingDef = customModelStore.getById(modelId)
+        if (existingDef != null) {
+            if (!customModelStore.updateBundle(modelId, updatedBundle)) {
+                inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
+                return@withContext Result.failure(IllegalStateException("Failed to persist paired mmproj metadata."))
+            }
+        }
+        val prefs = app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+        val savedJson = org.json.JSONObject().apply {
+            put("projector", inspected.artifact.toJson())
+            put("supportsVision", inspected.supportsVision)
+            put("supportsAudio", inspected.supportsAudio)
+        }.toString()
+        prefs.edit().putString(modelId, savedJson).apply()
+
+        // Release old URI grant if replaced and unused elsewhere
+        if (!oldProjectorUri.isNullOrBlank() && oldProjectorUri != uri.toString()) {
+            val otherUris = getActiveBundleUriStrings(excludeModelId = modelId)
+            if (!otherUris.contains(oldProjectorUri)) {
+                LocalModelImporter.rollbackPermissions(app, listOf(android.net.Uri.parse(oldProjectorUri)))
+            }
+        }
+
+        // Unload active runtime so the next turn/selection reloads with the new projector cleanly.
+        runCatching {
+            com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(
+                modelId,
+                listOfNotNull(primaryPath)
+            )
+        }
+
+        val updatedType = if (updatedBundle.capabilities.isMediaModel) ModelType.Vision else existingModel.type
+        val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+        val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+        withContext(Dispatchers.Main.immediate) {
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = updatedType,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = inspected.supportsVision,
+                    supportsAudioInput = inspected.supportsAudio
+                )
+            }
+            if (_selectedTextModelPath.value == modelId || _selectedTextModelPath.value == primaryPath) {
+                if (updatedType == ModelType.Vision) {
+                    _selectedVisionModelPath.value = primaryPath
+                }
+            }
+        }
+        Result.success(inspected.artifact.displayName)
+    }
+
+    /**
+     * Detaches a paired `mmproj*.gguf` projector from a GGUF model, reverting it to text-only.
+     */
+    suspend fun detachMmprojFromModel(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val existingBundle = existingModel.bundle
+            ?: return@withContext Result.success(Unit)
+        val oldProjectorUri = (existingBundle.projectorArtifact?.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val primaryPath = existingModel.localPath ?: existingBundle.mainArtifacts.firstOrNull()?.source?.location
+
+        val updatedBundle = existingBundle.copy(
+            projectorArtifact = null,
+            capabilities = existingBundle.capabilities.copy(
+                supportsText = true,
+                supportsVision = false,
+                supportsAudio = false
+            )
+        )
+
+        val existingDef = customModelStore.getById(modelId)
+        if (existingDef != null) {
+            if (!customModelStore.updateBundle(modelId, updatedBundle)) {
+                return@withContext Result.failure(IllegalStateException("Failed to persist mmproj detachment."))
+            }
+        }
+        app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+            .edit().remove(modelId).apply()
+
+        if (!oldProjectorUri.isNullOrBlank()) {
+            val otherUris = getActiveBundleUriStrings(excludeModelId = modelId)
+            if (!otherUris.contains(oldProjectorUri)) {
+                LocalModelImporter.rollbackPermissions(app, listOf(android.net.Uri.parse(oldProjectorUri)))
+            }
+        }
+
+        runCatching {
+            com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(
+                modelId,
+                listOfNotNull(primaryPath)
+            )
+        }
+
+        val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+        val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+        withContext(Dispatchers.Main.immediate) {
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = ModelType.Text,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = false,
+                    supportsAudioInput = false
+                )
+            }
+            if (_selectedVisionModelPath.value == modelId || (_selectedVisionModelPath.value != null && _selectedVisionModelPath.value == primaryPath)) {
+                _selectedVisionModelPath.value = null
+                _selectedTextModelPath.value = primaryPath
+            }
+        }
+        Result.success(Unit)
+    }
+
     fun classifyModelInput(input: String): ModelInputClassification = Companion.classifyModelInput(input)
 
     fun submitLinkImport(input: String, sheetSessionId: String = "") {
@@ -2563,6 +2788,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var queuedModels = 0
             try {
                 val plan = com.shounak.localmeshai.utils.RepositoryFileSelection.plan(state.repoInfo, state.variants, selected)
+                for ((unsupportedFile, reason) in plan.unsupportedFiles) {
+                    failures += "${unsupportedFile.path}: $reason"
+                }
                 val modelImports = if (filesOnly) emptyList() else plan.models
                 val storedFiles = if (filesOnly) plan.downloadFiles else plan.extraFiles
                 for ((variant, projector) in modelImports) {

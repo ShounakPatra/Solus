@@ -117,4 +117,23 @@ class GgufBundleInspectorTest {
         assertTrue(explicitResult.isValid)
         assertEquals(explicitTemplate, explicitResult.capabilities.chatTemplate)
     }
+
+    @Test
+    fun findMatchingMmprojCandidate_pairsQwen35Prefix() {
+        val candidates = listOf(
+            "Qwen3.5-4B-Q3_K_S.gguf",
+            "Qwen3.5-4B-mmproj-Q8_0.gguf",
+            "Llama-3-8B-mmproj-F16.gguf",
+            "README.md"
+        )
+        assertTrue(GgufBundleInspector.isLikelyMmprojFileName("Qwen3.5-4B-mmproj-Q8_0.gguf"))
+        assertFalse(GgufBundleInspector.isLikelyMmprojFileName("Qwen3.5-4B-Q3_K_S.gguf"))
+        assertEquals(
+            "Qwen3.5-4B-mmproj-Q8_0.gguf",
+            GgufBundleInspector.findMatchingMmprojCandidate("Qwen3.5-4B-Q3_K_S.gguf", candidates)
+        )
+        assertNull(
+            GgufBundleInspector.findMatchingMmprojCandidate("Qwen3.5-4B-mmproj-Q8_0.gguf", candidates)
+        )
+    }
 }

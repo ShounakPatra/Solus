@@ -111,6 +111,9 @@ class RuntimeExecutionPolicyTest {
         assertEquals(6, RuntimeExecutionPolicy.resolve(8, 8.0, false, frequencies, 6).cpuThreads)
         assertEquals(2, RuntimeExecutionPolicy.resolve(8, 8.0, true, frequencies, 6).cpuThreads)
         assertEquals(2, RuntimeExecutionPolicy.resolve(8, 3.0, false, frequencies, 6).cpuThreads)
+        assertEquals(8, RuntimeExecutionPolicy.resolve(8, 8.0, false, frequencies, userThreadsOverride = 8).cpuThreads)
+        assertEquals(4, RuntimeExecutionPolicy.resolve(8, 3.0, true, frequencies, userThreadsOverride = 4).cpuThreads)
+        assertEquals(4, RuntimeExecutionPolicy.resolve(4, 8.0, false, emptyList(), userThreadsOverride = 12).cpuThreads)
     }
 
     @Test

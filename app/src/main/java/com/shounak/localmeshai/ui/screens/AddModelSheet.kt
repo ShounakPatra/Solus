@@ -985,14 +985,22 @@ private fun HuggingFaceImportSection(
                                         Text(file.path, style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (checked || isAlreadyDownloaded || isModelDownloading || isModelPaused) FontWeight.Bold else FontWeight.Normal)
                                         val variant = variantByMainPath[file.path]
+                                        val unsupportedReason = if (!automatic && variant == null) {
+                                            com.shounak.localmeshai.utils.RepositoryFileSelection.classifyUnsupportedDownloadFile(file.path)
+                                        } else null
                                         val category = when {
                                             automatic -> "Included automatically"
                                             variant != null -> "${variant.backendDisplayLabel} • checked before download"
                                             file.isProjector -> "Vision projector companion"
+                                            unsupportedReason != null -> "Unsupported • won't download"
                                             else -> "Files only / companion"
                                         }
                                         Text("${repositoryFileSize(file.sizeBytes)} • $category", style = MaterialTheme.typography.labelSmall,
-                                            color = if (automatic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            color = when {
+                                                unsupportedReason != null -> MaterialTheme.colorScheme.error
+                                                automatic -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            })
                                         if (isModelDownloading) {
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
@@ -1130,6 +1138,40 @@ private fun HuggingFaceImportSection(
                                 }
                             }
                         }
+                        if (plan.unsupportedFiles.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = "Unsupported file(s) skipped (${plan.unsupportedFiles.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    plan.unsupportedFiles.take(5).forEach { (uFile, reason) ->
+                                        Text(
+                                            text = "• ${uFile.path}: $reason",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (plan.unsupportedFiles.size > 5) {
+                                        Text(
+                                            text = "• +${plan.unsupportedFiles.size - 5} more unsupported file(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (plan.models.isNotEmpty()) Text("${plan.models.size} model bundle(s); ${plan.extraFiles.size} other file(s). Additional export-declared assets are fetched when needed.", style = MaterialTheme.typography.bodySmall)
                         if (plan.extraFiles.isNotEmpty()) Text("Other files stay accessible in Model Manager → Repository Files (with live progress, Cancel, Open, and Delete).", style = MaterialTheme.typography.bodySmall)
                         submissionSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
@@ -1142,7 +1184,7 @@ private fun HuggingFaceImportSection(
                                 if (hfBlocked) confirmBlockedHfDownload = true
                                 else mainViewModel.downloadSelectedHuggingFaceFiles(sheetSessionId)
                             },
-                            enabled = selectedPaths.isNotEmpty() && !isSubmittingVariant, hazeState = hazeState,
+                            enabled = plan.downloadFiles.isNotEmpty() && !isSubmittingVariant, hazeState = hazeState,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp),
                             tintColor = if (hfBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
                                         else MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
@@ -1152,6 +1194,7 @@ private fun HuggingFaceImportSection(
                             Spacer(Modifier.width(8.dp))
                             Text(when {
                                 isSubmittingVariant -> "Checking and queuing files…"
+                                plan.downloadFiles.isEmpty() && plan.unsupportedFiles.isNotEmpty() -> "Only unsupported files selected"
                                 plan.downloadFiles.isEmpty() -> "Select files to download"
                                 hfBlocked -> "Download anyway (${plan.downloadFiles.size} files)"
                                 else -> "Download ${plan.downloadFiles.size} files • ${repositoryFileSize(plan.downloadFiles.sumOf { it.sizeBytes })}"

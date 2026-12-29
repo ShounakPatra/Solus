@@ -710,6 +710,34 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
         }
+        // Apply CPU thread changes live to LLM and reload idle paired mmproj so mtmd n_threads stays in sync
+        viewModelScope.launch {
+            appSettings.settings
+                .map { it.cpuThreadsOverride }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val path = currentModelPath
+                    if (path != null && _isModelReady.value) {
+                        val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveThreads)
+                        Log.i("VisionViewModel", "CPU threads updated to $effectiveThreads (appliedLive=$appliedLive) for $path")
+                        if (appliedLive && currentBundle?.projectorArtifact != null && !_isAnalyzing.value) {
+                            initModel(
+                                path = path,
+                                modelId = currentModelId,
+                                modelName = currentModelName,
+                                modelSize = currentModelSize,
+                                contextWindowTokens = defaultProfileContext,
+                                supportsAudioInput = currentSupportsAudioInput,
+                                allowUnsafeOverride = currentAllowUnsafeOverride,
+                                forceReload = true,
+                                bundle = currentBundle
+                            )
+                        }
+                    }
+                }
+        }
         // Reinitialize active vision model if user modifies chat defaults in settings
         viewModelScope.launch {
             appSettings.settings

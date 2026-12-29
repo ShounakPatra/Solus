@@ -33,7 +33,8 @@ data class CustomModelDefinition(
     val deviceTarget: String = "All supported chipsets",
     val addedAt: Long = System.currentTimeMillis(),
     val bundle: ModelBundle? = null,
-    val downloadSpec: ModelDownloadSpec? = null
+    val downloadSpec: ModelDownloadSpec? = null,
+    val mmprojPath: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -53,6 +54,10 @@ data class CustomModelDefinition(
         if (downloadSpec != null) {
             put("downloadSpec", downloadSpec.toJson())
         }
+        val effectiveMmproj = mmprojPath ?: bundle?.projectorArtifact?.source?.location
+        if (!effectiveMmproj.isNullOrBlank()) {
+            put("mmprojPath", effectiveMmproj)
+        }
     }
 
     companion object {
@@ -63,6 +68,11 @@ data class CustomModelDefinition(
             val specObj = if (obj.has("downloadSpec") && !obj.isNull("downloadSpec")) {
                 ModelDownloadSpec.fromJson(obj.getJSONObject("downloadSpec"))
             } else null
+            val explicitMmproj = if (obj.has("mmprojPath") && !obj.isNull("mmprojPath")) {
+                obj.getString("mmprojPath").takeIf { it.isNotBlank() }
+            } else {
+                bundleObj?.projectorArtifact?.source?.location
+            }
 
             return CustomModelDefinition(
                 id = obj.getString("id"),
@@ -77,7 +87,8 @@ data class CustomModelDefinition(
                 deviceTarget = obj.optString("deviceTarget", "All supported chipsets"),
                 addedAt = obj.optLong("addedAt", System.currentTimeMillis()),
                 bundle = bundleObj,
-                downloadSpec = specObj
+                downloadSpec = specObj,
+                mmprojPath = explicitMmproj
             )
         }
     }
