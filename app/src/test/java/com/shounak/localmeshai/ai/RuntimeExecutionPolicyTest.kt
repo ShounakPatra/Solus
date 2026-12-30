@@ -168,10 +168,11 @@ class RuntimeExecutionPolicyTest {
     }
 
     @Test
-    fun resolveBatchThreadsUsesAllCoresUpToEightForPrefillUnlessRestricted() {
-        // 8-core phone (e.g. 4x A78 + 4x A55): decode stays on 4 perf cores, prefill uses all 8.
+    fun resolveBatchThreadsMatchesDecodeThreadsUnlessExplicitlyOverridden() {
+        // 8-core phone (e.g. 4x A78 + 4x A55): auto keeps prefill on the 4 perf cores
+        // (matching IRIDIS & PocketPal) so A55 cores don't stall barrier sync.
         assertEquals(
-            8,
+            4,
             RuntimeExecutionPolicy.resolveBatchThreads(
                 availableProcessors = 8,
                 decodeThreads = 4,
@@ -180,9 +181,9 @@ class RuntimeExecutionPolicyTest {
                 isLowRam = false
             )
         )
-        // 10-core/12-core phone caps auto prefill threads at 8.
+        // 12-core phone also defaults auto prefill threads to decodeThreads.
         assertEquals(
-            8,
+            4,
             RuntimeExecutionPolicy.resolveBatchThreads(
                 availableProcessors = 12,
                 decodeThreads = 4,
@@ -212,7 +213,7 @@ class RuntimeExecutionPolicyTest {
                 isLowRam = true
             )
         )
-        // Explicit user override always wins.
+        // Explicit user override (e.g. 4C/6T or 4C/8T) always wins.
         assertEquals(
             6,
             RuntimeExecutionPolicy.resolveBatchThreads(

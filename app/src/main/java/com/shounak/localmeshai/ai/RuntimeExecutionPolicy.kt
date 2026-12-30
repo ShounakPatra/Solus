@@ -218,9 +218,10 @@ data class RuntimeExecutionPolicy(
 
         /**
          * Pure helper resolving batch/prefill thread count.
-         * Single-token decode is memory-bandwidth bound (best on perf cores), whereas prompt
-         * evaluation/prefill is compute-bound GEMM and benefits from all cores up to 8 unless
-         * power-save/low-RAM mode or an explicit user override applies.
+         * Matches both IRIDIS and PocketPal by defaulting prefill/batch threads to the
+         * tuned performance-core decode thread count, avoiding slower efficiency cores
+         * (e.g. Cortex-A55) dragging down barrier synchronization during prompt evaluation.
+         * Explicit user overrides (e.g. 4C/8T) are still honored.
          */
         fun resolveBatchThreads(
             availableProcessors: Int,
@@ -231,8 +232,7 @@ data class RuntimeExecutionPolicy(
         ): Int {
             val cores = availableProcessors.coerceAtLeast(1)
             if (batchOverride > 0) return batchOverride.coerceIn(MIN_CPU_THREADS, cores)
-            if (isPowerSaveMode || isLowRam) return decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
-            return minOf(cores, 8).coerceAtLeast(decodeThreads.coerceIn(MIN_CPU_THREADS, cores))
+            return decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
         }
 
         fun resolveBatchThreads(context: Context, decodeThreads: Int): Int {

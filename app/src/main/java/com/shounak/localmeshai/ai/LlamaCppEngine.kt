@@ -1332,6 +1332,21 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 evaluatedPromptTokens: Int
             ) {
                 if (activeGenerationId == genId) {
+                    val evalTok = evaluatedPromptTokens.coerceAtLeast(0)
+                    val ppTokS = if (prefillDurationMs > 0L && evalTok > 0) {
+                        evalTok * 1000.0 / prefillDurationMs
+                    } else 0.0
+                    val tgTokS = if (decodeDurationMs > 0L && tokenCount > 0) {
+                        tokenCount * 1000.0 / decodeDurationMs
+                    } else 0.0
+                    Log.i(
+                        TtftLog.TAG,
+                        "gguf prefill=${prefillDurationMs}ms decode=${decodeDurationMs}ms " +
+                            "tok=$promptTokens reused=$reusedPromptTokens eval=$evalTok " +
+                            "gen=$tokenCount pp=${"%.1f".format(java.util.Locale.US, ppTokS)} " +
+                            "tg=${"%.1f".format(java.util.Locale.US, tgTokS)} " +
+                            "backend=${activeBackend.displayName} ctx=${actualConfiguration?.contextWindow ?: 0}"
+                    )
                     onMetrics?.invoke(
                         LlamaGenerationMetrics(
                             prefillDurationMs = prefillDurationMs,
