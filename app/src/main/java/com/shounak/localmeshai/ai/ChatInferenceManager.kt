@@ -550,10 +550,11 @@ class ChatInferenceManager(context: Context) {
         val effectiveFile = File(effectivePath)
 
         if (detectedFormat?.isPortable == true) {
-            if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration ||
-                com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isSingleGraphT2iPath(effectivePath, bundle, effectiveId)
-            ) {
+            if (com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isSingleGraphT2iPath(effectivePath, bundle, effectiveId)) {
                 throw IllegalStateException("Single-graph MiniT2I image models must run via OnnxImageGenerator, not the ONNX text loader.")
+            }
+            if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration) {
+                throw IllegalStateException("This ONNX image model (for example a multi-graph Flux 2 / Diffusers pipeline) is not a supported architecture yet. Solus can run MiniT2I (single-graph ONNX) and stable-diffusion.cpp GGUF image models.")
             }
             if (InitCrashGuard.isModelBlocked(context, effectiveId)) throw IllegalStateException(InitCrashGuard.blockedModelMessage())
             if (!allowUnsafeOverride) {
