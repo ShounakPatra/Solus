@@ -273,7 +273,7 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
             InitCrashGuard.markInitFailed(appContext, modelId)
             val err = nativeGetLastError()?.takeIf { it.isNotBlank() }
                 ?: "Failed to initialize Stable Diffusion model."
-            throw IllegalStateException(err)
+            throw IllegalStateException(SdModelRequirements.enrichInitError(err, "$modelId ${java.io.File(modelPath).name}"))
         }
 
         InitCrashGuard.markInitSucceeded(appContext, modelId)
