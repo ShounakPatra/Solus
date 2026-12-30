@@ -273,6 +273,267 @@ internal fun formatMarkdownSegmentWithOffsetMap(
         @Suppress("UNUSED_EXPRESSION") lineEndSrc
     }
 
+    val maxInlineDepth = 8
+
+    fun renderInlineRange(from: Int, until: Int, allowLinks: Boolean, depth: Int) {
+        var idx = from
+        while (idx < until) {
+            val ch = source[idx]
+            if (ch == '\n') {
+                emitChar(idx, '\n')
+                idx++
+                continue
+            }
+
+            // Inline code: `...` (also clickable when the whole span is a URL or domain like `example.com`)
+            if (ch == '`') {
+                val end = source.indexOf('`', startIndex = idx + 1)
+                if (end in (idx + 1) until until) {
+                    val contentStart = idx + 1
+                    val content = source.substring(contentStart, end)
+                    if (content.isBlank()) {
+                        emitChar(idx, '`')
+                        for (k in contentStart until end) emitChar(k, source[k])
+                        emitChar(end, '`')
+                    } else {
+                        map[idx] = outLen
+                        val annStart = outLen
+                        for (k in contentStart until end) {
+                            emitChar(k, source[k])
+                        }
+                        val annEnd = outLen
+                        map[end] = outLen
+                        val inlineLinkUrl = if (allowLinks) {
+                            com.shounak.localmeshai.utils.ChatLinkDetector.standaloneDomainUrl(content)
+                        } else {
+                            null
+                        }
+                        if (inlineLinkUrl != null) {
+                            addClickableLink(
+                                url = inlineLinkUrl,
+                                start = annStart,
+                                end = annEnd,
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline,
+                                    background = linkColor.copy(alpha = 0.11f)
+                                )
+                            )
+                        } else {
+                            builder.addStyle(
+                                SpanStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                    background = linkColor.copy(alpha = 0.11f)
+                                ),
+                                annStart,
+                                annEnd
+                            )
+                        }
+                    }
+                    idx = end + 1
+                    continue
+                }
+            }
+
+            if (allowLinks) {
+                // Angle-bracket autolink: <https://...> or <http://...>
+                if (ch == '<' && (source.startsWith("<https://", idx, ignoreCase = true) ||
+                        source.startsWith("<http://", idx, ignoreCase = true))
+                ) {
+                    val close = source.indexOf('>', startIndex = idx + 1)
+                    if (close in (idx + 2) until until) {
+                        val rawUrl = source.substring(idx + 1, close).trim()
+                        val safeUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
+                        if (safeUrl != null) {
+                            map[idx] = outLen
+                            val annStart = outLen
+                            for (k in (idx + 1) until close) emitChar(k, source[k])
+                            val annEnd = outLen
+                            map[close] = outLen
+                            addClickableLink(
+                                url = safeUrl,
+                                start = annStart,
+                                end = annEnd,
+                                style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                            )
+                            idx = close + 1
+                            continue
+                        }
+                    }
+                }
+
+                // Markdown link: [anchor](url)
+                if (ch == '[') {
+                    val closeBracket = findClosingCharOnLine(source, idx + 1, ']', until)
+                    if (closeBracket > idx && closeBracket + 1 < until && source[closeBracket + 1] == '(') {
+                        val closeParen = findClosingCharOnLine(source, closeBracket + 2, ')', until)
+                        if (closeParen > closeBracket + 1) {
+                            val rawUrl = source.substring(closeBracket + 2, closeParen).trim().substringBefore(' ')
+                            val normalizedUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
+                            val linkStyle = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline
+                            )
+                            map[idx] = outLen
+                            val annStart = outLen
+                            if (depth < maxInlineDepth) {
+                                renderInlineRange(idx + 1, closeBracket, allowLinks = false, depth = depth + 1)
+                            } else {
+                                for (k in (idx + 1) until closeBracket) emitChar(k, source[k])
+                            }
+                            val annEnd = outLen
+                            skipRange(closeBracket, closeParen + 1)
+                            if (annEnd > annStart) {
+                                if (normalizedUrl != null) {
+                                    addClickableLink(normalizedUrl, annStart, annEnd, linkStyle)
+                                } else {
+                                    builder.addStyle(linkStyle, annStart, annEnd)
+                                }
+                            }
+                            idx = closeParen + 1
+                            continue
+                        }
+                    }
+                }
+
+                // Bare URL, www.domain, or domain name (e.g. example.com, github.com/user/repo)
+                val detectedLink = com.shounak.localmeshai.utils.ChatLinkDetector.detectLinkAt(source, idx)
+                if (detectedLink != null && detectedLink.endExclusive in (idx + 1)..until) {
+                    val annStart = outLen
+                    for (k in idx until detectedLink.endExclusive) {
+                        emitChar(k, source[k])
+                    }
+                    val annEnd = outLen
+                    addClickableLink(
+                        url = detectedLink.url,
+                        start = annStart,
+                        end = annEnd,
+                        style = SpanStyle(
+                            color = linkColor,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    )
+                    idx = detectedLink.endExclusive
+                    continue
+                }
+            }
+
+            // Strikethrough: ~~text~~
+            if (ch == '~' && idx + 2 < until && source.startsWith("~~", idx)) {
+                val contentStart = idx + 2
+                val end = source.indexOf("~~", startIndex = contentStart)
+                if (end in (contentStart + 1)..(until - 2) && !source.substring(contentStart, end).contains('\n')) {
+                    skipRange(idx, contentStart)
+                    val annStart = outLen
+                    if (depth < maxInlineDepth) {
+                        renderInlineRange(contentStart, end, allowLinks = allowLinks, depth = depth + 1)
+                    } else {
+                        for (k in contentStart until end) emitChar(k, source[k])
+                    }
+                    val annEnd = outLen
+                    skipRange(end, end + 2)
+                    if (annEnd > annStart) {
+                        builder.addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), annStart, annEnd)
+                    }
+                    idx = end + 2
+                    continue
+                }
+            }
+
+            // Bold / Italic emphasis: ***, **, __, *, _ (recursive + delimiter-run aware)
+            val isUnderscoreOpen = ch == '_' &&
+                com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreOpeningEdge(source, idx)
+            if (ch == '*' || isUnderscoreOpen) {
+                val marker = when {
+                    ch == '*' && idx + 3 <= until && source.startsWith("***", idx) -> "***"
+                    ch == '*' && idx + 2 <= until && source.startsWith("**", idx) -> "**"
+                    ch == '*' -> "*"
+                    idx + 2 <= until && source.startsWith("__", idx) -> "__"
+                    else -> "_"
+                }
+                val contentStart = idx + marker.length
+                if (contentStart < until && source[contentStart] != ' ' && source[contentStart] != '\t') {
+                    val end = findMatchingEmphasisClose(source, marker, contentStart, until)
+                    if (end > contentStart) {
+                        skipRange(idx, contentStart)
+                        val annStart = outLen
+                        if (depth < maxInlineDepth) {
+                            renderInlineRange(contentStart, end, allowLinks = allowLinks, depth = depth + 1)
+                        } else {
+                            for (k in contentStart until end) emitChar(k, source[k])
+                        }
+                        val annEnd = outLen
+                        skipRange(end, end + marker.length)
+                        if (annEnd > annStart) {
+                            val style = when (marker) {
+                                "***" -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+                                "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
+                                else -> SpanStyle(fontStyle = FontStyle.Italic)
+                            }
+                            builder.addStyle(style, annStart, annEnd)
+                        }
+                        idx = end + marker.length
+                        continue
+                    }
+                }
+            }
+
+            // Native typographic subscripts/superscripts for math fallback forms:
+            // e.g. n_(incident), e^(iπ), and Greek-base θ_c (never touches snake_case identifiers).
+            if ((ch == '_' || ch == '^') && idx + 1 < until) {
+                val isSuper = ch == '^'
+                val nextCh = source[idx + 1]
+                if (nextCh == '(') {
+                    val close = findClosingCharOnLine(source, idx + 2, ')', until)
+                    if (close > idx + 2) {
+                        skipRange(idx, idx + 2)
+                        val annStart = outLen
+                        for (k in (idx + 2) until close) emitChar(k, source[k])
+                        val annEnd = outLen
+                        skipRange(close, close + 1)
+                        if (annEnd > annStart) {
+                            builder.addStyle(
+                                SpanStyle(
+                                    baselineShift = if (isSuper) androidx.compose.ui.text.style.BaselineShift.Superscript
+                                        else androidx.compose.ui.text.style.BaselineShift.Subscript,
+                                    fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
+                                ),
+                                annStart,
+                                annEnd
+                            )
+                        }
+                        idx = close + 1
+                        continue
+                    }
+                } else if (!isSuper && idx > 0 && isGreekLetter(source[idx - 1]) &&
+                    (nextCh in 'a'..'z' || nextCh in '0'..'9') &&
+                    (idx + 2 >= until || !source[idx + 2].isLetter())
+                ) {
+                    skipRange(idx, idx + 1)
+                    val annStart = outLen
+                    emitChar(idx + 1, nextCh)
+                    val annEnd = outLen
+                    builder.addStyle(
+                        SpanStyle(
+                            baselineShift = androidx.compose.ui.text.style.BaselineShift.Subscript,
+                            fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
+                        ),
+                        annStart,
+                        annEnd
+                    )
+                    idx += 2
+                    continue
+                }
+            }
+
+            emitChar(idx, ch)
+            idx++
+        }
+    }
+
     while (i < n) {
         val atLineStart = i == 0 || source[i - 1] == '\n'
 
@@ -347,278 +608,26 @@ internal fun formatMarkdownSegmentWithOffsetMap(
             }
         }
 
-        // Skip optional closing ### on ATX headings before emitting newline
+        val lineEnd = findLineEnd(source, i)
+        val segmentLimit = if (headingLevel > 0 && headingContentEndSrc in i..lineEnd) {
+            headingContentEndSrc
+        } else {
+            lineEnd
+        }
+        if (segmentLimit > i) {
+            renderInlineRange(i, segmentLimit, allowLinks = true, depth = 0)
+            i = segmentLimit
+        }
         if (headingLevel > 0 && headingContentEndSrc >= 0 && i == headingContentEndSrc) {
-            val lineEnd = findLineEnd(source, i)
             skipRange(i, lineEnd)
             flushLineBlockStyles(lineEnd)
             i = lineEnd
-            continue
         }
-
-        val ch = source[i]
-        if (ch == '\n') {
+        if (i < n && (source[i] == '\n' || source[i] == '\r')) {
             flushLineBlockStyles(i)
-            emitChar(i, '\n')
+            emitChar(i, source[i])
             i++
-            continue
         }
-
-        // Inline code: `...` (also clickable when the whole span is a URL or domain like `example.com`)
-        if (ch == '`') {
-            val end = source.indexOf('`', startIndex = i + 1)
-            if (end > i) {
-                val contentStart = i + 1
-                val content = source.substring(contentStart, end)
-                if (content.isBlank()) {
-                    emitChar(i, '`')
-                    for (k in contentStart until end) emitChar(k, source[k])
-                    emitChar(end, '`')
-                } else {
-                    map[i] = outLen
-                    val annStart = outLen
-                    for (k in contentStart until end) {
-                        emitChar(k, source[k])
-                    }
-                    val annEnd = outLen
-                    map[end] = outLen
-                    val inlineLinkUrl = com.shounak.localmeshai.utils.ChatLinkDetector.standaloneDomainUrl(content)
-                    if (inlineLinkUrl != null) {
-                        addClickableLink(
-                            url = inlineLinkUrl,
-                            start = annStart,
-                            end = annEnd,
-                            style = SpanStyle(
-                                color = linkColor,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                                textDecoration = TextDecoration.Underline,
-                                background = linkColor.copy(alpha = 0.11f)
-                            )
-                        )
-                    } else {
-                        builder.addStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                                background = linkColor.copy(alpha = 0.11f)
-                            ),
-                            annStart,
-                            annEnd
-                        )
-                    }
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // Angle-bracket autolink: <https://...> or <http://...>
-        if (ch == '<' && (source.startsWith("<https://", i, ignoreCase = true) ||
-                source.startsWith("<http://", i, ignoreCase = true))
-        ) {
-            val close = source.indexOf('>', startIndex = i + 1)
-            if (close > i + 1) {
-                val rawUrl = source.substring(i + 1, close).trim()
-                val safeUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
-                if (safeUrl != null) {
-                    map[i] = outLen
-                    val annStart = outLen
-                    for (k in (i + 1) until close) emitChar(k, source[k])
-                    val annEnd = outLen
-                    map[close] = outLen
-                    addClickableLink(
-                        url = safeUrl,
-                        start = annStart,
-                        end = annEnd,
-                        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-                    )
-                    i = close + 1
-                    continue
-                }
-            }
-        }
-
-        // Markdown link: [anchor](url)
-        if (ch == '[') {
-            val closeBracket = findClosingCharOnLine(source, i + 1, ']')
-            if (closeBracket > i && closeBracket + 1 < n && source[closeBracket + 1] == '(') {
-                val closeParen = findClosingCharOnLine(source, closeBracket + 2, ')')
-                if (closeParen > closeBracket + 1) {
-                    val rawUrl = source.substring(closeBracket + 2, closeParen).trim().substringBefore(' ')
-                    val normalizedUrl = com.shounak.localmeshai.utils.ChatLinkDetector.normalizeLinkUrl(rawUrl)
-                    val linkStyle = SpanStyle(
-                        color = linkColor,
-                        textDecoration = TextDecoration.Underline
-                    )
-                    map[i] = outLen
-                    val annStart = outLen
-                    var k = i + 1
-                    while (k < closeBracket) {
-                        emitChar(k, source[k])
-                        k++
-                    }
-                    val annEnd = outLen
-                    skipRange(closeBracket, closeParen + 1)
-                    if (annEnd > annStart) {
-                        if (normalizedUrl != null) {
-                            addClickableLink(normalizedUrl, annStart, annEnd, linkStyle)
-                        } else {
-                            builder.addStyle(linkStyle, annStart, annEnd)
-                        }
-                    }
-                    i = closeParen + 1
-                    continue
-                }
-            }
-        }
-
-        // Bare URL, www.domain, or domain name (e.g. example.com, github.com/user/repo)
-        val detectedLink = com.shounak.localmeshai.utils.ChatLinkDetector.detectLinkAt(source, i)
-        if (detectedLink != null && detectedLink.endExclusive > i) {
-            val annStart = outLen
-            for (k in i until detectedLink.endExclusive) {
-                emitChar(k, source[k])
-            }
-            val annEnd = outLen
-            addClickableLink(
-                url = detectedLink.url,
-                start = annStart,
-                end = annEnd,
-                style = SpanStyle(
-                    color = linkColor,
-                    textDecoration = TextDecoration.Underline
-                )
-            )
-            i = detectedLink.endExclusive
-            continue
-        }
-
-        // Strikethrough: ~~text~~
-        if (ch == '~' && source.startsWith("~~", i)) {
-            val contentStart = i + 2
-            val end = source.indexOf("~~", startIndex = contentStart)
-            if (end > contentStart && !source.substring(contentStart, end).contains('\n')) {
-                skipRange(i, contentStart)
-                val annStart = outLen
-                var k = contentStart
-                while (k < end) {
-                    emitChar(k, source[k])
-                    k++
-                }
-                val annEnd = outLen
-                skipRange(end, end + 2)
-                if (annEnd > annStart) {
-                    builder.addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), annStart, annEnd)
-                }
-                i = end + 2
-                continue
-            }
-        }
-
-        // Bold / Italic emphasis: ***, **, __, *, _ (strict word-boundary edges for underscores)
-        val isUnderscoreOpen = ch == '_' &&
-            com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreOpeningEdge(source, i)
-        if (ch == '*' || isUnderscoreOpen) {
-            val marker = when {
-                ch == '*' && source.startsWith("***", i) -> "***"
-                ch == '*' && source.startsWith("**", i) -> "**"
-                ch == '*' -> "*"
-                source.startsWith("__", i) -> "__"
-                else -> "_"
-            }
-            val contentStart = i + marker.length
-            var searchFrom = contentStart
-            var end = -1
-            while (searchFrom < n) {
-                val candidate = source.indexOf(marker, startIndex = searchFrom)
-                if (candidate < 0) break
-                if (source.substring(contentStart, candidate).contains('\n')) break
-                if (candidate > contentStart && (ch != '_' ||
-                        com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreClosingEdge(source, candidate + marker.length - 1))
-                ) {
-                    end = candidate
-                    break
-                }
-                searchFrom = candidate + 1
-            }
-            if (end > contentStart && !source.substring(contentStart, end).startsWith(' ')) {
-                skipRange(i, contentStart)
-                val annStart = outLen
-                var k = contentStart
-                while (k < end) {
-                    emitChar(k, source[k])
-                    k++
-                }
-                val annEnd = outLen
-                skipRange(end, end + marker.length)
-                if (annEnd > annStart) {
-                    val style = when (marker) {
-                        "***" -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                        "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
-                        else -> SpanStyle(fontStyle = FontStyle.Italic)
-                    }
-                    builder.addStyle(style, annStart, annEnd)
-                }
-                i = end + marker.length
-                continue
-            }
-        }
-
-        // Native typographic subscripts/superscripts for math fallback forms:
-        // e.g. n_(incident), e^(iπ), and Greek-base θ_c (never touches snake_case identifiers).
-        if ((ch == '_' || ch == '^') && i + 1 < n) {
-            val isSuper = ch == '^'
-            val nextCh = source[i + 1]
-            if (nextCh == '(') {
-                val close = findClosingCharOnLine(source, i + 2, ')')
-                if (close > i + 2) {
-                    skipRange(i, i + 2)
-                    val annStart = outLen
-                    var k = i + 2
-                    while (k < close) {
-                        emitChar(k, source[k])
-                        k++
-                    }
-                    val annEnd = outLen
-                    skipRange(close, close + 1)
-                    if (annEnd > annStart) {
-                        builder.addStyle(
-                            SpanStyle(
-                                baselineShift = if (isSuper) androidx.compose.ui.text.style.BaselineShift.Superscript
-                                    else androidx.compose.ui.text.style.BaselineShift.Subscript,
-                                fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
-                            ),
-                            annStart,
-                            annEnd
-                        )
-                    }
-                    i = close + 1
-                    continue
-                }
-            } else if (!isSuper && i > 0 && isGreekLetter(source[i - 1]) &&
-                (nextCh in 'a'..'z' || nextCh in '0'..'9') &&
-                (i + 2 >= n || !source[i + 2].isLetter())
-            ) {
-                skipRange(i, i + 1)
-                val annStart = outLen
-                emitChar(i + 1, nextCh)
-                val annEnd = outLen
-                builder.addStyle(
-                    SpanStyle(
-                        baselineShift = androidx.compose.ui.text.style.BaselineShift.Subscript,
-                        fontSize = androidx.compose.ui.unit.TextUnit(11.5f, androidx.compose.ui.unit.TextUnitType.Sp)
-                    ),
-                    annStart,
-                    annEnd
-                )
-                i += 2
-                continue
-            }
-        }
-
-        emitChar(i, ch)
-        i++
     }
     flushLineBlockStyles(n)
     map[n] = outLen
@@ -817,13 +826,71 @@ fun StreamingSelectableContent(
     }
 }
 
-private fun findClosingCharOnLine(text: String, start: Int, target: Char): Int {
+private fun findClosingCharOnLine(
+    text: String,
+    start: Int,
+    target: Char,
+    limit: Int = text.length
+): Int {
     var i = start
-    while (i < text.length) {
+    val end = limit.coerceAtMost(text.length)
+    while (i < end) {
         val c = text[i]
         if (c == '\n' || c == '\r') return -1
         if (c == target) return i
         i++
+    }
+    return -1
+}
+
+private fun findMatchingEmphasisClose(
+    source: String,
+    marker: String,
+    contentStart: Int,
+    limit: Int
+): Int {
+    val ch = marker[0]
+    val mLen = marker.length
+    var pos = contentStart
+    while (pos < limit) {
+        val c = source[pos]
+        if (c == '\n' || c == '\r') return -1
+        if (c == '`') {
+            val codeEnd = source.indexOf('`', startIndex = pos + 1)
+            if (codeEnd in (pos + 1) until limit && !source.substring(pos + 1, codeEnd).contains('\n')) {
+                pos = codeEnd + 1
+                continue
+            }
+        }
+        if (c == ch) {
+            var runEnd = pos
+            while (runEnd < limit && source[runEnd] == ch) runEnd++
+            val runLen = runEnd - pos
+            val candidate = when (mLen) {
+                3 -> if (runLen >= 3) pos else -1
+                2 -> when {
+                    runLen == 2 -> pos
+                    runLen == 3 -> runEnd - 2
+                    runLen > 3 -> pos
+                    else -> -1
+                }
+                else -> when {
+                    runLen == 1 -> pos
+                    runLen >= 3 -> pos
+                    else -> -1
+                }
+            }
+            if (candidate > contentStart &&
+                source[candidate - 1] != ' ' &&
+                source[candidate - 1] != '\t' &&
+                (ch != '_' || com.shounak.localmeshai.utils.ReleaseNotesMarkdownParser.isUnderscoreClosingEdge(source, candidate + mLen - 1))
+            ) {
+                return candidate
+            }
+            pos = runEnd
+            continue
+        }
+        pos++
     }
     return -1
 }

@@ -109,4 +109,39 @@ class FindInChatAndReleaseNotesTest {
             it.item.baselineShift == androidx.compose.ui.text.style.BaselineShift.Subscript
         })
     }
+
+    @Test
+    fun `formatMarkdownSegmentWithOffsetMap parses nested bold and italic without leaking raw stars`() {
+        val source = "**How are *you* doing today?**\n**bold *italic***\n*italic with **bold** inside*\n**use `a * b` here**\n2 * 3 = 6"
+        val formatted = formatMarkdownSegmentWithOffsetMap(source, Color.Cyan)
+        val rendered = formatted.annotatedString.text
+
+        assertEquals(
+            "How are you doing today?\nbold italic\nitalic with bold inside\nuse a * b here\n2 * 3 = 6",
+            rendered
+        )
+
+        val youStart = rendered.indexOf("you")
+        val youEnd = youStart + 3
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+                it.start <= youStart && it.end >= youEnd
+        })
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+                it.start == youStart && it.end == youEnd
+        })
+
+        // Nested bold inside italic
+        val innerBoldStart = rendered.indexOf("bold", startIndex = rendered.indexOf("italic with"))
+        val innerBoldEnd = innerBoldStart + 4
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+                it.start == innerBoldStart && it.end == innerBoldEnd
+        })
+
+        // Exact offset map for "you"
+        assertEquals(youStart, formatted.rawToAnnotatedOffsets[source.indexOf("you")])
+        assertEquals(rendered.length, formatted.rawToAnnotatedOffsets[source.length])
+    }
 }
