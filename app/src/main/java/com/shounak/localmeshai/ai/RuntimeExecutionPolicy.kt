@@ -216,11 +216,39 @@ data class RuntimeExecutionPolicy(
             )
         }
 
+        /**
+         * Pure helper resolving batch/prefill thread count.
+         * Single-token decode is memory-bandwidth bound (best on perf cores), whereas prompt
+         * evaluation/prefill is compute-bound GEMM and benefits from all cores up to 8 unless
+         * power-save/low-RAM mode or an explicit user override applies.
+         */
+        fun resolveBatchThreads(
+            availableProcessors: Int,
+            decodeThreads: Int,
+            batchOverride: Int,
+            isPowerSaveMode: Boolean,
+            isLowRam: Boolean
+        ): Int {
+            val cores = availableProcessors.coerceAtLeast(1)
+            if (batchOverride > 0) return batchOverride.coerceIn(MIN_CPU_THREADS, cores)
+            if (isPowerSaveMode || isLowRam) return decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
+            return minOf(cores, 8).coerceAtLeast(decodeThreads.coerceIn(MIN_CPU_THREADS, cores))
+        }
+
         fun resolveBatchThreads(context: Context, decodeThreads: Int): Int {
             val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val isPowerSave = powerManager?.isPowerSaveMode == true
+            val isLowRam = DeviceUtils.getTotalRamGB(context) < LOW_RAM_THRESHOLD_GB
             val appPrefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
             val batchOverride = appPrefs.getInt(com.shounak.localmeshai.utils.AppSettings.KEY_CPU_BATCH_THREADS_OVERRIDE, 0)
-            return if (batchOverride > 0) batchOverride.coerceIn(MIN_CPU_THREADS, cores) else decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
+            return resolveBatchThreads(
+                availableProcessors = cores,
+                decodeThreads = decodeThreads,
+                batchOverride = batchOverride,
+                isPowerSaveMode = isPowerSave,
+                isLowRam = isLowRam
+            )
         }
 
         fun formatThreadPresetBadge(decodeOverride: Int, batchOverride: Int): String {

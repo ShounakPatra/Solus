@@ -166,4 +166,62 @@ class RuntimeExecutionPolicyTest {
             RuntimeExecutionPolicy.nextRecoveryIdentity(identity, IllegalStateException("SHA-256 checksum mismatch"))
         )
     }
+
+    @Test
+    fun resolveBatchThreadsUsesAllCoresUpToEightForPrefillUnlessRestricted() {
+        // 8-core phone (e.g. 4x A78 + 4x A55): decode stays on 4 perf cores, prefill uses all 8.
+        assertEquals(
+            8,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = false
+            )
+        )
+        // 10-core/12-core phone caps auto prefill threads at 8.
+        assertEquals(
+            8,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 12,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = false
+            )
+        )
+        // Power save or low RAM stays conservative at decodeThreads.
+        assertEquals(
+            4,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = true,
+                isLowRam = false
+            )
+        )
+        assertEquals(
+            2,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 2,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = true
+            )
+        )
+        // Explicit user override always wins.
+        assertEquals(
+            6,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 6,
+                isPowerSaveMode = true,
+                isLowRam = true
+            )
+        )
+    }
 }

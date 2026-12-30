@@ -25,8 +25,16 @@ internal class PortableTextEngine private constructor(private val file: File, pr
     private var tflite: Interpreter? = null
     private var tflitePlan: TfliteTextPlan? = null
     private var tfliteLogitsBuffer: ByteBuffer? = null
+    private var lastTfliteSeqLen: Int = -1
     private var promptHasSpecialTokens = false
     private var turnStops: List<String> = emptyList()
+    private val configJson by lazy {
+        PortableModelBundle.json(File(file.parentFile, "config.json"))
+    }
+    private val tokenizerConfigJson by lazy {
+        File(file.parentFile, "tokenizer_config.json").takeIf { it.isFile }?.let(PortableModelBundle::json)
+            ?: org.json.JSONObject()
+    }
     private val registeredPromptTokens by lazy {
         File(file.parentFile, "tokenizer.json").takeIf { it.isFile }
             ?.let { PortablePrompt.registeredTokens(PortableModelBundle.json(it)) }.orEmpty()
@@ -36,9 +44,8 @@ internal class PortableTextEngine private constructor(private val file: File, pr
     private val lifecycle = kotlinx.coroutines.sync.Mutex()
 
     init {
-        val config = PortableModelBundle.json(File(file.parentFile, "config.json"))
         val generation = File(file.parentFile, "generation_config.json").takeIf { it.isFile }?.let(PortableModelBundle::json)
-        eos = PortableModelBundle.eosTokens(config, generation)
+        eos = PortableModelBundle.eosTokens(configJson, generation)
     }
 
     companion object {
@@ -123,14 +130,12 @@ internal class PortableTextEngine private constructor(private val file: File, pr
         promptTurns = messages?.takeIf { it.isNotEmpty() } ?: listOf("user" to fallback)
         promptMemory = memory
         promptThinking = thinking
-        val config = PortableModelBundle.json(File(file.parentFile, "config.json"))
-        val tokenizerConfig = File(file.parentFile, "tokenizer_config.json").takeIf { it.isFile }?.let(PortableModelBundle::json) ?: org.json.JSONObject()
         val raw = messages?.takeIf { it.isNotEmpty() } ?: listOf("user" to fallback)
         val turns = if (memory.isNotBlank() && raw.none { it.first == "system" }) listOf("system" to memory) + raw else raw
-        val override = config.optString("solus_prompt_format")
-        val template = PortablePrompt.template(tokenizerConfig)
+        val override = configJson.optString("solus_prompt_format")
+        val template = PortablePrompt.template(tokenizerConfigJson)
         if (override.isBlank() && !template.isNullOrBlank()) {
-            fun special(name: String): String = when (val value = tokenizerConfig.opt(name)) {
+            fun special(name: String): String = when (val value = tokenizerConfigJson.opt(name)) {
                 is String -> value
                 is org.json.JSONObject -> value.optString("content")
                 null -> ""
@@ -141,7 +146,7 @@ internal class PortableTextEngine private constructor(private val file: File, pr
             turnStops = PortablePrompt.stopSequences(template)
             return LlamaCppEngine.nativeRenderPortableChat(template, history.toString(), special("bos_token"), special("eos_token"), thinking)
         }
-        val promptFormat = PortablePrompt.fallbackFormat(config, tokenizerConfig, registeredPromptTokens)
+        val promptFormat = PortablePrompt.fallbackFormat(configJson, tokenizerConfigJson, registeredPromptTokens)
         turnStops = PortablePrompt.stopSequences(promptFormat)
         promptHasSpecialTokens = promptFormat !in setOf("plain", "completion", "phi")
         return PortablePrompt.render(promptFormat, turns)
@@ -155,6 +160,10 @@ internal class PortableTextEngine private constructor(private val file: File, pr
             CandleBridge.reset(tokenizer)
             onnxDecoder?.reset()
             fun encode(text: String) = if (promptHasSpecialTokens) CandleBridge.encodeRendered(tokenizer, text) else CandleBridge.encode(tokenizer, text)
+            var lastMsgs: List<Pair<String, String>>? = null
+            var lastPromptText: String? = null
+            var lastRenderedPrompt = prompt
+            var lastEncodedIds: IntArray? = null
             val enforced = PortableHistoryBudget.enforce(
                 contextWindow = contextTokens,
                 requestedOutputTokens = limit,
@@ -162,7 +171,12 @@ internal class PortableTextEngine private constructor(private val file: File, pr
                 prompt = prompt,
                 tokenCounter = { msgs, p ->
                     val rendered = if (msgs != null) renderPrompt(msgs, "", promptMemory, promptThinking) else p
-                    encode(rendered).size
+                    val ids = encode(rendered)
+                    lastMsgs = msgs
+                    lastPromptText = p
+                    lastRenderedPrompt = rendered
+                    lastEncodedIds = ids
+                    ids.size
                 }
             )
             val fit = when (enforced) {
@@ -170,12 +184,19 @@ internal class PortableTextEngine private constructor(private val file: File, pr
                     throw ContextCapacityException(contextTokens, enforced.promptTokens, enforced.warningMessage)
                 is PortableHistoryBudget.BudgetResult.Fit -> enforced
             }
-            val finalPrompt = if (fit.messages != null) {
-                renderPrompt(fit.messages, "", promptMemory, promptThinking)
+            val cachedIds = lastEncodedIds
+            val promptIds = if (cachedIds != null &&
+                ((fit.messages != null && fit.messages == lastMsgs) || (fit.messages == null && fit.prompt == lastPromptText))
+            ) {
+                cachedIds
             } else {
-                fit.prompt
+                val finalPrompt = if (fit.messages != null) {
+                    renderPrompt(fit.messages, "", promptMemory, promptThinking)
+                } else {
+                    fit.prompt
+                }
+                if (finalPrompt == lastRenderedPrompt && cachedIds != null) cachedIds else encode(finalPrompt)
             }
-            val promptIds = encode(finalPrompt)
             val effectiveLimit = minOf(limit.coerceAtLeast(1), fit.outputReserve)
             if (promptIds.size + PortableHistoryBudget.MIN_OUTPUT_RESERVE > contextTokens) {
                 throw ContextCapacityException(contextTokens, promptIds.size)
@@ -203,10 +224,17 @@ internal class PortableTextEngine private constructor(private val file: File, pr
         val interpreter = requireNotNull(tflite)
         val plan = requireNotNull(tflitePlan)
         val sequence = plan.sequenceLength(tokens.size)
+        var resized = false
         for (i in plan.inputs.indices) {
-            if (plan.inputs[i].signature.any { it == -1 }) interpreter.resizeInput(i, intArrayOf(1, sequence), true)
+            if (plan.inputs[i].signature.any { it == -1 } && lastTfliteSeqLen != sequence) {
+                interpreter.resizeInput(i, intArrayOf(1, sequence), true)
+                resized = true
+            }
         }
-        interpreter.allocateTensors()
+        if (resized || lastTfliteSeqLen < 0) {
+            interpreter.allocateTensors()
+            lastTfliteSeqLen = sequence
+        }
         val inputs = Array<Any>(interpreter.inputTensorCount) { i -> plan.input(i, tokens, eos.firstOrNull() ?: 0) }
         val output = interpreter.getOutputTensor(plan.logitsIndex)
         val shape = output.shape()

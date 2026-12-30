@@ -507,10 +507,27 @@ struct LlamaContextHolder {
     int n_ubatch = 512;
     std::vector<llama_token> cached_tokens;
 
+    // Cached compiled Jinja2 chat template: avoids re-parsing model metadata 3-4x per turn.
+    common_chat_templates_ptr chat_templates;
+    bool chat_templates_initialized = false;
+    std::mutex chat_templates_mutex;
+
+    const common_chat_templates * get_or_init_chat_templates() {
+        std::lock_guard<std::mutex> lock(chat_templates_mutex);
+        if (!chat_templates_initialized) {
+            chat_templates_initialized = true;
+            if (model) {
+                chat_templates = safe_chat_templates(model);
+            }
+        }
+        return chat_templates.get();
+    }
+
     // Persistent ggml worker pool (IRIDIS optimization): avoids creating/joining
     // worker threads on every decoded token for CPU-only loads. Resolved dynamically
     // via ggml_backend_reg_get_proc_address because Solus uses GGML_BACKEND_DL=ON.
-    // Workers inherit fast-core affinity + nice from SolusThreadPolicyGuard at creation.
+    // Decode workers inherit fast-core affinity (dec_n); batch/prefill workers inherit
+    // wider affinity (batch_n) so prompt eval uses all cores while decode stays on perf cores.
     ggml_threadpool * threadpool = nullptr;
     ggml_threadpool * threadpool_batch = nullptr;
     decltype(ggml_threadpool_free) * threadpool_free_fn = nullptr;
@@ -551,13 +568,18 @@ struct LlamaContextHolder {
         threadpool_pause_fn = reinterpret_cast<decltype(ggml_threadpool_pause) *>(
             ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_pause"));
 
-        ggml_threadpool_params tpp = ggml_threadpool_params_default(dec_n);
-        tpp.paused = true;
-        ggml_threadpool * dec_tp = new_fn(&tpp);
+        ggml_threadpool * dec_tp = nullptr;
+        {
+            SolusThreadPolicyGuard dec_pin(dec_n, -4);
+            ggml_threadpool_params tpp = ggml_threadpool_params_default(dec_n);
+            tpp.paused = true;
+            dec_tp = new_fn(&tpp);
+        }
         if (!dec_tp) return;
 
         ggml_threadpool * bat_tp = dec_tp;
         if (batch_n != dec_n) {
+            SolusThreadPolicyGuard batch_pin(batch_n, -4);
             ggml_threadpool_params tpp_batch = ggml_threadpool_params_default(batch_n);
             tpp_batch.paused = true;
             bat_tp = new_fn(&tpp_batch);
@@ -619,6 +641,7 @@ struct LlamaContextHolder {
             multimodal.reset();
         }
         free_threadpool();
+        chat_templates.reset();
         if (ctx) {
             llama_free(ctx);
             ctx = nullptr;
@@ -968,7 +991,7 @@ static bool format_and_tokenize_prompt(
     if (!holder->tool_request_json.empty()) {
         try {
             const auto request = common_json::parse(holder->tool_request_json);
-            auto tmpls = safe_chat_templates(holder->model);
+            const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
             if (!tmpls) throw std::runtime_error("No chat template");
             common_chat_templates_inputs inputs;
             inputs.messages = common_chat_msgs_parse_oaicompat(request.at("messages"));
@@ -977,7 +1000,7 @@ static bool format_and_tokenize_prompt(
             inputs.enable_thinking = enable_thinking;
             inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
-            auto params = common_chat_templates_apply(tmpls.get(), inputs);
+            auto params = common_chat_templates_apply(tmpls, inputs);
             out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
             strip_duplicate_leading_bos(holder->vocab, out_tokens);
             uint32_t reserve = output_token_reserve(holder->n_ctx, requested_output_tokens);
@@ -1001,7 +1024,7 @@ static bool format_and_tokenize_prompt(
                     }
                     if (!trimmed) break;
                 }
-                params = common_chat_templates_apply(tmpls.get(), inputs);
+                params = common_chat_templates_apply(tmpls, inputs);
                 out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
                 strip_duplicate_leading_bos(holder->vocab, out_tokens);
             }
@@ -1018,7 +1041,7 @@ static bool format_and_tokenize_prompt(
                 return false;
             }
             if (out_session) {
-                *out_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, inputs);
+                *out_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
                 if (request.value("allow_calls", true) && (*out_session)->parser().empty()) throw std::runtime_error("Template has no tool-call parser");
             }
             return true;
@@ -1094,7 +1117,7 @@ static bool format_and_tokenize_prompt(
     bool applied_chat_template = false;
 
     if (!roles_storage.empty()) {
-        common_chat_templates_ptr tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         if (tmpls) {
             common_chat_templates_inputs inputs;
             for (size_t i = 0; i < roles_storage.size(); ++i) {
@@ -1110,7 +1133,7 @@ static bool format_and_tokenize_prompt(
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
 
             try {
-                common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), inputs);
+                common_chat_params chat_params = common_chat_templates_apply(tmpls, inputs);
                 formatted_prompt = chat_params.prompt.str();
                 applied_chat_template = true;
             } catch (const std::exception & e) {
@@ -1146,7 +1169,7 @@ static bool format_and_tokenize_prompt(
     uint32_t reserve = output_token_reserve(static_cast<uint32_t>(holder->n_ctx), requested_output_tokens);
 
     auto reformat_and_tokenize = [&]() -> bool {
-        common_chat_templates_ptr loop_tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * loop_tmpls = holder->get_or_init_chat_templates();
         if (loop_tmpls) {
             common_chat_templates_inputs loop_inputs;
             for (size_t i = 0; i < roles_storage.size(); ++i) {
@@ -1161,7 +1184,7 @@ static bool format_and_tokenize_prompt(
             loop_inputs.enable_thinking = enable_thinking;
             loop_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
             try {
-                common_chat_params chat_params = common_chat_templates_apply(loop_tmpls.get(), loop_inputs);
+                common_chat_params chat_params = common_chat_templates_apply(loop_tmpls, loop_inputs);
                 formatted_prompt = chat_params.prompt.str();
                 out_tokens = common_tokenize(holder->ctx, formatted_prompt, true, true);
                 strip_duplicate_leading_bos(holder->vocab, out_tokens);
@@ -1231,7 +1254,7 @@ static bool format_and_tokenize_prompt(
     }
 
     if (out_session && applied_chat_template && !roles_storage.empty()) {
-        common_chat_templates_ptr final_tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * final_tmpls = holder->get_or_init_chat_templates();
         if (final_tmpls) {
             common_chat_templates_inputs final_inputs;
             for (size_t i = 0; i < roles_storage.size(); ++i) {
@@ -1246,7 +1269,7 @@ static bool format_and_tokenize_prompt(
             final_inputs.enable_thinking = enable_thinking;
             final_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
             try {
-                *out_session = std::make_unique<common_chat_session>(final_tmpls.get(), holder->vocab, final_inputs);
+                *out_session = std::make_unique<common_chat_session>(final_tmpls, holder->vocab, final_inputs);
             } catch (const std::exception & e) {
                 LOGW("SolusLlamaJNI: common_chat_session init failed: %s", e.what());
             } catch (...) {}
@@ -1306,9 +1329,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsTools(JNIEnv *, jcl
     NativeLeaseGuard lease_guard(holder);
     if (!lease_guard.try_acquire() || !holder->model) return JNI_FALSE;
     try {
-        auto tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         if (!tmpls) return JNI_FALSE;
-        auto caps = common_chat_templates_get_caps(tmpls.get());
+        auto caps = common_chat_templates_get_caps(tmpls);
         return (caps["supports_tools"] && caps["supports_tool_calls"]) ? JNI_TRUE : JNI_FALSE;
     } catch (...) { return JNI_FALSE; }
 }
@@ -2477,7 +2500,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             }
         }
 
-        common_chat_templates_ptr tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         std::string formatted_prompt;
         bool applied_template = false;
 
@@ -2496,10 +2519,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
 
             try {
-                common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), inputs);
+                common_chat_params chat_params = common_chat_templates_apply(tmpls, inputs);
                 formatted_prompt = chat_params.prompt.str();
                 applied_template = true;
-                chat_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, inputs);
+                chat_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
             } catch (const std::exception & e) {
                 LOGW("SolusLlamaJNI: Multimodal chat template apply failed: %s", e.what());
             } catch (...) {}
@@ -2600,9 +2623,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                         loop_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
                         loop_inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
                         try {
-                            common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), loop_inputs);
+                            common_chat_params chat_params = common_chat_templates_apply(tmpls, loop_inputs);
                             formatted_prompt = chat_params.prompt.str();
-                            chat_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, loop_inputs);
+                            chat_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, loop_inputs);
                             continue;
                         } catch (...) {}
                     }
@@ -2832,6 +2855,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     const auto decode_started = std::chrono::steady_clock::now();
+    // Narrow the calling thread onto fast performance cores for memory-bound decode
+    // (prefill above ran across the wider n_threads_batch core mask).
+    SolusThreadPolicyGuard decode_policy_guard(holder->n_threads, -4);
     int n_generated = 0;
     int max_gen = max_tokens > 0 ? max_tokens : 1024;
     std::string utf8_stream_buf;
