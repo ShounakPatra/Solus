@@ -356,12 +356,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (held) {
                 val lock = imageGenWakeLock ?: run {
                     val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::ImageGenerationWakeLock")
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::ActiveInferenceWakeLock")
                         ?.apply { setReferenceCounted(false) }
                         ?.also { imageGenWakeLock = it }
                 }
                 if (lock != null && !lock.isHeld) {
-                    lock.acquire(30 * 60 * 1000L)
+                    lock.acquire(3L * 60L * 60L * 1000L)
                 }
             } else {
                 imageGenWakeLock?.let { lock ->
@@ -755,13 +755,81 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        viewModelScope.launch {
-            _imageGenerationState
-                .map { it.isActive }
-                .distinctUntilChanged()
-                .collect { active ->
-                    setImageGenWakeLockHeld(active)
+        // Keep model loading, preparing, and generation alive in background when opted in.
+        com.shounak.localmeshai.services.ModelExecutionController.setStopHandler {
+            viewModelScope.launch {
+                try {
+                    if (_imageGenerationState.value.isActive || imageGenJob?.isActive == true) {
+                        cancelImageGeneration()
+                    }
+                    if (_isInitializing.value || modelLoadState.value is com.shounak.localmeshai.ai.ModelLoadState.Loading) {
+                        cancelModelInitialization()
+                    }
+                    if (_isGenerating.value || generationJob?.isActive == true) {
+                        stopGenerating()
+                    }
+                } catch (_: Throwable) {
                 }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
+                isInitializing,
+                isGenerating,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                modelLoadState,
+                _imageGenerationState
+            ) { values ->
+                val enabled = values[0] as Boolean
+                val initializing = values[1] as Boolean
+                val generating = values[2] as Boolean
+                val stopping = values[3] as Boolean
+                val runtimeBusy = values[4] as Boolean
+                val loadState = values[5] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[6] as com.shounak.localmeshai.models.state.ImageGenerationState
+                com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
+                    enabled = enabled,
+                    modelName = currentModelName,
+                    isInitializing = initializing,
+                    isGenerating = generating,
+                    isStopping = stopping,
+                    isRuntimeBusy = runtimeBusy,
+                    modelLoadState = loadState,
+                    imageState = imgState
+                )
+            }.distinctUntilChanged().collect { state ->
+                com.shounak.localmeshai.services.ModelExecutionController.sync(
+                    context = getApplication(),
+                    enabled = appSettings.settings.value.runModelsInBackground,
+                    active = state.active,
+                    title = state.title,
+                    detail = state.detail
+                )
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                isInitializing,
+                isGenerating,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                modelLoadState,
+                _imageGenerationState
+            ) { values ->
+                val initializing = values[0] as Boolean
+                val generating = values[1] as Boolean
+                val stopping = values[2] as Boolean
+                val runtimeBusy = values[3] as Boolean
+                val loadState = values[4] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[5] as com.shounak.localmeshai.models.state.ImageGenerationState
+                initializing || generating || stopping || runtimeBusy ||
+                    loadState is com.shounak.localmeshai.ai.ModelLoadState.Loading ||
+                    imgState.isActive
+            }.distinctUntilChanged().collect { active ->
+                setImageGenWakeLockHeld(active)
+            }
         }
         viewModelScope.launch {
             appSettings.settings
@@ -4248,6 +4316,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         setImageGenWakeLockHeld(false)
+        com.shounak.localmeshai.services.ModelExecutionController.setStopHandler(null)
+        com.shounak.localmeshai.services.ModelExecutionController.stopAll(getApplication())
         documentPreparation.cancel()
         saveCurrentSession()
         releaseModel(clearCoordinator = false, clearSelection = true)

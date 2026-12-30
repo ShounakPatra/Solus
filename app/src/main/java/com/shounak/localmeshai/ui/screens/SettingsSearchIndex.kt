@@ -586,6 +586,14 @@ object SettingsSearchIndex {
             category = "MODELS > On-Device Engine",
             targetSubMenu = SettingsSubMenu.ENGINE
         ),
+        SearchableSetting(
+            id = "engine_background_execution",
+            title = "Run models in background",
+            subtitle = "Keep loading, preparing, and generating running when you leave Solus",
+            keywords = "background execution keep alive notification permission battery optimization unrestricted foreground service loading preparing generating exit app",
+            category = "MODELS > On-Device Engine",
+            targetSubMenu = SettingsSubMenu.ENGINE
+        ),
 
         // ==========================================
         // 13. PROVIDERS & API (MODELS > Providers & API)

@@ -53,14 +53,44 @@ internal class PortableTextEngine private constructor(private val file: File, pr
                 val weights = if (format == ModelFormat.Safetensors) com.shounak.localmeshai.utils.PortableModelProfile.weights(file) else emptyArray()
                 engine.tokenizer = CandleBridge.create(requireNotNull(file.parent), weights, engine.contextTokens)
                 when (format) {
-                    ModelFormat.Onnx -> OrtSession.SessionOptions().use { options ->
-                        options.setIntraOpNumThreads(cpuThreads.coerceIn(1, 6))
-                        engine.onnx = OrtEnvironment.getEnvironment().createSession(file.absolutePath, options)
+                    ModelFormat.Onnx -> {
+                        val threads = cpuThreads.coerceIn(1, 6)
+                        val env = OrtEnvironment.getEnvironment()
+                        fun baseOptions() = OrtSession.SessionOptions().apply {
+                            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                            setIntraOpNumThreads(threads)
+                            setInterOpNumThreads(1)
+                            setMemoryPatternOptimization(true)
+                        }
+                        val xnnOpts = baseOptions()
+                        val loadedWithXnn = runCatching {
+                            xnnOpts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                        }.isSuccess
+                        engine.onnx = if (loadedWithXnn) {
+                            try {
+                                env.createSession(file.absolutePath, xnnOpts)
+                            } catch (_: Throwable) {
+                                baseOptions().use { fallbackOpts ->
+                                    env.createSession(file.absolutePath, fallbackOpts)
+                                }
+                            } finally {
+                                runCatching { xnnOpts.close() }
+                            }
+                        } else {
+                            runCatching { xnnOpts.close() }
+                            baseOptions().use { fallbackOpts ->
+                                env.createSession(file.absolutePath, fallbackOpts)
+                            }
+                        }
                         val session = requireNotNull(engine.onnx)
                         engine.onnxDecoder = OnnxTextSession(session, PortableModelBundle.json(File(file.parentFile, "config.json")))
                     }
                     ModelFormat.TensorFlowLite -> {
-                        engine.tflite = Interpreter(file, Interpreter.Options().setNumThreads(cpuThreads.coerceIn(1, 6)))
+                        val tfliteOptions = Interpreter.Options()
+                            .setNumThreads(cpuThreads.coerceIn(1, 6))
+                            .setUseXNNPACK(true)
+                        engine.tflite = Interpreter(file, tfliteOptions)
                         val interpreter = requireNotNull(engine.tflite)
                         fun describe(tensor: org.tensorflow.lite.Tensor) = TfliteTextPlan.Tensor(
                             tensor.name(), tensor.shape(), tensor.shapeSignature().takeIf { it.isNotEmpty() } ?: tensor.shape(), tensor.dataType())

@@ -55,9 +55,13 @@ class LocalMeshAIApplication : Application() {
         // Release idle text/vision LLM runtimes under severe system memory pressure so backgrounded processes
         // aren't reclaimed by Android LMK while holding large weight allocations.
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
-            if (!com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value) {
+            val activelyRunning = com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value ||
+                com.shounak.localmeshai.services.ModelExecutionController.isServiceRunning.value
+            if (!activelyRunning) {
                 com.shounak.localmeshai.utils.ModelRuntimeCoordinator.shutdownScope.launch {
-                    if (!com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value) {
+                    val stillBusy = com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isRuntimeBusy.value ||
+                        com.shounak.localmeshai.services.ModelExecutionController.isServiceRunning.value
+                    if (!stillBusy) {
                         com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseAll()
                     }
                 }
@@ -66,8 +70,10 @@ class LocalMeshAIApplication : Application() {
         // Keep the active T2I ONNX session loaded across app switches/UI_HIDDEN until the
         // background idle autoUnloadMinutes timer fires, releasing early under critical kernel pressure.
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
-            com.shounak.localmeshai.ai.image.OnnxImageGenerator.releaseIfInitialized()
-            com.shounak.localmeshai.ai.image.StableDiffusionEngine.releaseIfInitialized()
+            if (!com.shounak.localmeshai.services.ModelExecutionController.isServiceRunning.value) {
+                com.shounak.localmeshai.ai.image.OnnxImageGenerator.releaseIfInitialized()
+                com.shounak.localmeshai.ai.image.StableDiffusionEngine.releaseIfInitialized()
+            }
         }
     }
 }

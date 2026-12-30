@@ -1666,6 +1666,162 @@ fun SettingsDialog(
                                         }
                                     }
 
+                                    SettingsCategory(title = "Background Execution", hazeState = hazeState) {
+                                        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                                        var hasNotifPermission by remember {
+                                            mutableStateOf(
+                                                android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                                                    androidx.core.content.ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        android.Manifest.permission.POST_NOTIFICATIONS
+                                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            )
+                                        }
+                                        var isBatteryUnrestricted by remember {
+                                            mutableStateOf(
+                                                runCatching {
+                                                    val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                                                    pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                                }.getOrDefault(false)
+                                            )
+                                        }
+                                        val notifPermissionLauncher = rememberLauncherForActivityResult(
+                                            contract = ActivityResultContracts.RequestPermission()
+                                        ) { granted ->
+                                            hasNotifPermission = granted
+                                        }
+                                        DisposableEffect(lifecycleOwner, context) {
+                                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                                    hasNotifPermission = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                                                        androidx.core.content.ContextCompat.checkSelfPermission(
+                                                            context,
+                                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                                    isBatteryUnrestricted = runCatching {
+                                                        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                                                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                                    }.getOrDefault(false)
+                                                }
+                                            }
+                                            lifecycleOwner.lifecycle.addObserver(observer)
+                                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                        }
+                                        val openBatterySettings: () -> Unit = {
+                                            val opened = runCatching {
+                                                context.startActivity(
+                                                    Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }.isSuccess
+                                            if (!opened) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                            data = Uri.fromParts("package", context.packageName, null)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        SettingsSwitchRow(
+                                            title = "Run models in background",
+                                            subtitle = "Keep loading, preparing, and generating answers running when you exit or switch apps (text, vision, and image models)",
+                                            checked = settingsData.runModelsInBackground,
+                                            onCheckedChange = { enabled ->
+                                                appSettings.updateSettings { it.copy(runModelsInBackground = enabled) }
+                                                if (enabled) {
+                                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                                        notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                    } else if (!isBatteryUnrestricted) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Tip: Set Solus battery to Unrestricted so Android doesn't pause background generation.",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                } else {
+                                                    com.shounak.localmeshai.services.ModelExecutionController.stopAll(context)
+                                                }
+                                            }
+                                        )
+
+                                        if (settingsData.runModelsInBackground) {
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = !hasNotifPermission) {
+                                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                        }
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Notifications",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (hasNotifPermission) "Allowed — live progress & Stop button enabled" else "Required to show background status — tap to allow",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (hasNotifPermission) "Allowed" else "Allow",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (hasNotifPermission) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openBatterySettings() }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Battery usage",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (isBatteryUnrestricted) "Unrestricted — best for background AI" else "Optimized — tap to set Solus to Unrestricted in system settings",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (isBatteryUnrestricted) "OK" else "Open",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isBatteryUnrestricted) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "Uses a lightweight ongoing notification while a model is loading, preparing, or generating. Uses Play Store safe foreground execution (no special restricted permissions).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                        )
+                                    }
+
                                     SettingsCategory(title = "CPU Threads", hazeState = hazeState) {
                                         val maxCores = remember { maxOf(1, Runtime.getRuntime().availableProcessors()) }
                                         val perfCores = remember {

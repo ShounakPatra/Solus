@@ -15,9 +15,17 @@
 #include <map>
 #include <unordered_map>
 #include <cstdlib>
+#include <fstream>
 #include <android/log.h>
 #if defined(__ANDROID__)
 #include <dlfcn.h>
+#endif
+#if defined(__linux__)
+#include <cerrno>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #include "llama.h"
@@ -29,6 +37,7 @@
 #include "llama-arch.h"
 #include "native-operation-control.h"
 #include "ggml.h"
+#include "ggml-cpu.h"
 #include "gguf.h"
 #include "gguf-backend-config.h"
 #include "utf-conversion.h"
@@ -344,7 +353,12 @@ static void ensure_logging_and_backend_initialized() {
             ggml_backend_load("libggml-vulkan.so");
         }
         static const char * const kCpuSonameFallbacks[] = {
+            "libggml-cpu-android_armv9.2_2.so",
+            "libggml-cpu-android_armv9.2_1.so",
+            "libggml-cpu-android_armv9.0_1.so",
+            "libggml-cpu-android_armv8.6_1.so",
             "libggml-cpu-android_armv8.2_2.so",
+            "libggml-cpu-android_armv8.2_1.so",
             "libggml-cpu-android_armv8.0_1.so",
             "libggml-cpu.so"
         };
@@ -384,6 +398,97 @@ static std::string escape_json(const std::string & s) {
     return o.str();
 }
 
+#if defined(__linux__)
+// Probes max CPU frequencies once so inference + newly spawned ggml worker threads
+// can stay pinned to the fastest big/prime cores (avoiding Cortex-A55 drift).
+static const std::vector<int> & get_cpus_sorted_by_freq_desc() {
+    static const std::vector<int> sorted_cpus = []() {
+        const long ncpu = std::max(1L, sysconf(_SC_NPROCESSORS_CONF));
+        std::vector<std::pair<long, int>> entries;
+        entries.reserve(static_cast<size_t>(ncpu));
+        for (long c = 0; c < ncpu && c < CPU_SETSIZE; ++c) {
+            long freq = 0;
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
+            if (f.is_open()) {
+                f >> freq;
+            }
+            entries.emplace_back(freq, static_cast<int>(c));
+        }
+        std::stable_sort(entries.begin(), entries.end(), [](const auto & a, const auto & b) {
+            return a.first > b.first;
+        });
+        std::vector<int> result;
+        result.reserve(entries.size());
+        for (const auto & e : entries) result.push_back(e.second);
+        return result;
+    }();
+    return sorted_cpus;
+}
+
+static bool has_heterogeneous_cpu_freqs() {
+    static const bool hetero = []() {
+        const long ncpu = std::max(1L, sysconf(_SC_NPROCESSORS_CONF));
+        long min_f = -1, max_f = -1;
+        for (long c = 0; c < ncpu && c < CPU_SETSIZE; ++c) {
+            long freq = 0;
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
+            if (f.is_open() && (f >> freq) && freq > 0) {
+                if (min_f < 0 || freq < min_f) min_f = freq;
+                if (max_f < 0 || freq > max_f) max_f = freq;
+            }
+        }
+        return min_f > 0 && max_f > min_f;
+    }();
+    return hetero;
+}
+
+struct SolusThreadPolicyGuard {
+    bool have_affinity = false;
+    cpu_set_t prev_affinity;
+    bool have_nice = false;
+    int prev_nice = 0;
+
+    explicit SolusThreadPolicyGuard(int target_threads, int target_nice = -4) {
+        CPU_ZERO(&prev_affinity);
+        have_affinity = sched_getaffinity(0, sizeof(prev_affinity), &prev_affinity) == 0;
+        const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+        errno = 0;
+        const int n = getpriority(PRIO_PROCESS, tid);
+        if (!(n == -1 && errno != 0)) {
+            have_nice = true;
+            prev_nice = n;
+        }
+        setpriority(PRIO_PROCESS, tid, std::clamp(target_nice, -10, 19));
+
+        const auto & sorted = get_cpus_sorted_by_freq_desc();
+        if (target_threads > 0 &&
+            has_heterogeneous_cpu_freqs() &&
+            static_cast<size_t>(target_threads) < sorted.size()) {
+            cpu_set_t pin_set;
+            CPU_ZERO(&pin_set);
+            for (int i = 0; i < target_threads; ++i) {
+                CPU_SET(sorted[static_cast<size_t>(i)], &pin_set);
+            }
+            sched_setaffinity(0, sizeof(pin_set), &pin_set);
+        }
+    }
+
+    ~SolusThreadPolicyGuard() {
+        if (have_affinity) {
+            sched_setaffinity(0, sizeof(prev_affinity), &prev_affinity);
+        }
+        if (have_nice) {
+            const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+            setpriority(PRIO_PROCESS, tid, prev_nice);
+        }
+    }
+};
+#else
+struct SolusThreadPolicyGuard {
+    explicit SolusThreadPolicyGuard(int, int = -4) {}
+};
+#endif
+
 struct LlamaContextHolder {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
@@ -399,8 +504,97 @@ struct LlamaContextHolder {
     int n_threads_batch = 4;
     int n_ctx = 2048;
     int n_batch = 512;
-    int n_ubatch = 256;
+    int n_ubatch = 512;
     std::vector<llama_token> cached_tokens;
+
+    // Persistent ggml worker pool (IRIDIS optimization): avoids creating/joining
+    // worker threads on every decoded token for CPU-only loads. Resolved dynamically
+    // via ggml_backend_reg_get_proc_address because Solus uses GGML_BACKEND_DL=ON.
+    // Workers inherit fast-core affinity + nice from SolusThreadPolicyGuard at creation.
+    ggml_threadpool * threadpool = nullptr;
+    ggml_threadpool * threadpool_batch = nullptr;
+    decltype(ggml_threadpool_free) * threadpool_free_fn = nullptr;
+    decltype(ggml_threadpool_pause) * threadpool_pause_fn = nullptr;
+    int threadpool_threads = 0;
+    int threadpool_batch_threads = 0;
+    std::mutex threadpool_mutex;
+
+    void ensure_threadpool() {
+        if (!ctx || active_backend != SOLUS_BACKEND_CPU) return;
+        const int dec_n = n_threads;
+        const int batch_n = n_threads_batch > 0 ? n_threads_batch : dec_n;
+        if (dec_n <= 1 && batch_n <= 1) return;
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (threadpool && threadpool_threads == dec_n && threadpool_batch_threads == batch_n) return;
+        if (threadpool || threadpool_batch) {
+            llama_detach_threadpool(ctx);
+            if (threadpool_free_fn) {
+                if (threadpool) threadpool_free_fn(threadpool);
+                if (threadpool_batch && threadpool_batch != threadpool) threadpool_free_fn(threadpool_batch);
+            }
+            threadpool = nullptr;
+            threadpool_batch = nullptr;
+            threadpool_threads = 0;
+            threadpool_batch_threads = 0;
+        }
+        auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu_dev) return;
+        auto * reg = ggml_backend_dev_backend_reg(cpu_dev);
+        if (!reg) return;
+        auto * new_fn = reinterpret_cast<decltype(ggml_threadpool_new) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+        auto * free_fn = reinterpret_cast<decltype(ggml_threadpool_free) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+        if (!new_fn || !free_fn) return;
+
+        threadpool_free_fn = free_fn;
+        threadpool_pause_fn = reinterpret_cast<decltype(ggml_threadpool_pause) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_pause"));
+
+        ggml_threadpool_params tpp = ggml_threadpool_params_default(dec_n);
+        tpp.paused = true;
+        ggml_threadpool * dec_tp = new_fn(&tpp);
+        if (!dec_tp) return;
+
+        ggml_threadpool * bat_tp = dec_tp;
+        if (batch_n != dec_n) {
+            ggml_threadpool_params tpp_batch = ggml_threadpool_params_default(batch_n);
+            tpp_batch.paused = true;
+            bat_tp = new_fn(&tpp_batch);
+            if (!bat_tp) {
+                free_fn(dec_tp);
+                return;
+            }
+        }
+        threadpool = dec_tp;
+        threadpool_batch = bat_tp;
+        threadpool_threads = dec_n;
+        threadpool_batch_threads = batch_n;
+        llama_attach_threadpool(ctx, threadpool, threadpool_batch);
+    }
+
+    void idle_threadpool() {
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (threadpool_pause_fn) {
+            if (threadpool) threadpool_pause_fn(threadpool);
+            if (threadpool_batch && threadpool_batch != threadpool) threadpool_pause_fn(threadpool_batch);
+        }
+    }
+
+    void free_threadpool() {
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (ctx && (threadpool || threadpool_batch)) {
+            llama_detach_threadpool(ctx);
+        }
+        if (threadpool_free_fn) {
+            if (threadpool) threadpool_free_fn(threadpool);
+            if (threadpool_batch && threadpool_batch != threadpool) threadpool_free_fn(threadpool_batch);
+        }
+        threadpool = nullptr;
+        threadpool_batch = nullptr;
+        threadpool_threads = 0;
+        threadpool_batch_threads = 0;
+    }
 
     std::atomic<uint64_t> active_generation_id{0};
     std::atomic<uint64_t> cancelled_generation_id{0};
@@ -424,6 +618,7 @@ struct LlamaContextHolder {
             multimodal->free();
             multimodal.reset();
         }
+        free_threadpool();
         if (ctx) {
             llama_free(ctx);
             ctx = nullptr;
@@ -1749,7 +1944,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     if (effective_threads_batch > max_allowed_threads) effective_threads_batch = max_allowed_threads;
 
     uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 512;
-    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 256;
+    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 512;
     if (eff_batch > static_cast<uint32_t>(effective_ctx)) eff_batch = static_cast<uint32_t>(effective_ctx);
     if (eff_ubatch > eff_batch) eff_ubatch = eff_batch;
 
@@ -1776,6 +1971,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     holder->active_backend = (mparams.n_gpu_layers > 0) ? SOLUS_BACKEND_VULKAN : SOLUS_BACKEND_CPU;
     holder->n_gpu_layers = effective_gpu_layers;
 
+    const bool allow_kv_q8 = (model && !llama_model_has_encoder(model));
     cparams.n_ctx = static_cast<uint32_t>(effective_ctx);
     cparams.n_batch = eff_batch;
     cparams.n_ubatch = eff_ubatch;
@@ -1784,10 +1980,44 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     cparams.no_perf = true;
     cparams.n_threads = effective_threads;
     cparams.n_threads_batch = effective_threads_batch;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (allow_kv_q8) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
     cparams.abort_callback = llama_jni_abort_callback;
     cparams.abort_callback_data = holder.get();
 
-    llama_context * ctx = llama_init_from_model(model, cparams);
+    auto init_ctx_with_fa_kv_fallback = [&](llama_model * m, llama_context_params & cp) -> llama_context * {
+        llama_context * created = llama_init_from_model(m, cp);
+        if (!created && allow_kv_q8 && (cp.type_k != GGML_TYPE_F16 || cp.type_v != GGML_TYPE_F16) && !(op_control && op_control->is_cancelled())) {
+            LOGW("SolusLlamaJNI: Q8_0 KV cache init failed; retrying with F16 KV cache + Flash Attention AUTO");
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                g_last_error_log.clear();
+                g_load_error_lines.clear();
+            }
+            cp.type_k = GGML_TYPE_F16;
+            cp.type_v = GGML_TYPE_F16;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+            created = llama_init_from_model(m, cp);
+        }
+        if (!created && cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED && !(op_control && op_control->is_cancelled())) {
+            LOGW("SolusLlamaJNI: Flash Attention AUTO init failed; retrying with Flash Attention DISABLED");
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                g_last_error_log.clear();
+                g_load_error_lines.clear();
+            }
+            cp.type_k = GGML_TYPE_F16;
+            cp.type_v = GGML_TYPE_F16;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            created = llama_init_from_model(m, cp);
+        }
+        return created;
+    };
+
+    llama_context * ctx = init_ctx_with_fa_kv_fallback(model, cparams);
     if (!ctx && mparams.n_gpu_layers > 0 && !(op_control && op_control->is_cancelled())) {
         // Fallback to CPU if GPU context allocation failed
         {
@@ -1801,6 +2031,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         requested_backend = SOLUS_BACKEND_CPU;
         holder->requested_backend = SOLUS_BACKEND_CPU;
         mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        if (allow_kv_q8) {
+            cparams.type_k = GGML_TYPE_Q8_0;
+            cparams.type_v = GGML_TYPE_Q8_0;
+        }
         llama_model_free(model);
         model = nullptr;
         holder->model = nullptr;
@@ -1814,7 +2049,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
             vocab = llama_model_get_vocab(model);
             holder->model = model;
             holder->vocab = vocab;
-            ctx = llama_init_from_model(model, cparams);
+            ctx = init_ctx_with_fa_kv_fallback(model, cparams);
         }
     }
 
@@ -2141,6 +2376,15 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     const auto prefill_started = std::chrono::steady_clock::now();
+    // Pin inference + newly spawned ggml worker pool to fastest cores & raise priority
+    // for the duration of this turn; restores exact caller affinity/nice on exit.
+    SolusThreadPolicyGuard thread_policy_guard(std::max(holder->n_threads, holder->n_threads_batch), -4);
+    holder->ensure_threadpool();
+    struct PoolIdleGuard {
+        LlamaContextHolder * h;
+        ~PoolIdleGuard() { if (h) h->idle_threadpool(); }
+    } pool_idle_guard{holder.get()};
+
     int n_cur = 0;
     size_t prompt_tokens_count = 0;
     size_t reused_tokens_count = 0;
@@ -2561,27 +2805,27 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
     lease_guard.smpl = smpl;
 
-    float eff_repeat_penalty = repeat_penalty > 0.0f ? repeat_penalty : 1.1f;
-    if (eff_repeat_penalty > 1.0f) {
-        int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
-        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, eff_repeat_penalty, 0.0f, 0.0f));
-    }
-    float eff_top_p = (top_p > 0.0f && top_p <= 1.0f) ? top_p : (top_p < 0.0f ? 0.95f : 1.0f);
-    if (eff_top_p < 1.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(eff_top_p, 1));
-    }
-    int eff_top_k = top_k > 0 ? top_k : (top_k < 0 ? 40 : 0);
-    if (eff_top_k > 0) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(eff_top_k));
-    }
-    float eff_min_p = (min_p > 0.0f && min_p < 1.0f) ? min_p : (min_p < 0.0f ? 0.05f : 0.0f);
-    if (eff_min_p > 0.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_min_p(eff_min_p, 1));
-    }
     float eff_temp = temperature >= 0.0f ? temperature : 0.7f;
     if (eff_temp <= 0.0f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
+        float eff_repeat_penalty = repeat_penalty > 0.0f ? repeat_penalty : 1.1f;
+        if (eff_repeat_penalty > 1.0f) {
+            int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
+            llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, eff_repeat_penalty, 0.0f, 0.0f));
+        }
+        int eff_top_k = top_k > 0 ? top_k : (top_k < 0 ? 40 : 0);
+        if (eff_top_k > 0) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_top_k(eff_top_k));
+        }
+        float eff_top_p = (top_p > 0.0f && top_p <= 1.0f) ? top_p : (top_p < 0.0f ? 0.95f : 1.0f);
+        if (eff_top_p < 1.0f) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_top_p(eff_top_p, 1));
+        }
+        float eff_min_p = (min_p > 0.0f && min_p < 1.0f) ? min_p : (min_p < 0.0f ? 0.05f : 0.0f);
+        if (eff_min_p > 0.0f) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_min_p(eff_min_p, 1));
+        }
         llama_sampler_chain_add(smpl, llama_sampler_init_temp(eff_temp));
         uint32_t eff_seed = seed != 0 ? static_cast<uint32_t>(seed) : LLAMA_DEFAULT_SEED;
         llama_sampler_chain_add(smpl, llama_sampler_init_dist(eff_seed));
@@ -2605,8 +2849,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     bool emitted_any_structured = false;
     std::string last_accepted_content;
     std::string last_accepted_reasoning;
+    size_t last_accepted_content_len = 0;
+    size_t last_accepted_reasoning_len = 0;
     bool last_sent_thinking_active = false;
     bool sent_any_structured_frame = false;
+    auto last_structured_emit_time = std::chrono::steady_clock::now();
     if (chat_session && !chat_session->thinking_start_tag().empty()) {
         ReasoningPrefixState prefix_state = inspect_prefix_reasoning_state(
             chat_session->generation_prompt(),
@@ -2626,6 +2873,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     while (n_generated < max_gen) {
+        holder->idle_threadpool();
         if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
             aborted = true;
             break;
@@ -2703,10 +2951,8 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 const auto & cmsg = chat_session->msg();
                 const bool structured_changed =
                     !sent_any_structured_frame ||
-                    cmsg.content != last_accepted_content ||
-                    cmsg.reasoning_content != last_accepted_reasoning;
-                last_accepted_content = cmsg.content;
-                last_accepted_reasoning = cmsg.reasoning_content;
+                    cmsg.content.size() != last_accepted_content_len ||
+                    cmsg.reasoning_content.size() != last_accepted_reasoning_len;
                 const bool has_visible_output = !cmsg.content.empty() || !cmsg.reasoning_content.empty();
                 if (has_visible_output) {
                     emitted_any_structured = true;
@@ -2727,10 +2973,19 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
+                const bool state_flipped = is_thinking_active != last_sent_thinking_active;
+                const auto now_structured = std::chrono::steady_clock::now();
+                const bool interval_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now_structured - last_structured_emit_time).count() >= 40;
                 if ((has_visible_output || (is_thinking_active && emitted_any_structured)) &&
-                    (structured_changed || is_thinking_active != last_sent_thinking_active)) {
+                    (!sent_any_structured_frame || state_flipped || (structured_changed && interval_elapsed))) {
                     sent_any_structured_frame = true;
                     last_sent_thinking_active = is_thinking_active;
+                    last_accepted_content = cmsg.content;
+                    last_accepted_reasoning = cmsg.reasoning_content;
+                    last_accepted_content_len = cmsg.content.size();
+                    last_accepted_reasoning_len = cmsg.reasoning_content.size();
+                    last_structured_emit_time = now_structured;
                     if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                             cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
                         aborted = true;
@@ -2988,8 +3243,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSetThreads(
     std::lock_guard<std::mutex> lock(holder->state_mutex);
     if (holder->is_closed.load() || !holder->ctx) return JNI_FALSE;
     llama_set_n_threads(holder->ctx, eff_threads, eff_batch);
+    const int old_threads = holder->n_threads;
+    const int old_batch = holder->n_threads_batch;
     holder->n_threads = eff_threads;
     holder->n_threads_batch = eff_batch;
+    if (eff_threads != old_threads || eff_batch != old_batch) {
+        holder->free_threadpool();
+    }
     LOGI("SolusLlamaJNI: Updated runtime thread count to n_threads=%d, n_threads_batch=%d", eff_threads, eff_batch);
     return JNI_TRUE;
 }

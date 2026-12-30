@@ -31,6 +31,7 @@ data class AppSettingsData(
     val cpuBatchThreadsOverride: Int = 0, // 0 = Match decode / Auto
     val enableToolCalling: Boolean = false,
     val warmupAfterLoading: Boolean = false,
+    val runModelsInBackground: Boolean = false,
     val enabledToolSkills: Set<String> = emptySet(),
     val customToolSkills: String = "[]",
     val enableRag: Boolean = false,
@@ -122,6 +123,7 @@ class AppSettings internal constructor(
             },
             enableToolCalling = prefs.getBoolean(KEY_ENABLE_TOOL_CALLING, false),
             warmupAfterLoading = prefs.getBoolean("warmup_after_loading", false),
+            runModelsInBackground = prefs.getBoolean(KEY_RUN_MODELS_IN_BACKGROUND, false),
             enabledToolSkills = prefs.getStringSet(KEY_TOOL_SKILLS, emptySet())?.toSet().orEmpty(),
             customToolSkills = prefs.getString(KEY_CUSTOM_SKILLS, "[]")?.takeIf {
                 runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it) }.isSuccess
@@ -257,6 +259,7 @@ class AppSettings internal constructor(
         if (updated.cpuBatchThreadsOverride != previous.cpuBatchThreadsOverride) { editor.putInt(KEY_CPU_BATCH_THREADS_OVERRIDE, updated.cpuBatchThreadsOverride); dirty = true }
         if (updated.enableToolCalling != previous.enableToolCalling) { editor.putBoolean(KEY_ENABLE_TOOL_CALLING, updated.enableToolCalling); dirty = true }
         if (updated.warmupAfterLoading != previous.warmupAfterLoading) { editor.putBoolean("warmup_after_loading", updated.warmupAfterLoading); dirty = true }
+        if (updated.runModelsInBackground != previous.runModelsInBackground) { editor.putBoolean(KEY_RUN_MODELS_IN_BACKGROUND, updated.runModelsInBackground); dirty = true }
         if (updated.enabledToolSkills != previous.enabledToolSkills) { editor.putStringSet(KEY_TOOL_SKILLS, updated.enabledToolSkills.toSet()); dirty = true }
         if (updated.customToolSkills != previous.customToolSkills) { editor.putString(KEY_CUSTOM_SKILLS, updated.customToolSkills); dirty = true }
         if (updated.enableRag != previous.enableRag) { editor.putBoolean(KEY_ENABLE_RAG, updated.enableRag); dirty = true }
@@ -400,6 +403,7 @@ class AppSettings internal constructor(
         internal const val KEY_CPU_THREADS_OVERRIDE = "cpu_threads_override"
         internal const val KEY_CPU_BATCH_THREADS_OVERRIDE = "cpu_batch_threads_override"
         private const val KEY_ENABLE_TOOL_CALLING = "enable_tool_calling"
+        private const val KEY_RUN_MODELS_IN_BACKGROUND = "run_models_in_background"
         private const val KEY_TOOL_SKILLS = "enabled_tool_skills"
         private const val KEY_CUSTOM_SKILLS = "custom_tool_skills"
         private const val KEY_ENABLE_RAG = "enable_rag"

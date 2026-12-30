@@ -929,24 +929,33 @@ class ChatInferenceManager(context: Context) {
                     speculativeDecodingConfig = speculativeConfig
                 )
             )
+            val prevTid = android.os.Process.myTid()
+            val prevPrio = runCatching { android.os.Process.getThreadPriority(prevTid) }.getOrNull()
             try {
-                runtimeContextCapacity.initialize(effectiveMaxTokens) { requireNotNull(engine).initialize() }
-            } catch (t: Throwable) {
-                if (effectiveMaxTokens > 2048) {
-                    Log.w(TAG, "LiteRT-LM init with $effectiveMaxTokens tokens failed, retrying with 2048: ${t.message}")
-                    engine.closeIfInitialized()
-                    engine = Engine(
-                        EngineConfig(
-                            modelPath = modelPath,
-                            backend = backend,
-                            maxNumTokens = 2048,
-                            cacheDir = runtimeCacheDir.absolutePath,
-                            speculativeDecodingConfig = speculativeConfig
+                try { android.os.Process.setThreadPriority(-4) } catch (_: Throwable) {}
+                try {
+                    runtimeContextCapacity.initialize(effectiveMaxTokens) { requireNotNull(engine).initialize() }
+                } catch (t: Throwable) {
+                    if (effectiveMaxTokens > 2048) {
+                        Log.w(TAG, "LiteRT-LM init with $effectiveMaxTokens tokens failed, retrying with 2048: ${t.message}")
+                        engine.closeIfInitialized()
+                        engine = Engine(
+                            EngineConfig(
+                                modelPath = modelPath,
+                                backend = backend,
+                                maxNumTokens = 2048,
+                                cacheDir = runtimeCacheDir.absolutePath,
+                                speculativeDecodingConfig = speculativeConfig
+                            )
                         )
-                    )
-                    runtimeContextCapacity.initialize(2048) { requireNotNull(engine).initialize() }
-                } else {
-                    throw t
+                        runtimeContextCapacity.initialize(2048) { requireNotNull(engine).initialize() }
+                    } else {
+                        throw t
+                    }
+                }
+            } finally {
+                if (prevPrio != null) {
+                    try { android.os.Process.setThreadPriority(prevPrio) } catch (_: Throwable) {}
                 }
             }
 

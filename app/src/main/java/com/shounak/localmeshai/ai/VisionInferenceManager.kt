@@ -1393,7 +1393,9 @@ class VisionInferenceManager(context: Context) {
         } catch (_: Throwable) {
         }
         var engine: Engine? = null
+        val prevInitPrio = runCatching { android.os.Process.getThreadPriority(android.os.Process.myTid()) }.getOrNull()
         try {
+            try { android.os.Process.setThreadPriority(-4) } catch (_: Throwable) {}
             val executionPolicy = RuntimeExecutionPolicy.resolve(context, modelId)
             val liteRtThreads = RuntimeExecutionPolicy.liteRtCpuThreads(executionPolicy)
             val backend = when (inferenceBackend) {
@@ -1641,6 +1643,9 @@ class VisionInferenceManager(context: Context) {
             liteRtCacheDir = null
             throw t
         } finally {
+            if (prevInitPrio != null) {
+                try { android.os.Process.setThreadPriority(prevInitPrio) } catch (_: Throwable) {}
+            }
             NativeBreadcrumbStore.markIdle(context)
         }
     }

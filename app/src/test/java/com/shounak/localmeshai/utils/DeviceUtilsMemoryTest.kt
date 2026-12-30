@@ -35,7 +35,7 @@ class DeviceUtilsMemoryTest {
         // High RAM tier
         val (highBatch, highUbatch) = DeviceUtils.recommendedBatchSizeForRam(8.0)
         assertEquals(512, highBatch)
-        assertEquals(256, highUbatch)
+        assertEquals(512, highUbatch)
     }
 
     @Test

@@ -86,7 +86,7 @@ object DeviceUtils {
         return when {
             totalRamGB < 4.5 -> 256 to 128
             totalRamGB < 7.0 -> 512 to 256
-            else -> 512 to 256
+            else -> 512 to 512
         }
     }
 
