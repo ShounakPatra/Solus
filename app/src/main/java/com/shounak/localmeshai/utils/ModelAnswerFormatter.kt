@@ -669,18 +669,38 @@ object ModelAnswerFormatter {
         return if (firstContent.isUpperCase() || startsInlineCode || startsDelimitedMath) cursor else null
     }
 
-    /** Removes Markdown bold/underline markers after code sections are isolated. */
+    /** Returns true for standalone Markdown horizontal rules such as `---`, `***`, `___`, or `* * *`. */
+    private fun isHorizontalRuleLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.length < 3) return false
+        val marker = trimmed[0]
+        if (marker != '-' && marker != '*' && marker != '_') return false
+        var count = 0
+        for (ch in trimmed) {
+            when {
+                ch == marker -> count++
+                ch == ' ' || ch == '\t' -> Unit
+                else -> return false
+            }
+        }
+        return count >= 3
+    }
+
+    /** Removes Markdown bold/underline markers after code sections are isolated, keeping horizontal rules intact. */
     private fun stripMarkdownEmphasis(value: String): String =
-        value.replace("**", "").replace("__", "")
+        value.split('\n').joinToString("\n") { line ->
+            if (isHorizontalRuleLine(line)) line else line.replace("**", "").replace("__", "")
+        }
 
     /**
-     * Preserves properly paired `**bold**` / `__bold__` spans on each line so
-     * [HighlightedMessageText] renders real bold typography, while stripping orphan
-     * markers left behind when a `DisplayMath` formula splits a line.
+     * Preserves properly paired `**bold**` / `__bold__` spans and horizontal rules (`***`, `___`)
+     * on each line so [HighlightedMessageText] renders real bold typography and dividers, while
+     * stripping orphan markers left behind when a `DisplayMath` formula splits a line.
      */
     private fun stripUnpairedBoldMarkers(value: String): String =
         value.split('\n').joinToString("\n") { line ->
-            stripUnpairedMarkerOnLine(stripUnpairedMarkerOnLine(line, "**"), "__")
+            if (isHorizontalRuleLine(line)) line
+            else stripUnpairedMarkerOnLine(stripUnpairedMarkerOnLine(line, "**"), "__")
         }
 
     private fun stripUnpairedMarkerOnLine(line: String, marker: String): String {

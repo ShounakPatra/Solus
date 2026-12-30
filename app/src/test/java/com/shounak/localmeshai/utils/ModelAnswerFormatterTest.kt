@@ -395,4 +395,22 @@ class ModelAnswerFormatterTest {
         assertTrue(segments.last() is ModelAnswerSegment.Text)
         assertTrue((segments.last() as ModelAnswerSegment.Text).text.contains("Done."))
     }
+
+    @Test
+    fun preservesHorizontalRuleLinesWithoutStrippingDoubleMarkersIntoLoneStars() {
+        val poem = "Intro:\n\n***\n\n**The Quiet Dawn**\n\n___\n\n* * *\n\n---\n\nOutro."
+        val preserved = ModelAnswerFormatter.parse(poem, preserveBoldMarkers = true)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+        assertEquals(poem, preserved)
+
+        val stripped = ModelAnswerFormatter.parse(poem, preserveBoldMarkers = false)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+        assertTrue(stripped.contains("\n***\n"))
+        assertTrue(stripped.contains("\n___\n"))
+        assertTrue(stripped.contains("\n* * *\n"))
+        assertTrue(stripped.contains("\n---\n"))
+        assertTrue(stripped.contains("\nThe Quiet Dawn\n"))
+    }
 }
