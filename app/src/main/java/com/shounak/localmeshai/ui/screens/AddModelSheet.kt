@@ -496,6 +496,99 @@ private fun PhoneImportSection(
                     if (bundle.capabilities.supportsText) caps.add("Text generation")
                     if (bundle.capabilities.supportsVision) caps.add("Vision / Image")
                     if (bundle.capabilities.supportsAudio) caps.add("Audio")
+                    val hasVisionCap = bundle.capabilities.supportsVision
+                    val hasAudioCap = bundle.capabilities.supportsAudio
+                    val isSpeechCap = bundle.capabilities.task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition
+                    val isMultiCap = hasVisionCap && hasAudioCap && !isSpeechCap
+                    val visionColor = Color(0xFF2DD4BF)
+                    val audioColor = Color(0xFFA78BFA)
+                    val multiColor = Color(0xFF38BDF8)
+                    val speechColor = Color(0xFF34D399)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isSpeechCap) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = speechColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.7.dp, speechColor.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(AppIcons.Mic, contentDescription = null, tint = speechColor, modifier = Modifier.size(11.dp))
+                                    Text("Speech", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = speechColor)
+                                }
+                            }
+                        }
+                        if (isMultiCap) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = multiColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.7.dp, multiColor.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(AppIcons.AutoAwesome, contentDescription = null, tint = multiColor, modifier = Modifier.size(11.dp))
+                                    Text("Multimodal", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = multiColor)
+                                }
+                            }
+                        }
+                        if (hasVisionCap) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = visionColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.7.dp, visionColor.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(AppIcons.Visibility, contentDescription = null, tint = visionColor, modifier = Modifier.size(11.dp))
+                                    Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = visionColor)
+                                }
+                            }
+                        }
+                        if (hasAudioCap) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = audioColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.7.dp, audioColor.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(AppIcons.Audiotrack, contentDescription = null, tint = audioColor, modifier = Modifier.size(11.dp))
+                                    Text("Audio", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = audioColor)
+                                }
+                            }
+                        }
+                        if (!hasVisionCap && !hasAudioCap && bundle.capabilities.supportsText) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    "Text",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                                )
+                            }
+                        }
+                    }
                     Text("Capabilities: ${caps.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
 
                     val sizeMb = bundle.totalSizeBytes / (1024 * 1024)
@@ -734,7 +827,7 @@ private fun HuggingFaceImportSection(
             }
         }
         Text(
-            text = "Search Hugging Face by model name, owner/repo, or URL. Text & vision models are detected automatically with memory estimates for this device (${String.format(Locale.US, "%.1f", totalRamGiB)} GB RAM).",
+            text = "Search Hugging Face by model name, owner/repo, or URL. Text, vision, audio, multimodal & speech models are detected automatically with memory estimates for this device (${String.format(Locale.US, "%.1f", totalRamGiB)} GB RAM).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1011,6 +1104,8 @@ private fun HuggingFaceImportSection(
                             }
                         }
                         val visionAccent = Color(0xFF2DD4BF)
+                        val audioAccent = Color(0xFFA78BFA)
+                        val multiAccent = Color(0xFF38BDF8)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1023,23 +1118,8 @@ private fun HuggingFaceImportSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            val speechAccent = Color(0xFF34D399)
                             when {
-                                repoInfo.isVision -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = visionAccent.copy(alpha = 0.16f),
-                                        border = BorderStroke(0.7.dp, visionAccent.copy(alpha = 0.45f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(12.dp))
-                                            Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = visionAccent)
-                                        }
-                                    }
-                                }
                                 repoInfo.isTextToImage -> {
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
@@ -1053,6 +1133,77 @@ private fun HuggingFaceImportSection(
                                         ) {
                                             Icon(AppIcons.Image, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(12.dp))
                                             Text("Image Gen", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                    }
+                                }
+                                repoInfo.isSpeech -> {
+                                    val speechLabel = when {
+                                        repoInfo.isSpeechRecognition && repoInfo.isTextToSpeech -> "Speech"
+                                        repoInfo.isTextToSpeech -> "Speech • TTS"
+                                        else -> "Speech • STT"
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = speechAccent.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.7.dp, speechAccent.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(AppIcons.Mic, contentDescription = null, tint = speechAccent, modifier = Modifier.size(12.dp))
+                                            Text(speechLabel, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = speechAccent)
+                                        }
+                                    }
+                                }
+                                repoInfo.isVision || repoInfo.isAudio -> {
+                                    if (repoInfo.isMultimodal) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = multiAccent.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.7.dp, multiAccent.copy(alpha = 0.45f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(AppIcons.AutoAwesome, contentDescription = null, tint = multiAccent, modifier = Modifier.size(12.dp))
+                                                Text("Multimodal", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = multiAccent)
+                                            }
+                                        }
+                                    }
+                                    if (repoInfo.isVision) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = visionAccent.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.7.dp, visionAccent.copy(alpha = 0.45f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(12.dp))
+                                                Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = visionAccent)
+                                            }
+                                        }
+                                    }
+                                    if (repoInfo.isAudio) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = audioAccent.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.7.dp, audioAccent.copy(alpha = 0.45f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(AppIcons.Audiotrack, contentDescription = null, tint = audioAccent, modifier = Modifier.size(12.dp))
+                                                Text("Audio", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp), fontWeight = FontWeight.SemiBold, color = audioAccent)
+                                            }
                                         }
                                     }
                                 }
@@ -1378,26 +1529,102 @@ private fun HuggingFaceImportSection(
                                                 }
                                             }
                                         }
-                                        if (variant != null && variant.hasVisionCapability && !file.isProjector) {
+                                        if (variant != null && (variant.hasVisionCapability || variant.hasAudioCapability || variant.isSpeechModel) && !file.isProjector) {
                                             val visionColor = Color(0xFF2DD4BF)
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = visionColor.copy(alpha = 0.14f),
-                                                border = BorderStroke(0.6.dp, visionColor.copy(alpha = 0.42f))
+                                            val audioColor = Color(0xFFA78BFA)
+                                            val multiColor = Color(0xFF38BDF8)
+                                            val speechColor = Color(0xFF34D399)
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    Icon(AppIcons.Visibility, contentDescription = null, tint = visionColor, modifier = Modifier.size(11.dp))
-                                                    Text(
-                                                        text = variant.projectorFile?.let { "Includes vision (${it.fileName})" } ?: "Includes vision capability",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                                        color = visionColor,
-                                                        maxLines = 1,
-                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                                    )
+                                                if (variant.isSpeechModel) {
+                                                    val speechLabel = if (variant.isTextToSpeechModel) "Speech • TTS" else "Speech • STT"
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = speechColor.copy(alpha = 0.14f),
+                                                        border = BorderStroke(0.6.dp, speechColor.copy(alpha = 0.42f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Mic, contentDescription = null, tint = speechColor, modifier = Modifier.size(11.dp))
+                                                            Text(speechLabel, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = speechColor)
+                                                        }
+                                                    }
+                                                }
+                                                if (variant.hasMultimodalCapability) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = multiColor.copy(alpha = 0.14f),
+                                                        border = BorderStroke(0.6.dp, multiColor.copy(alpha = 0.42f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(AppIcons.AutoAwesome, contentDescription = null, tint = multiColor, modifier = Modifier.size(11.dp))
+                                                            Text("Multimodal", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = multiColor)
+                                                        }
+                                                    }
+                                                }
+                                                if (variant.hasVisionCapability) {
+                                                    val visionLabel = when {
+                                                        variant.projectorFile != null -> "Includes vision (${variant.projectorFile.fileName})"
+                                                        variant.format == com.shounak.localmeshai.models.ModelFormat.GGUF && variant.availableProjectors.isEmpty() -> "Vision (pair mmproj)"
+                                                        else -> "Includes vision capability"
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = visionColor.copy(alpha = 0.14f),
+                                                        border = BorderStroke(0.6.dp, visionColor.copy(alpha = 0.42f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Visibility, contentDescription = null, tint = visionColor, modifier = Modifier.size(11.dp))
+                                                            Text(
+                                                                text = visionLabel,
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                                color = visionColor,
+                                                                maxLines = 1,
+                                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (variant.hasAudioCapability && !variant.isSpeechModel) {
+                                                    val audioLabel = if (variant.format == com.shounak.localmeshai.models.ModelFormat.GGUF && variant.projectorFile == null) {
+                                                        "Audio (needs projector)"
+                                                    } else {
+                                                        "Includes audio"
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = audioColor.copy(alpha = 0.14f),
+                                                        border = BorderStroke(0.6.dp, audioColor.copy(alpha = 0.42f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Audiotrack, contentDescription = null, tint = audioColor, modifier = Modifier.size(11.dp))
+                                                            Text(
+                                                                text = audioLabel,
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                                color = audioColor,
+                                                                maxLines = 1,
+                                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1774,22 +2001,6 @@ private fun HuggingFaceImportSection(
                                             itemVerticalAlignment = Alignment.CenterVertically
                                         ) {
                                             when {
-                                                item.isVision -> {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = visionAccent.copy(alpha = 0.16f),
-                                                        border = BorderStroke(0.6.dp, visionAccent.copy(alpha = 0.45f))
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                        ) {
-                                                            Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(11.dp))
-                                                            Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = visionAccent)
-                                                        }
-                                                    }
-                                                }
                                                 item.isTextToImage -> {
                                                     Surface(
                                                         shape = RoundedCornerShape(999.dp),
@@ -1803,6 +2014,76 @@ private fun HuggingFaceImportSection(
                                                         ) {
                                                             Icon(AppIcons.Image, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(11.dp))
                                                             Text("Image Gen", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.tertiary)
+                                                        }
+                                                    }
+                                                }
+                                                item.isSpeech -> {
+                                                    val speechAccent = Color(0xFF34D399)
+                                                    val speechLabel = if (item.isTextToSpeech) "Speech • TTS" else "Speech • STT"
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = speechAccent.copy(alpha = 0.16f),
+                                                        border = BorderStroke(0.6.dp, speechAccent.copy(alpha = 0.45f))
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(AppIcons.Mic, contentDescription = null, tint = speechAccent, modifier = Modifier.size(11.dp))
+                                                            Text(speechLabel, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = speechAccent)
+                                                        }
+                                                    }
+                                                }
+                                                item.isVision || item.isAudio -> {
+                                                    val audioAccent = Color(0xFFA78BFA)
+                                                    val multiAccent = Color(0xFF38BDF8)
+                                                    if (item.isMultimodal) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = multiAccent.copy(alpha = 0.16f),
+                                                            border = BorderStroke(0.6.dp, multiAccent.copy(alpha = 0.45f))
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Icon(AppIcons.AutoAwesome, contentDescription = null, tint = multiAccent, modifier = Modifier.size(11.dp))
+                                                                Text("Multimodal", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = multiAccent)
+                                                            }
+                                                        }
+                                                    }
+                                                    if (item.isVision) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = visionAccent.copy(alpha = 0.16f),
+                                                            border = BorderStroke(0.6.dp, visionAccent.copy(alpha = 0.45f))
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Icon(AppIcons.Visibility, contentDescription = null, tint = visionAccent, modifier = Modifier.size(11.dp))
+                                                                Text("Vision", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = visionAccent)
+                                                            }
+                                                        }
+                                                    }
+                                                    if (item.isAudio) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = audioAccent.copy(alpha = 0.16f),
+                                                            border = BorderStroke(0.6.dp, audioAccent.copy(alpha = 0.45f))
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Icon(AppIcons.Audiotrack, contentDescription = null, tint = audioAccent, modifier = Modifier.size(11.dp))
+                                                                Text("Audio", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold), color = audioAccent)
+                                                            }
                                                         }
                                                     }
                                                 }

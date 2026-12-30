@@ -570,9 +570,19 @@ fun ChatScreen(
     val selectedVisionModelSupportsFiles = selectedVisionModelPath?.let { path ->
         path.endsWith(".task", ignoreCase = true) || path.endsWith(".litertlm", ignoreCase = true) || path.endsWith(".gguf", ignoreCase = true)
     } ?: false
-    val runtimeSnapshot = (if (selectedSupportsAttachments) visionRuntimeCapabilities else chatRuntimeCapabilities)
-        ?.takeIf { it.modelId == selectedModel?.id && it.artifactRevision == ModelCapabilitySnapshot.revision(selectedModel.bundle, selectedModelPath.orEmpty()) }
+    val selectedRevision = selectedModel?.let { ModelCapabilitySnapshot.revision(it.bundle, selectedModelPath.orEmpty()) }
+    val matchingVisionSnapshot = visionRuntimeCapabilities
+        ?.takeIf { selectedModel != null && it.modelId == selectedModel.id && it.artifactRevision == selectedRevision }
+    val matchingChatSnapshot = chatRuntimeCapabilities
+        ?.takeIf { selectedModel != null && it.modelId == selectedModel.id && it.artifactRevision == selectedRevision }
+    val runtimeSnapshot = if (selectedSupportsAttachments) {
+        matchingVisionSnapshot ?: matchingChatSnapshot
+    } else {
+        matchingChatSnapshot ?: matchingVisionSnapshot
+    }
+    val selectedDeclaredVision = selectedModel?.supportsVision == true
     val selectedDeclaredAudio = selectedModel?.supportsAudio == true
+    val selectedSupportsVision = runtimeSnapshot?.capabilities?.supportsVision == true
     val selectedSupportsAudio = runtimeSnapshot?.capabilities?.supportsAudio == true
     val isCurrentModelReady = if (selectedSupportsAttachments) isVisionModelReady else isModelReady
     val composerChatTemplate = if (isCurrentModelReady) runtimeSnapshot?.capabilities?.chatTemplate else selectedModel?.chatTemplate
@@ -603,7 +613,7 @@ fun ChatScreen(
     val effectiveSupportsAttachments = when {
         activeHistoryChatType == HistorySessionType.Vision -> true
         activeHistoryChatType == HistorySessionType.Text -> false
-        selectedModel?.isMultimodal == true -> true
+        selectedModel?.isMultimodal == true || selectedSupportsVision || selectedSupportsAudio -> true
         selectedModel != null && !selectedModel.isMultimodal -> false
         else -> visionMessages.isNotEmpty() && textMessages.isEmpty()
     }
@@ -1791,8 +1801,8 @@ fun ChatScreen(
                                     modelLoadState is ModelLoadState.Loading,
                                 modelName = selectedModel?.cleanDisplayName,
                                 effectiveSupportsAttachments = effectiveSupportsAttachments && visionMessages.isEmpty(),
-                                supportsVision = runtimeSnapshot?.capabilities?.supportsVision == true || selectedModel?.isMultimodal == true,
-                                supportsAudio = selectedSupportsAudio,
+                                supportsVision = selectedSupportsVision || (selectedDeclaredVision && !isCurrentModelReady),
+                                supportsAudio = selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady),
                                 hazeState = hazeState,
                                 topInset = topControlsHeight,
                                 bottomInset = restingEmptyStateBottomInset,
@@ -1941,8 +1951,7 @@ fun ChatScreen(
                     visible = attachmentMenuExpanded,
                     hazeState = hazeState,
                     supportsVision = effectiveSupportsAttachments && (
-                        runtimeSnapshot?.capabilities?.supportsVision == true ||
-                            (selectedModel?.isMultimodal == true && !isCurrentModelReady)
+                        selectedSupportsVision || (selectedDeclaredVision && !isCurrentModelReady)
                         ),
                     supportsAudio = effectiveSupportsAttachments && (
                         selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady)
@@ -1950,9 +1959,9 @@ fun ChatScreen(
                     visionDisabledReason = when {
                         selectedModel == null -> "Select a model"
                         !effectiveSupportsAttachments -> "Start a multimodal chat to use images or audio"
-                        !isCurrentModelReady && selectedModel.isMultimodal -> null
+                        !isCurrentModelReady && selectedDeclaredVision -> null
                         !isCurrentModelReady -> "Initialize the model to use images"
-                        runtimeSnapshot?.capabilities?.supportsVision != true ->
+                        !selectedSupportsVision ->
                             "Image input unavailable in this runtime"
                         else -> null
                     },
@@ -2435,7 +2444,9 @@ fun ChatScreen(
                                 onSeedChange = { sdSeedInput = it }
                             )
                         }
-                        val composerSupportsAudioInput = effectiveSupportsAttachments && selectedSupportsAudio
+                        val composerSupportsAudioInput = effectiveSupportsAttachments && (
+                            selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady)
+                            )
 
                         MorphingChatComposer(
                             expandProgressState = expandProgressState,

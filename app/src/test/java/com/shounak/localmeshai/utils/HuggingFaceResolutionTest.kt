@@ -216,9 +216,70 @@ class HuggingFaceResolutionTest {
             files = listOf(RepoFile("gemma-4-E2B-it.litertlm", 2_500_000_000L))
         )
         val liteRtVariant = HuggingFaceModelResolver.groupVariants(liteRtVisionRepo).single()
+        assertTrue(liteRtVisionRepo.isVision)
+        assertTrue(liteRtVisionRepo.isAudio)
+        assertTrue(liteRtVisionRepo.isMultimodal)
         assertTrue(liteRtVariant.hasVisionCapability)
+        assertTrue(liteRtVariant.hasAudioCapability)
+        assertTrue(liteRtVariant.hasMultimodalCapability)
         val liteRtSpec = HuggingFaceModelResolver.createDownloadSpec(liteRtVisionRepo, liteRtVariant, "gemma-l")
         assertTrue(liteRtSpec.capabilities.supportsVision)
+        assertTrue(liteRtSpec.capabilities.supportsAudio)
+
+        // Audio-only ASR repo detects audio, not vision.
+        assertTrue(HuggingFaceModelResolver.detectIsAudio(pipelineTag = "automatic-speech-recognition", repoId = "openai/whisper-small"))
+        assertFalse(HuggingFaceModelResolver.detectIsVision(pipelineTag = "automatic-speech-recognition", repoId = "openai/whisper-small"))
+        // Omni repo detects both vision and audio.
+        assertTrue(HuggingFaceModelResolver.detectIsAudio(pipelineTag = "any-to-any", repoId = "Qwen/Qwen2.5-Omni-3B"))
+        assertTrue(HuggingFaceModelResolver.detectIsVision(pipelineTag = "any-to-any", repoId = "Qwen/Qwen2.5-Omni-3B"))
+        // Text-to-image repos must never be flagged as audio or vision input.
+        assertFalse(HuggingFaceModelResolver.detectIsAudio(pipelineTag = "text-to-image", repoId = "org/omni-flux"))
+        assertFalse(HuggingFaceModelResolver.detectIsVision(pipelineTag = "text-to-image", repoId = "org/omni-flux"))
+        assertFalse(HuggingFaceModelResolver.detectIsSpeech(pipelineTag = "text-to-image", repoId = "org/whisper-flux"))
+        // Pure text repo remains text-only.
+        assertFalse(HuggingFaceModelResolver.detectIsAudio(pipelineTag = "text-generation", repoId = "org/llama-3.2-1b"))
+        assertFalse(HuggingFaceModelResolver.detectIsSpeech(pipelineTag = "text-generation", repoId = "org/llama-3.2-1b"))
+
+        // Dedicated Speech Recognition (STT/ASR) repo detection & task mapping.
+        val whisperRepo = ResolvedRepoInfo(
+            repoId = "openai/whisper-tiny",
+            requestedRevision = "main",
+            commitSha = "111222",
+            pipelineTag = "automatic-speech-recognition",
+            files = listOf(RepoFile("whisper-tiny.onnx", 45_000_000L))
+        )
+        assertTrue(whisperRepo.isSpeech)
+        assertTrue(whisperRepo.isSpeechRecognition)
+        assertFalse(whisperRepo.isTextToSpeech)
+        assertFalse(whisperRepo.isVision)
+        assertFalse(whisperRepo.isMultimodal)
+        val whisperVariant = HuggingFaceModelResolver.groupVariants(whisperRepo).single()
+        assertTrue(whisperVariant.isSpeechModel)
+        assertEquals("Speech (STT) • Onnx", whisperVariant.backendDisplayLabel)
+        val whisperSpec = HuggingFaceModelResolver.createDownloadSpec(whisperRepo, whisperVariant, "whisper-tiny")
+        assertEquals(com.shounak.localmeshai.models.ModelTask.SpeechRecognition, whisperSpec.capabilities.task)
+        assertTrue(whisperSpec.capabilities.supportsAudio)
+        assertFalse(whisperSpec.capabilities.supportsText)
+
+        // Dedicated Text-to-Speech (TTS) repo detection.
+        val kokoroRepo = ResolvedRepoInfo(
+            repoId = "hexgrad/Kokoro-82M",
+            requestedRevision = "main",
+            commitSha = "333444",
+            pipelineTag = "text-to-speech",
+            files = listOf(RepoFile("kokoro-82m.onnx", 85_000_000L))
+        )
+        assertTrue(kokoroRepo.isSpeech)
+        assertTrue(kokoroRepo.isTextToSpeech)
+        assertFalse(kokoroRepo.isSpeechRecognition)
+        assertFalse(kokoroRepo.isVision)
+        val kokoroVariant = HuggingFaceModelResolver.groupVariants(kokoroRepo).single()
+        assertTrue(kokoroVariant.isTextToSpeechModel)
+        assertEquals("Speech (TTS) • Onnx", kokoroVariant.backendDisplayLabel)
+
+        // General multimodal chat models like Gemma 4 must NOT be classified as speech-only.
+        assertFalse(liteRtVisionRepo.isSpeech)
+        assertTrue(liteRtVisionRepo.isMultimodal)
 
         assertEquals("2m", HuggingFaceModelResolver.formatCompactCount(2_000_000L))
         assertEquals("173.95k", HuggingFaceModelResolver.formatCompactCount(173_950L))
