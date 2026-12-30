@@ -305,4 +305,55 @@ class ModelExecutionStateTest {
             )
         )
     }
+
+    @Test
+    fun preparingPrompt_overridesGeneratingUntilFirstTokenArrives() {
+        val prefill = resolveModelExecutionNotificationState(
+            enabled = true,
+            modelName = "Qwen 3.5",
+            isInitializing = false,
+            isGenerating = true,
+            isStopping = false,
+            isRuntimeBusy = true,
+            modelLoadState = ModelLoadState.Unloaded,
+            imageState = ImageGenerationState.Idle,
+            isPreparingPrompt = true
+        )
+        assertTrue(prefill.active)
+        assertEquals(ModelExecutionPhase.PREPARING, prefill.phase)
+        assertEquals("Preparing response", prefill.title)
+        assertEquals("Prep", prefill.chipText)
+        assertTrue(prefill.detail.contains("Preparing answer with Qwen 3.5"))
+
+        val firstToken = resolveModelExecutionNotificationState(
+            enabled = true,
+            modelName = "Qwen 3.5",
+            isInitializing = false,
+            isGenerating = true,
+            isStopping = false,
+            isRuntimeBusy = true,
+            modelLoadState = ModelLoadState.Unloaded,
+            imageState = ImageGenerationState.Idle,
+            isPreparingPrompt = false
+        )
+        assertEquals(ModelExecutionPhase.GENERATING, firstToken.phase)
+        assertEquals("Generating answer", firstToken.title)
+        assertEquals("Gen…", firstToken.chipText)
+
+        assertTrue(
+            shouldDispatchExecutionUpdate(
+                lastActive = true,
+                serviceRunning = true,
+                lastPhase = prefill.phase,
+                lastModelName = prefill.modelName,
+                lastTitle = prefill.title,
+                lastDetail = prefill.detail,
+                lastChipText = prefill.chipText,
+                lastProgressPercent = prefill.progressPercent,
+                lastUpdateMs = 2_000L,
+                newState = firstToken,
+                nowMs = 2_150L
+            )
+        )
+    }
 }

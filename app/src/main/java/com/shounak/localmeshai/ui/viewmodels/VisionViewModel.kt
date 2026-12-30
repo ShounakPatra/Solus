@@ -715,7 +715,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 isAnalyzing,
                 _isStopping,
                 ModelRuntimeCoordinator.isRuntimeBusy,
-                ModelRuntimeCoordinator.activeOwnerFlow
+                ModelRuntimeCoordinator.activeOwnerFlow,
+                _sessionState
             ) { values ->
                 val enabled = values[0] as Boolean
                 val modelName = values[1] as String
@@ -724,7 +725,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 val stopping = values[4] as Boolean
                 val runtimeBusy = values[5] as Boolean
                 val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val sessionState = values[7] as InferenceSessionState
                 val visionRuntimeBusy = runtimeBusy && activeOwner == ModelRuntimeOwner.Vision
+                val preparingPrompt = analyzing && sessionState is InferenceSessionState.Preparing
                 enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
                     enabled = enabled,
                     modelName = modelName,
@@ -733,7 +736,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     isStopping = stopping,
                     isRuntimeBusy = visionRuntimeBusy,
                     modelLoadState = com.shounak.localmeshai.ai.ModelLoadState.Unloaded,
-                    imageState = com.shounak.localmeshai.models.state.ImageGenerationState.Idle
+                    imageState = com.shounak.localmeshai.models.state.ImageGenerationState.Idle,
+                    isPreparingPrompt = preparingPrompt
                 )
             }.distinctUntilChanged().collect { (enabled, state) ->
                 com.shounak.localmeshai.services.ModelExecutionController.updateVision(

@@ -778,7 +778,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            combine(
+            combine<Any?, Pair<Boolean, com.shounak.localmeshai.services.ModelExecutionNotificationState>>(
                 appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
                 _currentModelNameFlow,
                 isInitializing,
@@ -787,7 +787,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ModelRuntimeCoordinator.isRuntimeBusy,
                 ModelRuntimeCoordinator.activeOwnerFlow,
                 modelLoadState,
-                _imageGenerationState
+                _imageGenerationState,
+                _sessionState
             ) { values ->
                 val enabled = values[0] as Boolean
                 val modelName = values[1] as String
@@ -798,7 +799,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
                 val loadState = values[7] as com.shounak.localmeshai.ai.ModelLoadState
                 val imgState = values[8] as com.shounak.localmeshai.models.state.ImageGenerationState
+                val sessionState = values[9] as InferenceSessionState
                 val chatRuntimeBusy = runtimeBusy && activeOwner == com.shounak.localmeshai.utils.ModelRuntimeOwner.Chat
+                val preparingPrompt = generating && sessionState is InferenceSessionState.Preparing
                 enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
                     enabled = enabled,
                     modelName = modelName,
@@ -807,7 +810,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isStopping = stopping,
                     isRuntimeBusy = chatRuntimeBusy,
                     modelLoadState = loadState,
-                    imageState = imgState
+                    imageState = imgState,
+                    isPreparingPrompt = preparingPrompt
                 )
             }.distinctUntilChanged().collect { (enabled, state) ->
                 com.shounak.localmeshai.services.ModelExecutionController.updateChat(

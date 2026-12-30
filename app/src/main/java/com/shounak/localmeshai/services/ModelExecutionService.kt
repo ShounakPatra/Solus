@@ -70,7 +70,8 @@ internal fun resolveModelExecutionNotificationState(
     isStopping: Boolean,
     isRuntimeBusy: Boolean,
     modelLoadState: ModelLoadState,
-    imageState: ImageGenerationState
+    imageState: ImageGenerationState,
+    isPreparingPrompt: Boolean = false
 ): ModelExecutionNotificationState {
     if (!enabled) {
         return ModelExecutionNotificationState.IDLE
@@ -120,6 +121,14 @@ internal fun resolveModelExecutionNotificationState(
                 chipText = "Loading"
             )
         }
+        isPreparingPrompt -> ModelExecutionNotificationState(
+            active = true,
+            title = "Preparing response",
+            detail = "Preparing answer with $safeName…",
+            phase = ModelExecutionPhase.PREPARING,
+            modelName = safeName,
+            chipText = "Prep"
+        )
         isGenerating -> ModelExecutionNotificationState(
             active = true,
             title = "Generating answer",
