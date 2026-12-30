@@ -42,6 +42,15 @@ object ModelRuntimeCoordinator {
     )
     private val registrations = mutableMapOf<ModelRuntimeOwner, Registration>()
     private var activeOwner: ModelRuntimeOwner? = null
+    private val _activeOwnerFlow = MutableStateFlow<ModelRuntimeOwner?>(null)
+    val activeOwnerFlow: StateFlow<ModelRuntimeOwner?> = _activeOwnerFlow.asStateFlow()
+
+    fun getActiveOwner(): ModelRuntimeOwner? = synchronized(lock) { activeOwner }
+
+    private fun setActiveOwnerLocked(owner: ModelRuntimeOwner?) {
+        activeOwner = owner
+        _activeOwnerFlow.value = owner
+    }
 
     fun register(
         owner: ModelRuntimeOwner,
@@ -97,7 +106,7 @@ object ModelRuntimeCoordinator {
             if (current != null && (token == null || current.token == token)) {
                 registrations.remove(owner)
                 if (activeOwner == owner) {
-                    activeOwner = null
+                    setActiveOwnerLocked(null)
                     _isRuntimeBusy.value = false
                 }
                 return true
@@ -166,7 +175,7 @@ object ModelRuntimeCoordinator {
                 }
 
                 synchronized(lock) {
-                    activeOwner = owner
+                    setActiveOwnerLocked(owner)
                 }
 
                 // Fire release callback strictly outside lock
@@ -188,7 +197,7 @@ object ModelRuntimeCoordinator {
     fun clear(owner: ModelRuntimeOwner) {
         synchronized(lock) {
             if (activeOwner == owner) {
-                activeOwner = null
+                setActiveOwnerLocked(null)
                 _isRuntimeBusy.value = false
             }
         }
@@ -272,7 +281,7 @@ object ModelRuntimeCoordinator {
             if (shutdownResult.isSuccess) {
                 synchronized(lock) {
                     if (activeOwner == owner) {
-                        activeOwner = null
+                        setActiveOwnerLocked(null)
                         _isRuntimeBusy.value = false
                     }
                 }
@@ -377,7 +386,7 @@ object ModelRuntimeCoordinator {
                 } else {
                     synchronized(lock) {
                         if (activeOwner == owner) {
-                            activeOwner = null
+                            setActiveOwnerLocked(null)
                             _isRuntimeBusy.value = false
                         }
                     }
@@ -450,7 +459,7 @@ object ModelRuntimeCoordinator {
             if (aggregateResult is ShutdownResult.Success) {
                 synchronized(lock) {
                     if (excludingOwner == null || activeOwner != excludingOwner) {
-                        activeOwner = null
+                        setActiveOwnerLocked(null)
                         _isRuntimeBusy.value = false
                     }
                 }

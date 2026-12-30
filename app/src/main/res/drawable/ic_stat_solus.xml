@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome white Solus emblem for status bar notifications, Android 16+ Live Updates,
+     and OEM Dynamic Island / Fluid Cloud / Dynamic Bar pills. Derived from splash_logo_vector.xml. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="104"
+    android:viewportHeight="104">
+    <group
+        android:translateX="-95.59"
+        android:translateY="-94.17">
+        <!-- Back petal (BL -> TR) -->
+        <path
+            android:fillAlpha="0.72"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 113.61,176.41 Q 163.22,164.91 181.56,117.40 Q 131.95,128.90 113.61,176.41 Z" />
+        <!-- Front petal (TL -> BR) -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 122.29,103.48 Q 118.43,155.47 158.47,188.86 Q 162.34,136.87 122.29,103.48 Z" />
+    </group>
+</vector>

@@ -315,7 +315,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val selectedModelPath: String? get() = currentModelPath
     private var currentBundle: ModelBundle? = null
     private var currentModelId: String = ""
-    private var currentModelName: String = ""
+    private val _currentModelNameFlow = MutableStateFlow("")
+    private var currentModelName: String
+        get() = _currentModelNameFlow.value
+        set(value) {
+            _currentModelNameFlow.value = value
+        }
     private var currentModelSize: String = ""
     private var currentContextWindowTokens: Int? = null
     private var currentAllowUnsafeOverride: Boolean = false
@@ -756,7 +761,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // Keep model loading, preparing, and generation alive in background when opted in.
-        com.shounak.localmeshai.services.ModelExecutionController.setStopHandler {
+        com.shounak.localmeshai.services.ModelExecutionController.setChatStopHandler {
             viewModelScope.launch {
                 try {
                     if (_imageGenerationState.value.isActive || imageGenJob?.isActive == true) {
@@ -775,37 +780,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             combine(
                 appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
+                _currentModelNameFlow,
                 isInitializing,
                 isGenerating,
                 _isStopping,
                 ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow,
                 modelLoadState,
                 _imageGenerationState
             ) { values ->
                 val enabled = values[0] as Boolean
-                val initializing = values[1] as Boolean
-                val generating = values[2] as Boolean
-                val stopping = values[3] as Boolean
-                val runtimeBusy = values[4] as Boolean
-                val loadState = values[5] as com.shounak.localmeshai.ai.ModelLoadState
-                val imgState = values[6] as com.shounak.localmeshai.models.state.ImageGenerationState
-                com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
+                val modelName = values[1] as String
+                val initializing = values[2] as Boolean
+                val generating = values[3] as Boolean
+                val stopping = values[4] as Boolean
+                val runtimeBusy = values[5] as Boolean
+                val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val loadState = values[7] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[8] as com.shounak.localmeshai.models.state.ImageGenerationState
+                val chatRuntimeBusy = runtimeBusy && activeOwner == com.shounak.localmeshai.utils.ModelRuntimeOwner.Chat
+                enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
                     enabled = enabled,
-                    modelName = currentModelName,
+                    modelName = modelName,
                     isInitializing = initializing,
                     isGenerating = generating,
                     isStopping = stopping,
-                    isRuntimeBusy = runtimeBusy,
+                    isRuntimeBusy = chatRuntimeBusy,
                     modelLoadState = loadState,
                     imageState = imgState
                 )
-            }.distinctUntilChanged().collect { state ->
-                com.shounak.localmeshai.services.ModelExecutionController.sync(
+            }.distinctUntilChanged().collect { (enabled, state) ->
+                com.shounak.localmeshai.services.ModelExecutionController.updateChat(
                     context = getApplication(),
-                    enabled = appSettings.settings.value.runModelsInBackground,
-                    active = state.active,
-                    title = state.title,
-                    detail = state.detail
+                    enabled = enabled,
+                    state = state
                 )
             }
         }
@@ -815,6 +823,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 isGenerating,
                 _isStopping,
                 ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow,
                 modelLoadState,
                 _imageGenerationState
             ) { values ->
@@ -822,9 +831,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val generating = values[1] as Boolean
                 val stopping = values[2] as Boolean
                 val runtimeBusy = values[3] as Boolean
-                val loadState = values[4] as com.shounak.localmeshai.ai.ModelLoadState
-                val imgState = values[5] as com.shounak.localmeshai.models.state.ImageGenerationState
-                initializing || generating || stopping || runtimeBusy ||
+                val activeOwner = values[4] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val loadState = values[5] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[6] as com.shounak.localmeshai.models.state.ImageGenerationState
+                val chatRuntimeBusy = runtimeBusy && activeOwner == com.shounak.localmeshai.utils.ModelRuntimeOwner.Chat
+                initializing || generating || stopping || chatRuntimeBusy ||
                     loadState is com.shounak.localmeshai.ai.ModelLoadState.Loading ||
                     imgState.isActive
             }.distinctUntilChanged().collect { active ->
@@ -4316,8 +4327,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         setImageGenWakeLockHeld(false)
-        com.shounak.localmeshai.services.ModelExecutionController.setStopHandler(null)
-        com.shounak.localmeshai.services.ModelExecutionController.stopAll(getApplication())
+        com.shounak.localmeshai.services.ModelExecutionController.clearChat(getApplication())
         documentPreparation.cancel()
         saveCurrentSession()
         releaseModel(clearCoordinator = false, clearSelection = true)

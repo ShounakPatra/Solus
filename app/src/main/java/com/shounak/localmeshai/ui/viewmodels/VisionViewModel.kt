@@ -333,7 +333,34 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     val selectedModelPath: String? get() = currentModelPath
     private var currentBundle: ModelBundle? = null
     private var currentModelId: String = ""
-    private var currentModelName: String = ""
+    private val _currentModelNameFlow = MutableStateFlow("")
+    private var currentModelName: String
+        get() = _currentModelNameFlow.value
+        set(value) {
+            _currentModelNameFlow.value = value
+        }
+    private var visionWakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun setVisionWakeLockHeld(held: Boolean) {
+        try {
+            if (held) {
+                val lock = visionWakeLock ?: run {
+                    val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::VisionInferenceWakeLock")
+                        ?.apply { setReferenceCounted(false) }
+                        ?.also { visionWakeLock = it }
+                }
+                if (lock != null && !lock.isHeld) {
+                    lock.acquire(3L * 60L * 60L * 1000L)
+                }
+            } else {
+                visionWakeLock?.let { lock ->
+                    if (lock.isHeld) lock.release()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
     private var currentModelSize: String = ""
     private var currentContextWindowTokensTokens: Int? = null
     private var currentSupportsAudioInput: Boolean = false
@@ -668,6 +695,66 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     autoUnloadJob?.cancel()
                     autoUnloadJob = null
                 }
+            }
+        }
+        // Keep multimodal model loading, preparing, and answer generation alive in background
+        // and surface Vision's true phase & model name in Live Updates / Dynamic Island.
+        com.shounak.localmeshai.services.ModelExecutionController.setVisionStopHandler {
+            viewModelScope.launch {
+                try {
+                    stopAnalyzing()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine<Any?, Pair<Boolean, com.shounak.localmeshai.services.ModelExecutionNotificationState>>(
+                appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
+                _currentModelNameFlow,
+                isInitializing,
+                isAnalyzing,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow
+            ) { values ->
+                val enabled = values[0] as Boolean
+                val modelName = values[1] as String
+                val initializing = values[2] as Boolean
+                val analyzing = values[3] as Boolean
+                val stopping = values[4] as Boolean
+                val runtimeBusy = values[5] as Boolean
+                val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val visionRuntimeBusy = runtimeBusy && activeOwner == ModelRuntimeOwner.Vision
+                enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
+                    enabled = enabled,
+                    modelName = modelName,
+                    isInitializing = initializing,
+                    isGenerating = analyzing,
+                    isStopping = stopping,
+                    isRuntimeBusy = visionRuntimeBusy,
+                    modelLoadState = com.shounak.localmeshai.ai.ModelLoadState.Unloaded,
+                    imageState = com.shounak.localmeshai.models.state.ImageGenerationState.Idle
+                )
+            }.distinctUntilChanged().collect { (enabled, state) ->
+                com.shounak.localmeshai.services.ModelExecutionController.updateVision(
+                    context = getApplication(),
+                    enabled = enabled,
+                    state = state
+                )
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                isInitializing,
+                isAnalyzing,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow
+            ) { initializing, analyzing, stopping, runtimeBusy, activeOwner ->
+                val visionRuntimeBusy = runtimeBusy && activeOwner == ModelRuntimeOwner.Vision
+                initializing || analyzing || stopping || visionRuntimeBusy
+            }.distinctUntilChanged().collect { active ->
+                setVisionWakeLockHeld(active)
             }
         }
         viewModelScope.launch {
@@ -3148,6 +3235,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        setVisionWakeLockHeld(false)
+        com.shounak.localmeshai.services.ModelExecutionController.clearVision(getApplication())
         documentPreparation.cancel()
         imagePreparation.cancel()
         saveVisibleConversationIfComplete()

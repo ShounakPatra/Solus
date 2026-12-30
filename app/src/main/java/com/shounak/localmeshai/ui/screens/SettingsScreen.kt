@@ -1685,10 +1685,22 @@ fun SettingsDialog(
                                                 }.getOrDefault(false)
                                             )
                                         }
+                                        val checkPromotedAllowed: () -> Boolean = {
+                                            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                runCatching {
+                                                    val nm = context.getSystemService(android.app.NotificationManager::class.java)
+                                                    nm?.canPostPromotedNotifications() == true
+                                                }.getOrDefault(false)
+                                            } else {
+                                                hasNotifPermission
+                                            }
+                                        }
+                                        var canPostPromoted by remember { mutableStateOf(checkPromotedAllowed()) }
                                         val notifPermissionLauncher = rememberLauncherForActivityResult(
                                             contract = ActivityResultContracts.RequestPermission()
                                         ) { granted ->
                                             hasNotifPermission = granted
+                                            canPostPromoted = checkPromotedAllowed()
                                         }
                                         DisposableEffect(lifecycleOwner, context) {
                                             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1702,10 +1714,45 @@ fun SettingsDialog(
                                                         val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
                                                         pm?.isIgnoringBatteryOptimizations(context.packageName) == true
                                                     }.getOrDefault(false)
+                                                    canPostPromoted = checkPromotedAllowed()
                                                 }
                                             }
                                             lifecycleOwner.lifecycle.addObserver(observer)
                                             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                        }
+                                        val openLiveUpdatesSettings: () -> Unit = {
+                                            val openedPromo = if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS").apply {
+                                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }.isSuccess
+                                            } else {
+                                                false
+                                            }
+                                            if (!openedPromo) {
+                                                val openedNotif = runCatching {
+                                                    context.startActivity(
+                                                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }.isSuccess
+                                                if (!openedNotif) {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                                data = Uri.fromParts("package", context.packageName, null)
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                         val openBatterySettings: () -> Unit = {
                                             val opened = runCatching {
@@ -1781,6 +1828,44 @@ fun SettingsDialog(
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = if (hasNotifPermission) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openLiveUpdatesSettings() }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Live Updates / Dynamic Island",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                            if (canPostPromoted) {
+                                                                "Promoted pill active on supported Android 16+ & OEM shells (ColorOS, XOS, HyperOS, One UI)"
+                                                            } else {
+                                                                "Tap to allow Live Updates / promoted ongoing pills in system settings"
+                                                            }
+                                                        } else {
+                                                            "Sends silent live progress pills — tap to manage Live Alerts / Dynamic Bar in system settings"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (android.os.Build.VERSION.SDK_INT >= 36 && canPostPromoted) "On" else "Open",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (android.os.Build.VERSION.SDK_INT >= 36 && canPostPromoted) Color(0xFF4ADE80) else colors.primary
                                                 )
                                             }
 
