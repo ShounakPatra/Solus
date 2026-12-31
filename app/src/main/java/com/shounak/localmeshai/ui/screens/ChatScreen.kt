@@ -817,38 +817,15 @@ fun ChatScreen(
         }
     }
 
-    val pendingOpenChatSessionId by mainViewModel.pendingOpenChatSessionId.collectAsState()
-    LaunchedEffect(pendingOpenChatSessionId, chatViewModel.chatSessions.size) {
-        val sessionId = pendingOpenChatSessionId ?: return@LaunchedEffect
-        // History may still be loading after a cold start; wait for it before giving up on the id.
-        if (chatViewModel.chatSessions.none { it.id == sessionId }) {
-            if (chatViewModel.chatSessions.isEmpty()) return@LaunchedEffect
-        } else {
-            openTextSessionFromUi(sessionId)
-        }
-        mainViewModel.consumePendingOpenChatSession()
-    }
-    LaunchedEffect(pendingSharedChat) {
-        val incoming = pendingSharedChat ?: return@LaunchedEffect
-        when (val decision = com.shounak.localmeshai.data.ChatShareRouter.route(
-            payload = incoming,
-            textSessions = chatViewModel.chatSessions,
-            visionSessions = visionViewModel.imageChatSessions
-        )) {
-            is com.shounak.localmeshai.data.ChatShareRouteDecision.OpenExisting -> {
-                if (decision.kind == com.shounak.localmeshai.data.ChatKind.Text) {
-                    openTextSessionFromUi(decision.sessionId)
-                } else {
-                    openVisionSessionFromUi(decision.sessionId)
-                }
-                Toast.makeText(context, "Opened existing local chat", Toast.LENGTH_SHORT).show()
-            }
-            is com.shounak.localmeshai.data.ChatShareRouteDecision.PromptImport -> {
-                pendingImportPayload = decision.payload
-            }
-        }
-        mainViewModel.consumePendingSharedChat()
-    }
+    IncomingChatEffects(
+        pendingSharedChat = pendingSharedChat,
+        mainViewModel = mainViewModel,
+        chatViewModel = chatViewModel,
+        visionViewModel = visionViewModel,
+        onOpenText = ::openTextSessionFromUi,
+        onOpenVision = ::openVisionSessionFromUi,
+        onPromptImport = { pendingImportPayload = it }
+    )
     val composerCoordsHolder = remember {
         object {
             var root: LayoutCoordinates? = null
@@ -1692,16 +1669,8 @@ fun ChatScreen(
                                             val activeSd = selectedSdModel ?: installedSdModels.firstOrNull { m ->
                                                 message.imageModelName?.contains(m.name, ignoreCase = true) == true
                                             } ?: if (installedT2iModels.isEmpty() && activeBonsai == null) installedSdModels.firstOrNull() else null
-                                            val regenSelectedKind = selectedModel?.let { model ->
-                                                when {
-                                                    com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model) -> com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp
-                                                    com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) -> com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai
-                                                    com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) -> com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i
-                                                    else -> null
-                                                }
-                                            }
                                             val activeOnnx = installedT2iModels.firstOrNull()
-                                                ?.takeIf { com.shounak.localmeshai.ai.image.imageFallbackAllowed(regenSelectedKind, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i) }
+                                                ?.takeIf { canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i) }
                                             when {
                                                 activeSd != null -> {
                                                     val bundleForRegen = mainViewModel.availableModels.firstOrNull { it.id == activeSd.id }?.bundle
@@ -2366,19 +2335,6 @@ fun ChatScreen(
                                 com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(selectedModel) ||
                                 com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(selectedModel)
                             )
-                        // The engine that owns the selected model. A selected image model must never be handed to
-                        // another engine (an SDXL GGUF falling through to MiniT2I) when its own engine can't resolve it.
-                        val selectedImageKind: com.shounak.localmeshai.ai.image.ImageBackendKind? = selectedModel?.let { model ->
-                            when {
-                                com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model) ->
-                                    com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp
-                                com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ->
-                                    com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai
-                                com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ->
-                                    com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i
-                                else -> null
-                            }
-                        }
                         val effectiveImageGenSubmit = !effectiveSupportsAttachments && (
                             selectedT2iModel != null ||
                                 selectedBonsaiModel != null ||
@@ -2570,7 +2526,7 @@ fun ChatScreen(
                                         Toast.makeText(context, "Enter an image description to generate.", Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
-                                    val sdToRun = activeSdComposerModel ?: if (com.shounak.localmeshai.ai.image.imageFallbackAllowed(selectedImageKind, com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp) &&
+                                    val sdToRun = activeSdComposerModel ?: if (canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp) &&
                                         selectedT2iModel == null && activeBonsaiComposerModel == null && installedT2iModels.isEmpty() && installedBonsaiModels.isEmpty()) installedSdModels.firstOrNull() else null
                                     if (sdToRun != null) {
                                         val parsedSeed = sdSeedInput.trim().toLongOrNull()
@@ -2595,7 +2551,7 @@ fun ChatScreen(
                                         }
                                         return@send
                                     }
-                                    val bonsaiToRun = activeBonsaiComposerModel ?: if (com.shounak.localmeshai.ai.image.imageFallbackAllowed(selectedImageKind, com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai) &&
+                                    val bonsaiToRun = activeBonsaiComposerModel ?: if (canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai) &&
                                         selectedT2iModel == null && installedT2iModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
                                     if (bonsaiToRun != null) {
                                         val parsedSeed = bonsaiSeedInput.trim().toLongOrNull()
@@ -2619,16 +2575,10 @@ fun ChatScreen(
                                         ?: selectedModel?.takeIf { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) }
                                             ?.let { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.resolveInstalled(it) }
                                         ?: installedT2iModels.firstOrNull().takeIf {
-                                            com.shounak.localmeshai.ai.image.imageFallbackAllowed(selectedImageKind, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i)
+                                            canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i)
                                         }
                                     if (t2iModel == null) {
-                                        val msg = if (selectedModel != null && com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(selectedModel)) {
-                                            "MiniT2I model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete."
-                                        } else if (selectedImageKind != null) {
-                                            "The selected image model isn't ready: its files are missing or incomplete. Check it in Model Manager."
-                                        } else {
-                                            "Download an image generation model in Model Manager first."
-                                        }
+                                        val msg = missingImageModelMessage(selectedModel)
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
@@ -2895,10 +2845,9 @@ fun ChatScreen(
         }
     }
 
-        val draftSessionIds by chatViewModel.sessionIdsWithDrafts.collectAsState()
         ChatHistoryDrawer(
             visible = showHistory,
-            draftSessionIds = draftSessionIds,
+            draftSessionIdsFlow = chatViewModel.sessionIdsWithDrafts,
             textSessions = chatViewModel.chatSessions,
             visionSessions = visionViewModel.imageChatSessions,
             currentTextSessionId = currentSessionId ?: pendingSessionId,
@@ -2995,6 +2944,77 @@ fun ChatScreen(
             onGoToModels = onGoToModels,
             onRequestAudioPermission = { voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
         )
+    }
+}
+
+// These live outside ChatScreen on purpose: that composable is at the JVM's 64 KB method limit.
+
+private fun imageBackendKindOf(model: ModelInfo?): com.shounak.localmeshai.ai.image.ImageBackendKind? = when {
+    model == null -> null
+    com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp
+    com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai
+    com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i
+    else -> null
+}
+
+/** A selected image model is never handed to another engine (an SDXL GGUF falling through to MiniT2I). */
+private fun canFallBackTo(selectedModel: ModelInfo?, candidate: com.shounak.localmeshai.ai.image.ImageBackendKind): Boolean =
+    com.shounak.localmeshai.ai.image.imageFallbackAllowed(imageBackendKindOf(selectedModel), candidate)
+
+private fun missingImageModelMessage(selectedModel: ModelInfo?): String = when (imageBackendKindOf(selectedModel)) {
+    com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i ->
+        "MiniT2I model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete."
+    null -> "Download an image generation model in Model Manager first."
+    else -> "The selected image model isn't ready: its files are missing or incomplete. Check it in Model Manager."
+}
+
+/** Opens the chat asked for by a tapped notification or an incoming shared-chat link. */
+@Composable
+private fun IncomingChatEffects(
+    pendingSharedChat: com.shounak.localmeshai.data.SharedChatPayload?,
+    mainViewModel: MainViewModel,
+    chatViewModel: ChatViewModel,
+    visionViewModel: VisionViewModel,
+    onOpenText: (String) -> Unit,
+    onOpenVision: (String) -> Unit,
+    onPromptImport: (com.shounak.localmeshai.data.SharedChatPayload) -> Unit
+) {
+    val context = LocalContext.current
+    val pendingOpenChatSessionId by mainViewModel.pendingOpenChatSessionId.collectAsState()
+    LaunchedEffect(pendingOpenChatSessionId, chatViewModel.chatSessions.size) {
+        val sessionId = pendingOpenChatSessionId ?: return@LaunchedEffect
+        // History may still be loading after a cold start; wait for it before giving up on the id.
+        if (chatViewModel.chatSessions.none { it.id == sessionId }) {
+            if (chatViewModel.chatSessions.isEmpty()) return@LaunchedEffect
+        } else {
+            onOpenText(sessionId)
+        }
+        mainViewModel.consumePendingOpenChatSession()
+    }
+
+    LaunchedEffect(pendingSharedChat) {
+        val incoming = pendingSharedChat ?: return@LaunchedEffect
+        when (val decision = com.shounak.localmeshai.data.ChatShareRouter.route(
+            payload = incoming,
+            textSessions = chatViewModel.chatSessions,
+            visionSessions = visionViewModel.imageChatSessions
+        )) {
+            is com.shounak.localmeshai.data.ChatShareRouteDecision.OpenExisting -> {
+                if (decision.kind == com.shounak.localmeshai.data.ChatKind.Text) {
+                    onOpenText(decision.sessionId)
+                } else {
+                    onOpenVision(decision.sessionId)
+                }
+                Toast.makeText(context, "Opened existing local chat", Toast.LENGTH_SHORT).show()
+            }
+            is com.shounak.localmeshai.data.ChatShareRouteDecision.PromptImport -> {
+                onPromptImport(decision.payload)
+            }
+        }
+        mainViewModel.consumePendingSharedChat()
     }
 }
 
@@ -8059,8 +8079,9 @@ internal fun ChatHistoryDrawer(
     onDeleteTextSessions: ((List<String>) -> Unit)? = null,
     onDeleteVisionSessions: ((List<String>) -> Unit)? = null,
     /** Text chats holding an unsent draft; each gets a pencil in the list. */
-    draftSessionIds: Set<String> = emptySet()
+    draftSessionIdsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null
 ) {
+    val draftSessionIds = draftSessionIdsFlow?.collectAsState()?.value.orEmpty()
     val historyPreferences = com.shounak.localmeshai.features.WorkspacePreferences.get(LocalContext.current)
     val metadataRevision by historyPreferences.revision.collectAsState()
     var historyQuery by rememberSaveable { mutableStateOf("") }
