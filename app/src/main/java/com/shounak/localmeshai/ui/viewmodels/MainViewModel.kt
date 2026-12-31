@@ -255,6 +255,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resetHfResolution()
     }
 
+    /** One level up from the search results list: back to the empty search form. */
+    fun clearHfSearchResults() {
+        hfSearchJob?.cancel()
+        hfSearchJob = null
+        _hfSearchResults.value = emptyList()
+        _hfSearchError.value = null
+        _isHfSearching.value = false
+    }
+
     fun updateDirectName(name: String) {
         _directName.value = name
     }
@@ -1420,6 +1429,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumePendingSharedChat() {
         _pendingSharedChat.value = null
+    }
+
+    private val _pendingOpenChatSessionId = MutableStateFlow<String?>(null)
+    /** A chat the user asked to open by tapping a "Response ready" notification. */
+    val pendingOpenChatSessionId = _pendingOpenChatSessionId.asStateFlow()
+
+    fun openChatFromNotification(sessionId: String) {
+        if (sessionId.isNotBlank()) _pendingOpenChatSessionId.value = sessionId
+    }
+
+    fun consumePendingOpenChatSession() {
+        _pendingOpenChatSessionId.value = null
     }
 
     fun reportShareLinkError(message: String) {
