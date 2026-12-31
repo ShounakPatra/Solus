@@ -201,4 +201,32 @@ class ChatDraftStoreTest {
         coordinator.clearSession("text-9")
         assertEquals(null, coordinator.peekLastRestorableTarget())
     }
+
+    @Test
+    fun reportsChatsWithUnsentDraftsAndIgnoresBlankOnes() {
+        val prefs = FeatureTestPreferences()
+        val store = ChatDraftStore(prefs)
+        val coordinator = ChatDraftCoordinator(store)
+
+        coordinator.loadFor("chat-a")
+        coordinator.persist("half written")
+        coordinator.loadFor("chat-b")
+        coordinator.persist("   \n ")
+        coordinator.loadFor(null)
+        coordinator.persist("new chat draft")
+
+        // Only saved chats with real text get the pencil: not whitespace-only drafts, not the unsaved new chat.
+        assertEquals(setOf("chat-a"), coordinator.sessionIdsWithDrafts())
+
+        coordinator.clearSession("chat-a")
+        assertTrue(coordinator.sessionIdsWithDrafts().isEmpty())
+    }
+
+    @Test
+    fun temporaryChatsNeverShowDraftIndicators() {
+        val prefs = FeatureTestPreferences()
+        val store = ChatDraftStore(prefs)
+        ChatDraftCoordinator(store).apply { loadFor("chat-a"); persist("typed") }
+        assertTrue(ChatDraftCoordinator(store) { true }.sessionIdsWithDrafts().isEmpty())
+    }
 }

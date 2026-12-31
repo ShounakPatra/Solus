@@ -278,6 +278,10 @@ class MainActivity : ComponentActivity() {
             mainViewModel.checkForUpdates(silent = false, openDialog = true)
             intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT)
         }
+        intent.getStringExtra(com.shounak.localmeshai.services.ResponseReadyNotifier.EXTRA_OPEN_CHAT_SESSION_ID)?.let { sessionId ->
+            intent.removeExtra(com.shounak.localmeshai.services.ResponseReadyNotifier.EXTRA_OPEN_CHAT_SESSION_ID)
+            mainViewModel.openChatFromNotification(sessionId)
+        }
         val action = intent.action
         if (action == Intent.ACTION_VIEW || action == Intent.ACTION_SEND) {
             val uri = extractIncomingUri(intent, action) ?: return

@@ -109,7 +109,7 @@ class InferenceResponseController(
 
     private fun cleanStreamingAnswer(text: String): String {
         val cleaned = ModelOutputSanitizer.cleanAssistantText(text, rawUserText)
-        return if (isFinished) cleaned else ModelOutputSanitizer.holdIncompleteDateTimePlaceholder(cleaned)
+        return if (isFinished) cleaned else ModelOutputSanitizer.holdIncompleteSpecialToken(ModelOutputSanitizer.holdIncompleteDateTimePlaceholder(cleaned))
     }
 
     fun snapshot(revision: Int = 0): StructuredResponseSnapshot = synchronized(lock) {
