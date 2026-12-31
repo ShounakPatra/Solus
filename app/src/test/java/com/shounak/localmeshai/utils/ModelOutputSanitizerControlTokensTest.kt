@@ -21,7 +21,7 @@ class ModelOutputSanitizerControlTokensTest {
     @Test
     fun partialControlTokenIsHeldBackWhileStreaming() {
         assertEquals("Hello", ModelOutputSanitizer.holdIncompleteSpecialToken("Hello<|pyth"))
-        assertEquals("Hello", ModelOutputSanitizer.holdIncompleteSpecialToken("Hello<"))
+        assertEquals("Hello<", ModelOutputSanitizer.holdIncompleteSpecialToken("Hello<"))
         assertEquals("a <b", ModelOutputSanitizer.holdIncompleteSpecialToken("a <b"))
         assertEquals("1 < 2 done", ModelOutputSanitizer.holdIncompleteSpecialToken("1 < 2 done"))
     }

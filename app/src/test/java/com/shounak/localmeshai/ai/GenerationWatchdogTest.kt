@@ -28,9 +28,9 @@ class GenerationWatchdogTest {
         now = 1_800
         assertFalse(watchdog.isStalled())
         watchdog.touch(isOutput = true)
-        now = 2_100
+        now = 1_950
         assertFalse(watchdog.isStalled())
-        now = 2_300
+        now = 2_100
         assertTrue("after output the shorter limit applies", watchdog.isStalled())
     }
 }

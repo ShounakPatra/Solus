@@ -74,8 +74,9 @@ object ModelOutputSanitizer {
     fun holdIncompleteSpecialToken(text: String): String {
         if (!text.contains('<')) return text
         val match = incompleteSpecialTokenTailRegex.find(text) ?: return text
-        // Only hold something that can still become a "<|...|>" token; a plain "<tag" or "a < b" stays.
-        if (!match.value.startsWith("<|") && match.value != "<") return text
+        // Only hold something that already looks like a "<|...|>" token. A reply that ends in a
+        // literal "<" must survive: structured answers are stored as held, not recomputed at the end.
+        if (!match.value.startsWith("<|")) return text
         return text.substring(0, match.range.first)
     }
 
