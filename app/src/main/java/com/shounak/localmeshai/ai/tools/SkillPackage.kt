@@ -21,7 +21,7 @@ data class SkillPackage(val info: SkillPackageInfo, val instructions: String,
     val resources: List<String>, val scripts: List<String>, val libraries: List<String> = emptyList())
 
 /**
- * Anthropic-style SKILL.md packages: a folder or .zip with `SKILL.md` (front matter + instructions), optional text
+ * SKILL.md packages: a folder or .zip with `SKILL.md` (front matter + instructions), optional text
  * resources, optional JavaScript files under `scripts/` (run with run_skill_script) and optional JavaScript
  * libraries under `lib/` (one level, `lib/<file>.js`). A library is a CommonJS style module that assigns its API to
  * `module.exports`; run_javascript imports it as `skill-name/lib/<file>.js` and the code loads it with
