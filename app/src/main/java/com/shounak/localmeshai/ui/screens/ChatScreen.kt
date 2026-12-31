@@ -817,15 +817,27 @@ fun ChatScreen(
         }
     }
 
-    IncomingChatEffects(
-        pendingSharedChat = pendingSharedChat,
-        mainViewModel = mainViewModel,
-        chatViewModel = chatViewModel,
-        visionViewModel = visionViewModel,
-        onOpenText = ::openTextSessionFromUi,
-        onOpenVision = ::openVisionSessionFromUi,
-        onPromptImport = { pendingImportPayload = it }
-    )
+    LaunchedEffect(pendingSharedChat) {
+        val incoming = pendingSharedChat ?: return@LaunchedEffect
+        when (val decision = com.shounak.localmeshai.data.ChatShareRouter.route(
+            payload = incoming,
+            textSessions = chatViewModel.chatSessions,
+            visionSessions = visionViewModel.imageChatSessions
+        )) {
+            is com.shounak.localmeshai.data.ChatShareRouteDecision.OpenExisting -> {
+                if (decision.kind == com.shounak.localmeshai.data.ChatKind.Text) {
+                    openTextSessionFromUi(decision.sessionId)
+                } else {
+                    openVisionSessionFromUi(decision.sessionId)
+                }
+                Toast.makeText(context, "Opened existing local chat", Toast.LENGTH_SHORT).show()
+            }
+            is com.shounak.localmeshai.data.ChatShareRouteDecision.PromptImport -> {
+                pendingImportPayload = decision.payload
+            }
+        }
+        mainViewModel.consumePendingSharedChat()
+    }
     val composerCoordsHolder = remember {
         object {
             var root: LayoutCoordinates? = null
@@ -2845,74 +2857,26 @@ fun ChatScreen(
         }
     }
 
-        ChatHistoryDrawer(
+        ChatHistoryHost(
             visible = showHistory,
-            draftSessionIdsFlow = chatViewModel.sessionIdsWithDrafts,
-            textSessions = chatViewModel.chatSessions,
-            visionSessions = visionViewModel.imageChatSessions,
             currentTextSessionId = currentSessionId ?: pendingSessionId,
             currentVisionSessionId = visionCurrentSessionId,
             isVisionModeActive = effectiveSupportsAttachments,
+            selectedModelName = selectedModel?.cleanDisplayName,
+            chatViewModel = chatViewModel,
+            visionViewModel = visionViewModel,
+            mainViewModel = mainViewModel,
+            hazeState = hazeState,
             onSelectTextSession = ::openTextSessionFromUi,
             onSelectVisionSession = ::openVisionSessionFromUi,
-            onShareTextSession = { session ->
-                activeShareSnapshot = com.shounak.localmeshai.features.ShareableChatSnapshot(
-                    sessionId = session.id,
-                    title = workspacePreferences.title("text", session.id, session.title),
-                    modelName = selectedModel?.cleanDisplayName,
-                    messages = session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) },
-                    hasMediaOrAttachments = session.messages.any { !it.imagePath.isNullOrBlank() || !it.documentPath.isNullOrBlank() }
-                )
-            },
-            onShareVisionSession = { session ->
-                val msgs = if (session.messages.isNotEmpty()) {
-                    session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) }
-                } else {
-                    listOfNotNull(
-                        session.question.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(true, it) },
-                        session.answer.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(false, it) }
-                    )
-                }
-                val hasMedia = !session.imagePath.isNullOrBlank() || !session.audioPath.isNullOrBlank() ||
-                    session.messages.any { !it.imagePath.isNullOrBlank() || it.bitmap != null || !it.documentPath.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
-                activeShareSnapshot = com.shounak.localmeshai.features.ShareableChatSnapshot(
-                    sessionId = session.id,
-                    title = workspacePreferences.title("vision", session.id, session.title),
-                    modelName = selectedModel?.cleanDisplayName,
-                    messages = msgs,
-                    hasMediaOrAttachments = hasMedia
-                )
-            },
+            onShare = { activeShareSnapshot = it },
             onNewChat = {
                 startFreshChat()
                 showHistory = false
             },
-            onDeleteTextSession = chatViewModel::deleteChatSession,
-            onDeleteVisionSession = { sessionId ->
-                val wasActive = visionCurrentSessionId == sessionId
-                chatViewModel.clearSessionDraft("vision:$sessionId")
-                if (wasActive) {
-                    activeHistoryChatType = null
-                    chatViewModel.clearDraftContextIfActive("vision:$sessionId")
-                }
-                visionViewModel.deleteChatSession(sessionId)
-            },
-            onDeleteTextSessions = chatViewModel::deleteChatSessions,
-            onDeleteVisionSessions = { sessionIds ->
-                val distinctIds = sessionIds.distinct()
-                distinctIds.forEach { sessionId ->
-                    chatViewModel.clearSessionDraft("vision:$sessionId")
-                    if (visionCurrentSessionId == sessionId) {
-                        activeHistoryChatType = null
-                        chatViewModel.clearDraftContextIfActive("vision:$sessionId")
-                    }
-                }
-                visionViewModel.deleteChatSessions(distinctIds)
-            },
+            onActiveVisionChatDeleted = { activeHistoryChatType = null },
             onClearAll = { showClearConfirm = true },
             onDismiss = { showHistory = false },
-            hazeState = hazeState,
-            onSettings = { mainViewModel.openSettings(false) },
             onGoToModels = onGoToModels,
             onOpenKnowledgeBase = { showKnowledgeBase = true }
         )
@@ -2971,18 +2935,30 @@ private fun missingImageModelMessage(selectedModel: ModelInfo?): String = when (
     else -> "The selected image model isn't ready: its files are missing or incomplete. Check it in Model Manager."
 }
 
-/** Opens the chat asked for by a tapped notification or an incoming shared-chat link. */
 @Composable
-private fun IncomingChatEffects(
-    pendingSharedChat: com.shounak.localmeshai.data.SharedChatPayload?,
-    mainViewModel: MainViewModel,
+private fun ChatHistoryHost(
+    visible: Boolean,
+    currentTextSessionId: String?,
+    currentVisionSessionId: String?,
+    isVisionModeActive: Boolean,
+    selectedModelName: String?,
     chatViewModel: ChatViewModel,
     visionViewModel: VisionViewModel,
-    onOpenText: (String) -> Unit,
-    onOpenVision: (String) -> Unit,
-    onPromptImport: (com.shounak.localmeshai.data.SharedChatPayload) -> Unit
+    mainViewModel: MainViewModel,
+    hazeState: HazeState,
+    onSelectTextSession: (String) -> Unit,
+    onSelectVisionSession: (String) -> Unit,
+    onShare: (com.shounak.localmeshai.features.ShareableChatSnapshot) -> Unit,
+    onNewChat: () -> Unit,
+    onActiveVisionChatDeleted: () -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+    onGoToModels: (() -> Unit)?,
+    onOpenKnowledgeBase: () -> Unit
 ) {
-    val context = LocalContext.current
+    val workspacePreferences = com.shounak.localmeshai.features.WorkspacePreferences.get(LocalContext.current)
+
+    // A tapped "Response ready" notification opens its chat.
     val pendingOpenChatSessionId by mainViewModel.pendingOpenChatSessionId.collectAsState()
     LaunchedEffect(pendingOpenChatSessionId, chatViewModel.chatSessions.size) {
         val sessionId = pendingOpenChatSessionId ?: return@LaunchedEffect
@@ -2990,32 +2966,79 @@ private fun IncomingChatEffects(
         if (chatViewModel.chatSessions.none { it.id == sessionId }) {
             if (chatViewModel.chatSessions.isEmpty()) return@LaunchedEffect
         } else {
-            onOpenText(sessionId)
+            onSelectTextSession(sessionId)
         }
         mainViewModel.consumePendingOpenChatSession()
     }
 
-    LaunchedEffect(pendingSharedChat) {
-        val incoming = pendingSharedChat ?: return@LaunchedEffect
-        when (val decision = com.shounak.localmeshai.data.ChatShareRouter.route(
-            payload = incoming,
-            textSessions = chatViewModel.chatSessions,
-            visionSessions = visionViewModel.imageChatSessions
-        )) {
-            is com.shounak.localmeshai.data.ChatShareRouteDecision.OpenExisting -> {
-                if (decision.kind == com.shounak.localmeshai.data.ChatKind.Text) {
-                    onOpenText(decision.sessionId)
-                } else {
-                    onOpenVision(decision.sessionId)
+    ChatHistoryDrawer(
+        visible = visible,
+        draftSessionIdsFlow = chatViewModel.sessionIdsWithDrafts,
+        textSessions = chatViewModel.chatSessions,
+        visionSessions = visionViewModel.imageChatSessions,
+        currentTextSessionId = currentTextSessionId,
+        currentVisionSessionId = currentVisionSessionId,
+        isVisionModeActive = isVisionModeActive,
+        onSelectTextSession = onSelectTextSession,
+        onSelectVisionSession = onSelectVisionSession,
+        onShareTextSession = { session ->
+            onShare(com.shounak.localmeshai.features.ShareableChatSnapshot(
+                sessionId = session.id,
+                title = workspacePreferences.title("text", session.id, session.title),
+                modelName = selectedModelName,
+                messages = session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) },
+                hasMediaOrAttachments = session.messages.any { !it.imagePath.isNullOrBlank() || !it.documentPath.isNullOrBlank() }
+            ))
+        },
+        onShareVisionSession = { session ->
+            val msgs = if (session.messages.isNotEmpty()) {
+                session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) }
+            } else {
+                listOfNotNull(
+                    session.question.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(true, it) },
+                    session.answer.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(false, it) }
+                )
+            }
+            val hasMedia = !session.imagePath.isNullOrBlank() || !session.audioPath.isNullOrBlank() ||
+                session.messages.any { !it.imagePath.isNullOrBlank() || it.bitmap != null || !it.documentPath.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
+            onShare(com.shounak.localmeshai.features.ShareableChatSnapshot(
+                sessionId = session.id,
+                title = workspacePreferences.title("vision", session.id, session.title),
+                modelName = selectedModelName,
+                messages = msgs,
+                hasMediaOrAttachments = hasMedia
+            ))
+        },
+        onNewChat = onNewChat,
+        onDeleteTextSession = chatViewModel::deleteChatSession,
+        onDeleteVisionSession = { sessionId ->
+            val wasActive = currentVisionSessionId == sessionId
+            chatViewModel.clearSessionDraft("vision:$sessionId")
+            if (wasActive) {
+                onActiveVisionChatDeleted()
+                chatViewModel.clearDraftContextIfActive("vision:$sessionId")
+            }
+            visionViewModel.deleteChatSession(sessionId)
+        },
+        onDeleteTextSessions = chatViewModel::deleteChatSessions,
+        onDeleteVisionSessions = { sessionIds ->
+            val distinctIds = sessionIds.distinct()
+            distinctIds.forEach { sessionId ->
+                chatViewModel.clearSessionDraft("vision:$sessionId")
+                if (currentVisionSessionId == sessionId) {
+                    onActiveVisionChatDeleted()
+                    chatViewModel.clearDraftContextIfActive("vision:$sessionId")
                 }
-                Toast.makeText(context, "Opened existing local chat", Toast.LENGTH_SHORT).show()
             }
-            is com.shounak.localmeshai.data.ChatShareRouteDecision.PromptImport -> {
-                onPromptImport(decision.payload)
-            }
-        }
-        mainViewModel.consumePendingSharedChat()
-    }
+            visionViewModel.deleteChatSessions(distinctIds)
+        },
+        onClearAll = onClearAll,
+        onDismiss = onDismiss,
+        hazeState = hazeState,
+        onSettings = { mainViewModel.openSettings(false) },
+        onGoToModels = onGoToModels,
+        onOpenKnowledgeBase = onOpenKnowledgeBase
+    )
 }
 
 @Composable
