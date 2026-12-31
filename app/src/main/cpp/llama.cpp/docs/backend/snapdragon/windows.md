@@ -8,7 +8,7 @@ Native Windows 11 arm64 builds have the following tool dependencies:
   - UCRT and Driver Kit
 - LLVM core libraries and Clang compiler (winget)
 - CMake, Git, Python (winget)
-- Hexagon SDK Community Edition 6.6 or later (see below)
+- Hexagon SDK Community Edition and Tools versions selected by the local ggml toolchain manifest (see below)
 - OpenCL SDK 2.3 or later (see below)
 
 Note: The rest of the **Windows** build process assumes that you're running natively in Powershell.
@@ -34,8 +34,18 @@ The recommended method is `setup-sdk.py`:
 ```
 
 It installs the selected SDKs under `C:\Qualcomm` and sets their corresponding environment variables for the current user. Start a new terminal after it completes; native Windows builds check all SDK paths before CMake runs.
+The Hexagon default comes from `ggml/src/ggml-hexagon/toolchain.json`, not from a newer upstream checkout. `HEXAGON_TOOLS_ROOT` can also be discovered from the installed SDK's metadata. Inspect or validate the profile with:
 
-Select the SDKs to install with `--hexagon` and `--opencl`; use both to prepare a dual-backend build. To select a different available version, pass it to the SDK option, for example `--hexagon 6.4.0.2`. SDK versions install side by side, so you can switch versions without deleting an existing installation. Use `--force` to reinstall the selected SDKs. Use a new CMake build directory after each switch because CMake caches the SDK paths.
+```powershell
+python ggml\src\ggml-hexagon\toolchain.py show
+python ggml\src\ggml-hexagon\toolchain.py validate --target windows
+```
+
+Select the SDKs to install with `--hexagon` and `--opencl`; use both to prepare a dual-backend build. An explicit Hexagon version must remain compatible with the local ggml manifest. SDK versions install side by side, so you can switch versions without deleting an existing installation. Use `--force` to reinstall the selected SDKs. Use a new CMake build directory after each switch because CMake caches the SDK paths. `build.py --target windows --hex-only` validates only the Hexagon SDK and disables OpenCL.
+
+The standard Snapdragon preset enables both backends. For a full Hexagon-only application build, configure that preset with `-DGGML_OPENCL=OFF`, then build all targets before installing. `--hex-only` builds only the backend and skeleton targets. For an OpenCL-only application build, use `build.py --target windows --opencl-only`, or configure with `-DGGML_HEXAGON=OFF -DGGML_OPENCL=ON`. OpenCL-only builds validate only the OpenCL SDK and do not consume the Hexagon manifest. Use separate build directories for each configuration.
+
+`--stub` builds the Hexagon host backend without the Hexagon SDK or manifest validation. OpenCL SDK validation still applies when OpenCL is selected. Combine `--stub --hex-only` to build only the stub backend without either SDK.
 
 Either use the trimmed down version (optimized for CI) from
 
@@ -54,15 +64,15 @@ c:\Qualcomm\OpenCL_SDK\2.3.2
 
 Either use the trimmed down version (optimized for CI) from
 
-    https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v6.6.0.0/hexagon-sdk-v6.6.0.0-arm64-wos.tar.xz
+    https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v6.7.0.0/hexagon-sdk-v6.7.0.0-arm64-wos.tar.xz
 
 Or download the complete official version from
 
-    https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.6.0.0
+    https://softwarecenter.qualcomm.com/catalog/item/Hexagon_SDK?version=6.7.0.0
 
 Unzip/untar the archive into
 ```
-c:\Qualcomm\Hexagon_SDK\6.6.0.0
+c:\Qualcomm\Hexagon_SDK\6.7.0.0
 ```
 
 ## Install the latest Adreno GPU driver
@@ -150,8 +160,8 @@ The overall Hexagon backend build procedure for Windows on Snapdragon is the sam
 However, additional settings are required for generating and signing HTP Ops libraries.
 ```
 > $env:OPENCL_SDK_ROOT="C:\Qualcomm\OpenCL_SDK\2.3.2"
-> $env:HEXAGON_SDK_ROOT="C:\Qualcomm\Hexagon_SDK\6.6.0.0"
-> $env:HEXAGON_TOOLS_ROOT="C:\Qualcomm\Hexagon_SDK\6.6.0.0\tools\HEXAGON_Tools\19.0.07"
+> $env:HEXAGON_SDK_ROOT="C:\Qualcomm\Hexagon_SDK\6.7.0.0"
+> $env:HEXAGON_TOOLS_ROOT="C:\Qualcomm\Hexagon_SDK\6.7.0.0\tools\HEXAGON_Tools\21.0.04"
 > $env:HEXAGON_HTP_CERT="c:\Users\MyUsers\Certs\ggml-htp-v1.pfx"
 > $env:WINDOWS_SDK_BIN="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0"
 
