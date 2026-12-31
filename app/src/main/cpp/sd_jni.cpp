@@ -503,8 +503,15 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeGenerate(
 
     if (gen_status != SD_STATUS_OK || result == nullptr || sd_result_get_image_count(result) == 0) {
         const char* native_err = sd_get_last_error();
-        std::string msg = "Image generation failed: " +
-                          std::string(native_err && *native_err ? native_err : "unknown error");
+        std::string detail;
+        if (native_err && *native_err) {
+            detail = native_err;
+        } else {
+            // The library gave no text: say what it did return so the failure is still diagnosable.
+            detail = "stable-diffusion.cpp returned status " + std::to_string(static_cast<int>(gen_status)) +
+                     (result == nullptr ? " with no result" : " with an empty result");
+        }
+        std::string msg = "Image generation failed: " + detail;
         SD_LOGE("%s", msg.c_str());
         set_last_error(msg);
         if (result != nullptr) {
