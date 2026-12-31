@@ -75,6 +75,7 @@ data class AppSettingsData(
     val enabledSkillPackages: String = "",
     // USB serial, USB drive (SAF) and Bluetooth LE tools; every call still shows a permission card
     val enableHardwareTools: Boolean = false,
+    val enableSelfLearning: Boolean = false,
     // Starter profile chosen at first launch: "" = not asked yet, "none" = skipped, otherwise the pack id
     val starterProfileId: String = ""
 )
@@ -181,6 +182,7 @@ class AppSettings internal constructor(
             approvedMcpTools = prefs.getStringSet(KEY_APPROVED_MCP_TOOLS, emptySet())?.toSet().orEmpty(),
             askBeforeSensitiveTools = prefs.getBoolean(KEY_ASK_BEFORE_SENSITIVE_TOOLS, true),
             enableHardwareTools = prefs.getBoolean(KEY_ENABLE_HARDWARE_TOOLS, false),
+            enableSelfLearning = prefs.getBoolean(KEY_ENABLE_SELF_LEARNING, false),
             starterProfileId = (prefs.getString(KEY_STARTER_PROFILE_ID, "") ?: "").takeIf { it.length <= 32 }.orEmpty(),
             enabledSkillPackages = com.shounak.localmeshai.ai.tools.SkillPackageFormat.encodeEnabled(
                 com.shounak.localmeshai.ai.tools.SkillPackageFormat.parseEnabled(prefs.getString(KEY_ENABLED_SKILL_PACKAGES, "") ?: ""))
@@ -278,6 +280,7 @@ class AppSettings internal constructor(
         if (updated.enabledSkillPackages != previous.enabledSkillPackages) { editor.putString(KEY_ENABLED_SKILL_PACKAGES, updated.enabledSkillPackages); dirty = true }
         if (updated.askBeforeSensitiveTools != previous.askBeforeSensitiveTools) { editor.putBoolean(KEY_ASK_BEFORE_SENSITIVE_TOOLS, updated.askBeforeSensitiveTools); dirty = true }
         if (updated.enableHardwareTools != previous.enableHardwareTools) { editor.putBoolean(KEY_ENABLE_HARDWARE_TOOLS, updated.enableHardwareTools); dirty = true }
+        if (updated.enableSelfLearning != previous.enableSelfLearning) { editor.putBoolean(KEY_ENABLE_SELF_LEARNING, updated.enableSelfLearning); dirty = true }
         if (updated.starterProfileId != previous.starterProfileId) { editor.putString(KEY_STARTER_PROFILE_ID, updated.starterProfileId.take(32)); dirty = true }
         if (updated.enableRag != previous.enableRag) { editor.putBoolean(KEY_ENABLE_RAG, updated.enableRag); dirty = true }
         if (updated.enableVlmEnhancedRag != previous.enableVlmEnhancedRag) { editor.putBoolean(KEY_ENABLE_VLM_ENHANCED_RAG, updated.enableVlmEnhancedRag); dirty = true }
@@ -459,6 +462,7 @@ class AppSettings internal constructor(
         private const val KEY_APPROVED_MCP_TOOLS = "approved_mcp_tools"
         private const val KEY_ASK_BEFORE_SENSITIVE_TOOLS = "ask_before_sensitive_tools"
         private const val KEY_ENABLE_HARDWARE_TOOLS = "enable_hardware_tools"
+        private const val KEY_ENABLE_SELF_LEARNING = "enable_self_learning"
         private const val KEY_STARTER_PROFILE_ID = "starter_profile_id"
 
         const val DEFAULT_TEMPERATURE = 0.7f
