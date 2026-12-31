@@ -8,12 +8,12 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
 class AppSettingsAutoUnloadRegressionTest {
-    @Test fun warmupDefaultsOnAndTheOffPreferenceSurvivesReload() {
+    @Test fun warmupDefaultsOffAndTheOnPreferenceSurvivesReload() {
         val prefs = createFakePrefs()
         val settings = AppSettings(prefs)
-        assertEquals(true, settings.settings.value.warmupAfterLoading)
-        settings.updateSettings { it.copy(warmupAfterLoading = false) }
-        assertEquals(false, AppSettings(prefs).settings.value.warmupAfterLoading)
+        assertEquals(false, settings.settings.value.warmupAfterLoading)
+        settings.updateSettings { it.copy(warmupAfterLoading = true) }
+        assertEquals(true, AppSettings(prefs).settings.value.warmupAfterLoading)
         assertEquals(5, AppSettings(prefs).settings.value.autoUnloadMinutes)
     }
 

@@ -138,6 +138,7 @@ fun HistoryEntryActions(
     hazeState: HazeState,
     details: ChatDetailsMetadata? = null,
     onShare: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val preferences = WorkspacePreferences.get(LocalContext.current)
@@ -149,21 +150,11 @@ fun HistoryEntryActions(
     var confirmDelete by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
     Box {
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissMenu,
-            modifier = Modifier
-                .widthIn(min = 190.dp)
-                .glassEffect(
-                    hazeState = hazeState,
-                    shape = RoundedCornerShape(16.dp),
-                    tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f),
-                    borderAlpha = 0.45f
-                ),
-            shape = RoundedCornerShape(16.dp),
-            containerColor = Color.Transparent,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
+            hazeState = hazeState,
+            modifier = Modifier.widthIn(min = 190.dp)
         ) {
             DropdownMenuItem(
                 leadingIcon = { Icon(AppIcons.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -180,6 +171,13 @@ fun HistoryEntryActions(
                     rename = true
                 }
             )
+            onSelect?.let { selectAction ->
+                DropdownMenuItem(
+                    leadingIcon = { Icon(AppIcons.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    text = { Text("Select multiple") },
+                    onClick = { onDismissMenu(); selectAction() }
+                )
+            }
             DropdownMenuItem(
                 leadingIcon = { Icon(AppIcons.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                 text = { Text("Chat Details") },

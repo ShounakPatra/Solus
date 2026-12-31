@@ -92,6 +92,7 @@ class WhisperOnnxRecognizer(
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val runMutex = Mutex()
     private val closed = AtomicBoolean(false)
+    private val runOptionsLock = Any()
     private val activeRunOptions = AtomicReference<OrtSession.RunOptions?>(null)
     private val activeCancel = AtomicReference<AtomicBoolean?>(null)
 
@@ -166,8 +167,10 @@ class WhisperOnnxRecognizer(
 
     fun cancelActive() {
         activeCancel.get()?.set(true)
-        activeRunOptions.get()?.let {
-            try { it.setTerminate(true) } catch (_: Throwable) {}
+        synchronized(runOptionsLock) {
+            activeRunOptions.get()?.let {
+                try { it.setTerminate(true) } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -273,7 +276,9 @@ class WhisperOnnxRecognizer(
                 closeQuietly(melTensor)
             }
         } catch (t: Throwable) {
-            if (cancelFlag.get() || t is CancellationException || t.message?.contains("Terminate", ignoreCase = true) == true) {
+            if (cancelFlag.get() || t is CancellationException ||
+                t.message?.contains("exiting due to terminate flag", ignoreCase = true) == true
+            ) {
                 throw CancellationException("Transcription cancelled")
             }
             Log.e(TAG, "Whisper ONNX transcription failed: ${t.message}", t)
@@ -281,8 +286,10 @@ class WhisperOnnxRecognizer(
         } finally {
             com.shounak.localmeshai.utils.NativeBreadcrumbStore.markIdle(context)
             activeCancel.compareAndSet(cancelFlag, null)
-            activeRunOptions.compareAndSet(runOptions, null)
-            closeQuietly(runOptions)
+            synchronized(runOptionsLock) {
+                activeRunOptions.compareAndSet(runOptions, null)
+                closeQuietly(runOptions)
+            }
         }
     }
 

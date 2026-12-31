@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <vector>
 #include <memory>
@@ -45,6 +46,10 @@ public:
 
     void free();
 
+    void request_cancel() { cancel_flag.store(true, std::memory_order_release); }
+    void clear_cancel() { cancel_flag.store(false, std::memory_order_release); }
+    bool is_cancel_requested() const { return cancel_flag.load(std::memory_order_acquire); }
+
     bool is_valid() const { return ctx != nullptr; }
     bool supports_vision() const;
     bool supports_audio() const;
@@ -63,4 +68,5 @@ public:
 
 private:
     mtmd_context * ctx = nullptr;
+    std::atomic<bool> cancel_flag{false};
 };

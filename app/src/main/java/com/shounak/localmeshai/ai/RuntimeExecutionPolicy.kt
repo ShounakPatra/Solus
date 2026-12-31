@@ -51,13 +51,22 @@ data class RuntimeExecutionPolicy(
             totalRamGb: Double,
             isPowerSaveMode: Boolean,
             coreFrequenciesKhz: List<Long> = emptyList(),
-            tunedThreads: Int? = null
+            tunedThreads: Int? = null,
+            userThreadsOverride: Int? = null
         ): RuntimeExecutionPolicy {
             val available = availableProcessors.coerceAtLeast(1)
+            val isLowRam = totalRamGb < LOW_RAM_THRESHOLD_GB
+            val explicitThreads = userThreadsOverride?.takeIf { it > 0 }?.coerceIn(MIN_CPU_THREADS, available)
+            if (explicitThreads != null) {
+                return RuntimeExecutionPolicy(
+                    cpuThreads = explicitThreads,
+                    isPowerSaveMode = isPowerSaveMode,
+                    isLowRam = isLowRam
+                )
+            }
             val topologyThreads = performanceCoreCount(coreFrequenciesKhz)
             val baseThreads = (tunedThreads?.takeIf { it in 1..MAX_CPU_THREADS }
                 ?: topologyThreads ?: minOf(available, 4)).coerceIn(1, minOf(available, MAX_CPU_THREADS))
-            val isLowRam = totalRamGb < LOW_RAM_THRESHOLD_GB
             val effectiveThreads = if (isPowerSaveMode || isLowRam) {
                 minOf(2, baseThreads)
             } else {
@@ -174,24 +183,84 @@ data class RuntimeExecutionPolicy(
          */
         fun threadPreferenceKey(modelId: String): String = "threads_${android.os.Build.FINGERPRINT}_${modelId}"
 
+        fun detectPerformanceCoreCount(): Int {
+            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val frequencies = readCoreMaxFrequenciesKhz()
+            val detected = performanceCoreCount(frequencies.takeIf { it.size >= cores }.orEmpty())
+            return (detected ?: minOf(cores, 4)).coerceIn(MIN_CPU_THREADS, cores)
+        }
+
+        private fun readCoreMaxFrequenciesKhz(): List<Long> =
+            java.io.File("/sys/devices/system/cpu").listFiles().orEmpty()
+                .filter { it.name.matches(Regex("cpu[0-9]+")) }.mapNotNull { cpu ->
+                    runCatching { java.io.File(cpu, "cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
+                }
+
         fun resolve(context: Context, modelId: String? = null): RuntimeExecutionPolicy {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val isPowerSave = powerManager?.isPowerSaveMode == true
             val totalRamGb = DeviceUtils.getTotalRamGB(context)
             val cores = Runtime.getRuntime().availableProcessors()
-            val frequencies = java.io.File("/sys/devices/system/cpu").listFiles().orEmpty()
-                .filter { it.name.matches(Regex("cpu[0-9]+")) }.mapNotNull { cpu ->
-                    runCatching { java.io.File(cpu, "cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
-                }
+            val frequencies = readCoreMaxFrequenciesKhz()
             val speedPrefs = context.getSharedPreferences("runtime_speed", Context.MODE_PRIVATE)
             val tuned = modelId?.takeIf { it.isNotBlank() }?.let { speedPrefs.getInt(threadPreferenceKey(it), 0).takeIf { count -> count > 0 } }
+            val appPrefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            val userOverride = appPrefs.getInt(com.shounak.localmeshai.utils.AppSettings.KEY_CPU_THREADS_OVERRIDE, 0).takeIf { it > 0 }
             return resolve(
                 availableProcessors = cores,
                 totalRamGb = totalRamGb,
                 isPowerSaveMode = isPowerSave,
                 coreFrequenciesKhz = frequencies.takeIf { it.size >= cores }.orEmpty(),
-                tunedThreads = tuned
+                tunedThreads = tuned,
+                userThreadsOverride = userOverride
             )
+        }
+
+        /**
+         * Pure helper resolving batch/prefill thread count.
+         * Matches both IRIDIS and PocketPal by defaulting prefill/batch threads to the
+         * tuned performance-core decode thread count, avoiding slower efficiency cores
+         * (e.g. Cortex-A55) dragging down barrier synchronization during prompt evaluation.
+         * Explicit user overrides (e.g. 4C/8T) are still honored.
+         */
+        fun resolveBatchThreads(
+            availableProcessors: Int,
+            decodeThreads: Int,
+            batchOverride: Int,
+            isPowerSaveMode: Boolean,
+            isLowRam: Boolean
+        ): Int {
+            val cores = availableProcessors.coerceAtLeast(1)
+            if (batchOverride > 0) return batchOverride.coerceIn(MIN_CPU_THREADS, cores)
+            return decodeThreads.coerceIn(MIN_CPU_THREADS, cores)
+        }
+
+        fun resolveBatchThreads(context: Context, decodeThreads: Int): Int {
+            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val isPowerSave = powerManager?.isPowerSaveMode == true
+            val isLowRam = DeviceUtils.getTotalRamGB(context) < LOW_RAM_THRESHOLD_GB
+            val appPrefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            val batchOverride = appPrefs.getInt(com.shounak.localmeshai.utils.AppSettings.KEY_CPU_BATCH_THREADS_OVERRIDE, 0)
+            return resolveBatchThreads(
+                availableProcessors = cores,
+                decodeThreads = decodeThreads,
+                batchOverride = batchOverride,
+                isPowerSaveMode = isPowerSave,
+                isLowRam = isLowRam
+            )
+        }
+
+        fun formatThreadPresetBadge(decodeOverride: Int, batchOverride: Int): String {
+            if (decodeOverride <= 0 && batchOverride <= 0) return "Auto"
+            val d = if (decodeOverride > 0) decodeOverride else 0
+            val b = if (batchOverride > 0) batchOverride else d
+            return when {
+                d > 0 && b > 0 && d == b -> "${d}C/${d}T"
+                d > 0 && b > 0 -> "${d}C/${b}T"
+                b > 0 -> "Auto/${b}T"
+                else -> "${d}T"
+            }
         }
 
         internal fun performanceCoreCount(frequencies: List<Long>): Int? {

@@ -8,7 +8,7 @@ This document outlines our security model, supported versions, and procedures fo
 
 ## 📋 Supported Versions
 
-The current version is **v6.0.5** (version code **11**, Android 11/API 30 or newer). Obtain signed APKs from [GitHub Releases](https://github.com/ShounakPatra/Solus/releases/latest). Report the exact installed version and whether you used a published APK or a source build. Historical release notes are not a guarantee of continued backports to older versions.
+The current version is **v7.1.0** (version code **17**, Android 11/API 30 or newer). Obtain signed APKs from [GitHub Releases](https://github.com/ShounakPatra/Solus/releases/latest). Report the exact installed version and whether you used a published APK or a source build. Historical release notes are not a guarantee of continued backports to older versions.
 
 ---
 
@@ -17,14 +17,15 @@ The current version is **v6.0.5** (version code **11**, Android 11/API 30 or new
 Solus uses local inference and app-private workspace storage:
 
 1. **Local inference:** Text generation, vision/audio inference, chats, and document retrieval can run without a network connection once required models are available.
-2. **Network use:** Model downloads, Hugging Face authentication, update checks, Wikipedia, external services and user-initiated sharing can use the network. Solus does not automatically upload conversations or crash reports; review a report before sharing it.
-3. **Access tokens:** Solus v6.0.5 encrypts Hugging Face tokens with AES-GCM and a device-local Android Keystore key, migrating legacy preference keys after encrypted persistence succeeds. App settings are excluded from Android backup/device transfer, and tokens are excluded from workspace backups. The published v6.0.0 APK used app-private preferences without this encryption; hardware-backed key storage is not guaranteed on every device.
-4. **Storage boundaries:** Chats, memories, indexes, and durable attachments use app-private storage. Models can use app-specific external storage or user-granted document URIs. Keep selected model files accessible after import.
-5. **Portable backups:** Backups contain private chats, memories, settings, and optionally available attachments. Model weights, credentials, and document indexes are excluded. Choose a trusted export location and share backups deliberately.
-6. **Recovery:** Malformed persisted chat and knowledge data requires recovery before writes are accepted. Supported backups can be used for recovery; malformed records are not silently discarded.
-7. **Native runtimes:** Native inference uses third-party libraries and can fail or crash for unsupported models or devices. Successful builds and unit tests do not establish that all native execution is safe on every device.
-8. **Untrusted models and tools:** Imported model files, templates, retrieved passages and tool results are untrusted input. Enable only needed skills and review calendar, email, sharing and external-app actions. Tool-call bounds and permission checks do not establish universal prompt-injection protection.
-9. **Release identity:** Production signing uses the approval-protected `release` environment. Update acceptance depends on package/version and approved signing identity; do not distribute a debug or smoke-test APK as the production artifact.
+2. **Network use & cleartext policy:** Model downloads, Hugging Face authentication, update checks, Wikipedia, external services and user-initiated sharing can use the network. Solus does not automatically upload conversations or crash reports; review a report before sharing it. `res/xml/network_security_config.xml` enforces HTTPS globally (`cleartextTrafficPermitted="false"`) and permits cleartext HTTP **only** for loopback hosts (`localhost`, `127.0.0.1`, and emulator host `10.0.2.2`). Because Android's network security config does not support arbitrary RFC1918 CIDR ranges, LAN MCP endpoints (`192.168.x.x` / `10.x.x.x` / `172.16-31.x.x`) should be served over HTTPS.
+3. **Local OpenAI-compatible HTTP server:** When explicitly enabled, the server enforces a non-blank Bearer token (fails closed when blank), checks the `Host` header against loopback/bound hosts to defend against DNS rebinding, echoes `Access-Control-Allow-Origin` only for allowlisted loopback/LAN origins (with `Vary: Origin`), and caps queued concurrent requests (`429 Too Many Requests`).
+4. **Access tokens & secrets:** Hugging Face tokens, Brave/Tavily search API keys, the local API bearer token, and MCP endpoint configs (which may hold bearer tokens) are encrypted with AES-GCM using a device-local Android Keystore key (`KeystoreTokenCipher`), migrating legacy plaintext preference keys after encrypted persistence succeeds. App settings are excluded from Android backup/device transfer, and tokens are excluded from workspace backups. Hardware-backed key storage is not guaranteed on every device.
+5. **Storage boundaries:** Chats, memories, indexes, and durable attachments use app-private storage. Models can use app-specific external storage or user-granted document URIs. Keep selected model files accessible after import.
+6. **Portable backups:** Manual export/restore backups contain private chats, memories, settings, and optionally available attachments. Model weights, credentials, and document indexes are excluded. Choose a trusted export location and share backups deliberately.
+7. **Recovery:** Malformed persisted chat and knowledge data requires recovery before writes are accepted. Supported backups can be used for recovery; malformed records are not silently discarded.
+8. **Native runtimes:** Native inference uses third-party libraries and can fail or crash for unsupported models or devices. Successful builds and unit tests do not establish that all native execution is safe on every device.
+9. **Untrusted models and tools:** Imported model files, templates, retrieved passages and tool results are untrusted input. Enable only needed skills and review calendar, email, sharing and external-app actions. Tool-call round/output bounds and permission checks do not establish universal prompt-injection protection.
+10. **Release identity:** Production signing uses the approval-protected `release` environment. Update acceptance depends on package/version and approved signing identity; do not distribute a debug or smoke-test APK as the production artifact.
 
 ---
 

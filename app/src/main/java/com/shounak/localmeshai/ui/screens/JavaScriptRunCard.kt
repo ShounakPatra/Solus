@@ -38,7 +38,7 @@ internal fun JavaScriptRunCard(use: ToolUse, cardKey: String) {
     val code = remember(use.arguments) { runCatching { JSONObject(use.arguments).optString("code") }.getOrDefault("") }
     val parsed = remember(use.result) { JavaScriptRunReport.parse(use.result) }
     val failed = parsed == null || parsed.error != null
-    val status = if (failed) "Error" else "Done in ${parsed?.durationMs ?: 0} ms"
+    val status = if (failed) "Error" else "Done in ${parsed.durationMs} ms"
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),

@@ -11,8 +11,12 @@ import java.util.Locale
 
 internal object CrashLogSanitizer {
     private val HF_TOKEN_REGEX = Regex("""hf_[A-Za-z0-9_]{20,}""")
+    private val SOLUS_TOKEN_REGEX = Regex("""\bsolus-[A-Za-z0-9_\-]{16,}""")
+    private val TAVILY_KEY_REGEX = Regex("""\btvly-[A-Za-z0-9_\-]{16,}""")
+    private val BRAVE_KEY_REGEX = Regex("""\bBSA[A-Za-z0-9_\-]{16,}""")
+    private val SK_KEY_REGEX = Regex("""\bsk-[A-Za-z0-9_\-]{16,}""")
     private val GOOGLE_KEY_REGEX = Regex("""AIza[0-9A-Za-z\-_]{35}""")
-    private val BEARER_REGEX = Regex("""(?i)bearer\s+[A-Za-z0-9_\-.]{20,}""")
+    private val BEARER_REGEX = Regex("""(?i)bearer\s+[A-Za-z0-9_\-.]{16,}""")
     private val IPV4_REGEX = Regex("""\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b""")
     private val SO_PATH_REGEX = Regex("""/(?:data|apex|vendor|system|odm|product)/[^\s"',)\]]+/([A-Za-z0-9_.\-]+\.so)\b""")
     private val EXTERNAL_PATH_REGEX = Regex("""/(?:storage/emulated/\d+|sdcard|mnt/user/\d+)/[^\s"',)\]]+""")
@@ -24,6 +28,10 @@ internal object CrashLogSanitizer {
         if (raw.isEmpty()) return raw
         return raw
             .replace(HF_TOKEN_REGEX, "hf_***REDACTED***")
+            .replace(SOLUS_TOKEN_REGEX, "solus-***REDACTED***")
+            .replace(TAVILY_KEY_REGEX, "tvly-***REDACTED***")
+            .replace(BRAVE_KEY_REGEX, "BSA***REDACTED***")
+            .replace(SK_KEY_REGEX, "sk-***REDACTED***")
             .replace(GOOGLE_KEY_REGEX, "AIza***REDACTED***")
             .replace(BEARER_REGEX, "Bearer ***REDACTED***")
             // Preserve .so library basenames before general path stripping

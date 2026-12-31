@@ -111,7 +111,10 @@
 		"sharp": "0.35.5",
 		"valibot": "1.4.2",
 		"katex": "0.18.2",
-		"postcss-selector-parser": "6.1.5",
+		"postcss-selector-parser": "6.1.6",
+		"cross-spawn": "7.1.2",
+		"hono": "4.13.27",
+		"minimatch": "11.0.18",
 		"runed": "0.38.0",
 		"@sveltejs/kit": "3.4.0"
 	}

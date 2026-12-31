@@ -8,22 +8,20 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.1.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.26.1 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.1.0/app-release.apk" title="Download Solus v7.1.0 APK from GitHub">
-    <img src="docs/assets/download-solus-apk.svg" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk" title="Download latest signed Solus APK from GitHub">
+    <img src="docs/assets/download-solus-apk.svg?v=7.26.1-1" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
 <img src="docs/assets/google-play-coming-soon.svg" alt="Coming soon on Google Play" width="180" height="53" />
 
-<sub>Get Solus v7.1.0 from <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.1.0">GitHub Releases</a>.</sub>
-
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases/tag/v7.1.0"><img src="https://img.shields.io/badge/version-v7.1.0-0EA5E9?style=flat-square" alt="Version v7.1.0" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases"><img src="https://img.shields.io/badge/version-v7.26.1-0EA5E9?style=flat-square" alt="Version v7.26.1" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -33,7 +31,7 @@
   <a href="https://github.com/ShounakPatra/Solus/stargazers"><img src="https://img.shields.io/github/stars/ShounakPatra/Solus?style=flat-square&color=F59E0B" alt="GitHub Stars" /></a>
 </p>
 
-[What's New](#whats-new-in-v709) · [Advisor & Multilingual](#model-advisor-multilingual-voicerag--agent-tools-contribution-on-top-of-v709) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
+[What's New](#whats-new-in-v7260) · [Why Solus](#why-solus) · [Screenshots](#app-preview) · [Compare Apps](#how-solus-compares) · [Get Started](#get-started-in-60-seconds) · [Model Formats](#model-compatibility) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -42,39 +40,16 @@
 
 ---
 
-## What's New in v7.1.0
+## What's New in v7.26.1
 
-- **Model Advisor, multilingual voice and RAG, vectorized memory and agent tools** (PR #95, details below).
-- **Tidier Model Manager:** the Model Advisor card is collapsed by default and shows a one-line best pick; Hugging Face rows are two short lines with "Show more", and Hub searches only run while the card is open.
-- **Automatic chat backup fixed:** it now actually runs when you leave the app (at most once a minute), never overwrites a backup with an empty history, and shows the last backup time under **Settings → Backup & Import**. After a reinstall, if Android blocks reading the old file, Solus says so and points to **Restore backup**.
+*Changes since v7.26.0:*
 
----
+- **Flux 2 routing fix (Issue #103):** only genuine single-graph MiniT2I models take the MiniT2I path; other ONNX image models show a clear unsupported-architecture message instead of the ONNX text-loader error.
+- **MiniT2I output guard (Issues #103/#104):** NaN or flat output from an NPU/NNAPI accelerator is detected and generation is retried once on XNNPACK/CPU.
+- **Custom GGUF diffusion models (Issue #104):** load failures now name the VAE / CLIP / T5 companion files Flux/SD3/Krea-class models need, and the UI text states that stable-diffusion.cpp runs on CPU/Vulkan, not NPU.
+- **llama.cpp sync:** updated to upstream `1a8720b6` (30 December 2026), adding newer model architectures.
 
-## What's New in v7.0.9
-
-- **Custom Animated GIF & Image Chat Backgrounds (#94):** Under **Settings → Appearance → Chat Background**, pick **Aurora**, **Custom Image**, or **Custom GIF** from local files with live **Dim** & **Blur** Aurora Glass sliders + reset pills, automatic low-RAM downsampling (`960 px` on 4 GB phones), and a **Pause animation when typing or generating** battery/RAM saver toggle.
-- **Custom App Text Color (`Edit Colors`):** Under **Settings → Appearance → Visual Themes → App Text Color**, customize global app text color via an Aurora Glass HSV/Hex/RGB picker with 32 basic swatches, savable custom swatches (long-press to delete), and one-tap **Reset / Default** restore, alongside unified Aurora Glass sliders across **Chat defaults**.
-- **Dizione v4 TinyVoca English Pronunciation & Normalization:** Ported upstream Dizione v4 normalization and morphology in pure offline Kotlin—speaking currencies (`$12.50`), decimals (`3.14`), dates, times, units (`24kHz`, `50km`), ordinals, contractions, voicing-aware plurals/`-ed`/`-ing`, silent-letter G2P fallback, vowel liaison, and context-aware homographs (`read`, `live`, `wind`, `present`), with validated `lexicon.tsv` + `homographs.json` downloads and user pronunciation overrides.
-- **Sample-Locked Word Highlighting (Zero Mid-Sentence Drift):** Rebuilt `PlaybackClockTracker` to hold through startup HAL pre-roll and mid-sentence `getTimestamp == false` glitches, switched ONNX durations to `Double`-precision cumulative sums anchored to real PCM sample counts (plus leading-silence trim compensation), fixed early `awaitAudioTrackDrain` cutoffs, and kept expanded tokens mapped to exact UI highlight spans.
-- **TinyVoca Auto-Pause & ANR Diagnostics Fix (#92):** Switching chats, opening a new chat, deleting the active chat, backgrounding, or exiting Solus stops active TinyVoca playback cleanly; Android ANR exits (`AnrTraceParser`) now extract main-thread state cleanly without mislabeling `libLiteRtClGlAccelerator.so` as a native crash (`docs/releases/v7.0.9.md`).
-
----
-
-## Model Advisor, Multilingual Voice/RAG & Agent Tools (v7.1.0)
-
-All of these are opt-in, keep the APK under the 80 MB budget (models are downloaded on demand), touch the network only on an explicit user action, and respect the existing RAM guards.
-
-- **Model Advisor (Models tab):** Profiles the device (RAM, SoC, free storage) and scores catalog models with a fit level (Ideal / Works / Tight / Too big). Two Aurora Glass dropdowns pick the **Category** (Chat, Code, Vision, Multimodal, Image, Voice) and the **Style** (Instruct, Reasoning, Coder, Distill, Base, Abliterated, Heretic, Uncensored). With a Hugging Face token saved, a **From Hugging Face** section lists live Hub recommendations that are actually loadable by Solus (real GGUF variant sizes, quant tag, `mmproj` required for Vision/Multimodal) and opens them directly in **+ Add model → Hugging Face**.
-- **Pre-download Security Check:** Before a model is downloaded, Solus inspects the repo metadata, file list and GGUF header (`GgufHeaderProbe`) and flags risky files (pickle formats such as `.pt`/`.pkl`/`.ckpt`, scripts or executables, and downloads whose size differs from the published one by more than 5%). An optional small on-device model (Gemma via LiteRT-LM/MediaPipe) explains the report in plain language.
-- **Multilingual Whisper selector:** Voice mode is no longer limited to Whisper Tiny EN. Choose `whisper-base`, `whisper-small` (int8) or `whisper-large-v3-turbo` (q4, 128 mel bins) from `onnx-community`, force a language (e.g. Spanish), or **import a Whisper ONNX folder** from the phone. Downloads are pinned to a Hub commit and verified by SHA-256.
-- **More read-aloud AIs and voices:** The Voice & Speech screen picks the read-aloud **language** first (English, Español, Português, Français, Deutsch, Italiano, other), then the engine and voice for that language, then its voice and speed. Italian uses Piper voices (`it_IT` serena, paola, riccardo) with a rule-based Italian phonemizer; MMS ships English, French, Portuguese and German voices besides Spanish. The read-aloud engine is picked then shows that engine's voice and speed. Besides TinyVoca: **Piper** VITS voices for Spanish (México, España, Argentina, from `x_low` to `high`, including multi-speaker voices with a speaker picker), read with a pure-Kotlin rule-based es-419 phonemizer (no espeak); and **MMS-TTS by Meta** (`Xenova/mms-tts-spa`, int8 ONNX, about 38 MB), a character-based VITS model that needs no phonemizer, so "Browse Hugging Face…" can also offer MMS voices for other languages (uroman and phonemizer tokenizers are filtered out). MMS speed is applied on playback with the pitch kept. Piper voices can also be imported from a folder.
-- **Voice downloads survive navigation:** Whisper and read-aloud downloads run in an app-wide scope, so scrolling away or leaving the screen no longer cancels them (fixes "rememberCoroutineScope left the composition").
-- **Multilingual document search (RAG):** Adds `potion-multilingual-128M` alongside `potion-base-2M`, a `tokenizer.json` (SentencePiece/WordPiece) tokenizer path through the Rust Candle bridge, Hub-compatible embedding models and local embedding-folder import.
-- **Browse Hugging Face…:** Voice (speech-to-text and read-aloud) and Document Search cards gain a Hub browser that only shows models compatible with the selected engine (Whisper ONNX, Piper voices, Model2Vec/BERT ONNX embedders).
-- **Vectorized memory:** Persistent memories are now retrieved by meaning using the active embedding model (falls back to keyword relevance), with Spanish save triggers, semantic de-duplication and a search box in the Memory dialog.
-- **`run_javascript` agent tool:** Runs model-written JavaScript in an isolated `androidx.javascriptengine` sandbox (separate process, no network, no DOM, 5 s limit, 32 MB heap) and shows each step, `console.log` output and the result in an expandable card in chat. Off by default in **Tools & Skills**.
-- **`generate_image` agent tool:** Any chat model can request an image; the request is queued, and when the reply ends Solus releases the chat model and runs the selected on-device image engine, so it works on 8 GB phones. Off by default.
-- **New dependency:** `androidx.javascriptengine:javascriptengine:1.0.0` (for `run_javascript`). No other dependency or ABI changes.
+<sub>Full release notes are in [`docs/releases/v7.26.1.md`](docs/releases/v7.26.1.md); `v7.26.0` and earlier releases are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
 
 ---
 
@@ -110,7 +85,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## How Solus compares
 
-| Feature | **Solus v7.0.9** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
+| Feature | **Solus v7.26.1** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |
@@ -128,7 +103,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## Get started in 60 seconds
 
-1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.0.9/app-release.apk.sha256) in [v7.0.9 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.0.9).
+1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk.sha256) in [v7.26.1 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.26.1).
 2. **Download a model** inside **Models** (try **Gemma 3 270M** for instant low-RAM testing, **Llama 3.2 1B / Qwen3.5 4B** for daily chat, or **Gemma 4 E2B IT** for vision & audio) — or tap **+ Add model** to import any Hugging Face repo, direct URL, or local phone file.
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).
@@ -214,7 +189,7 @@ On Windows, use `.\gradlew.bat` (see [tools/prepare-native-tools.ps1](tools/prep
 ### Contact & Maintainer
 
 Built & maintained by **[Shounak Patra](https://github.com/ShounakPatra)**  
-📧 Contact / Collaborations: [shounakpatra68@gmail.com](mailto:shounakpatra68@gmail.com) · 🔒 [Privacy Policy](https://shounakpatra.github.io/Solus/privacy-policy.html) · 🐛 Bugs & Feature Requests: [GitHub Issues](https://github.com/ShounakPatra/Solus/issues)
+𝕏 [X (@shounakpatra)](https://x.com/shounakpatra) · ✈️ [Telegram](https://t.me/shounakpatra) · 🔒 [Privacy Policy](https://shounakpatra.github.io/Solus/privacy-policy.html) · 🐛 Bugs & Feature Requests: [GitHub Issues](https://github.com/ShounakPatra/Solus/issues)
 
 Licensed under [Apache 2.0](LICENSE)
 

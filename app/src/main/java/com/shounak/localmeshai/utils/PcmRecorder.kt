@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -214,47 +215,57 @@ class PcmRecorder(
                 var consecutiveZeroReads = 0
                 val maxConsecutiveZeroReads = 30
                 val targetDispatcher = uiDispatcher ?: Dispatchers.Main
-
-                while (!isStopRequested() && !isCancelled() && finalElapsedMs < maxDurationMs) {
-                    currentCoroutineContext().ensureActive()
-                    if (isPaused()) {
-                        state = PcmRecorderState.PAUSED
-                        recorder.read(buffer, 0, buffer.size)
-                        consecutiveZeroReads = 0
-                        delay(30L)
-                        continue
+                val levelChannel = kotlinx.coroutines.channels.Channel<Triple<Float, Float, Long>>(
+                    kotlinx.coroutines.channels.Channel.CONFLATED
+                )
+                val meterJob = kotlinx.coroutines.CoroutineScope(currentCoroutineContext() + targetDispatcher).launch {
+                    for ((level, activity, elapsed) in levelChannel) {
+                        onLevel(level, activity, elapsed)
                     }
-                    state = PcmRecorderState.RECORDING
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        consecutiveZeroReads = 0
-                        totalRecordedBytes += read
-                        val elapsedMs = (totalRecordedBytes * 1000L) / (sampleRateHz * 2L)
-                        finalElapsedMs = elapsedMs
-                        output.write(buffer, 0, read)
-                        val inputLevel = AudioUtils.pcm16RmsLevel(buffer, read)
-                        speechActivity = if (inputLevel > 0.08f) {
-                            (speechActivity + 0.18f).coerceAtMost(1f)
-                        } else {
-                            (speechActivity - 0.08f).coerceAtLeast(0f)
+                }
+                try {
+                    while (!isStopRequested() && !isCancelled() && finalElapsedMs < maxDurationMs) {
+                        currentCoroutineContext().ensureActive()
+                        if (isPaused()) {
+                            state = PcmRecorderState.PAUSED
+                            recorder.read(buffer, 0, buffer.size)
+                            consecutiveZeroReads = 0
+                            delay(30L)
+                            continue
                         }
-                        if (elapsedMs - lastMeterUpdateMs >= 45L || elapsedMs >= maxDurationMs) {
-                            withContext(targetDispatcher) {
-                                onLevel(inputLevel, speechActivity, elapsedMs)
+                        state = PcmRecorderState.RECORDING
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            consecutiveZeroReads = 0
+                            totalRecordedBytes += read
+                            val elapsedMs = (totalRecordedBytes * 1000L) / (sampleRateHz * 2L)
+                            finalElapsedMs = elapsedMs
+                            output.write(buffer, 0, read)
+                            val inputLevel = AudioUtils.pcm16RmsLevel(buffer, read)
+                            speechActivity = if (inputLevel > 0.08f) {
+                                (speechActivity + 0.18f).coerceAtMost(1f)
+                            } else {
+                                (speechActivity - 0.08f).coerceAtLeast(0f)
                             }
-                            lastMeterUpdateMs = elapsedMs
-                        }
-                    } else if (read < 0) {
-                        negativeReadErrorCode = read
-                        break
-                    } else {
-                        // read == 0: bound stalls and avoid busy-spinning
-                        consecutiveZeroReads++
-                        if (consecutiveZeroReads >= maxConsecutiveZeroReads) {
+                            if (elapsedMs - lastMeterUpdateMs >= 45L || elapsedMs >= maxDurationMs) {
+                                levelChannel.trySend(Triple(inputLevel, speechActivity, elapsedMs))
+                                lastMeterUpdateMs = elapsedMs
+                            }
+                        } else if (read < 0) {
+                            negativeReadErrorCode = read
                             break
+                        } else {
+                            // read == 0: bound stalls and avoid busy-spinning
+                            consecutiveZeroReads++
+                            if (consecutiveZeroReads >= maxConsecutiveZeroReads) {
+                                break
+                            }
+                            delay(10L)
                         }
-                        delay(10L)
                     }
+                } finally {
+                    levelChannel.close()
+                    meterJob.cancel()
                 }
             } finally {
                 try {

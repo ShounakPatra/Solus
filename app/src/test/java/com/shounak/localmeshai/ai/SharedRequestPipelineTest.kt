@@ -77,4 +77,53 @@ class SharedRequestPipelineTest {
         assertEquals(30.0, result.metrics?.decodeThroughputTokPerSec!!, 0.001)
     }
 
+    @Test
+    fun testFallbackRuntimeTrackedAndReleasedByCoordinator() = kotlinx.coroutines.runBlocking {
+        val tempDir = java.nio.file.Files.createTempDirectory("fallback_lease_test").toFile()
+        try {
+            val modelFile = File(tempDir, "model.gguf").apply { writeBytes(ByteArray(32)) }
+            val fakeCtx = object : android.content.ContextWrapper(null) {
+                override fun getApplicationContext(): android.content.Context = this
+                override fun getCacheDir(): File = File(tempDir, "cache").apply { mkdirs() }
+                override fun getFilesDir(): File = File(tempDir, "files").apply { mkdirs() }
+            }
+            val manager = ChatInferenceManager(fakeCtx)
+            val lease = com.shounak.localmeshai.utils.ModelArtifactStorage.leaseArtifact(modelFile)
+            ChatInferenceManager::class.java.getDeclaredField("activeModelLease").apply {
+                isAccessible = true
+                set(manager, lease)
+            }
+            SharedRequestCoordinator.javaClass.getDeclaredField("fallbackChatManager").apply {
+                isAccessible = true
+                set(SharedRequestCoordinator, manager)
+            }
+            SharedRequestCoordinator.javaClass.getDeclaredField("loadedApiModelId").apply {
+                isAccessible = true
+                set(SharedRequestCoordinator, "custom_text_api_test")
+            }
+            SharedRequestCoordinator.javaClass.getDeclaredField("loadedApiModelPath").apply {
+                isAccessible = true
+                set(SharedRequestCoordinator, modelFile.absolutePath)
+            }
+
+            assertTrue(com.shounak.localmeshai.utils.ModelArtifactStorage.isArtifactLeased(modelFile))
+            assertTrue(com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isModelOrPathActive("custom_text_api_test"))
+            assertTrue(com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isModelOrPathActive(null, listOf(tempDir.canonicalPath)))
+
+            // Releasing an unrelated model must NOT close the fallback manager.
+            val unrelated = com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel("other_model")
+            assertEquals(ShutdownResult.Success, unrelated)
+            assertTrue(com.shounak.localmeshai.utils.ModelArtifactStorage.isArtifactLeased(modelFile))
+
+            // Releasing the matching model must close the fallback manager and drop its lease.
+            val released = com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel("custom_text_api_test")
+            assertEquals(ShutdownResult.Success, released)
+            assertFalse(com.shounak.localmeshai.utils.ModelArtifactStorage.isArtifactLeased(modelFile))
+            assertFalse(com.shounak.localmeshai.utils.ModelRuntimeCoordinator.isModelOrPathActive("custom_text_api_test"))
+        } finally {
+            SharedRequestCoordinator.releaseFallbackChatRuntime()
+            tempDir.deleteRecursively()
+        }
+    }
+
 }

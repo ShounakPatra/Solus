@@ -132,6 +132,45 @@ object GgufBundleInspector {
         )
     }
 
+    /**
+     * Returns true when a filename looks like a llama.cpp multimodal projector (e.g. `mmproj-Q8_0.gguf`,
+     * `Qwen3.5-4B-mmproj-Q8_0.gguf`).
+     */
+    fun isLikelyMmprojFileName(fileName: String): Boolean {
+        val lower = fileName.lowercase(Locale.ROOT)
+        return lower.endsWith(".gguf") && (lower.contains("mmproj") || lower.contains("projector"))
+    }
+
+    private val QUANT_OR_PROJECTOR_SUFFIX_REGEX = Regex(
+        """([-_](?:mmproj|projector|f16|f32|bf16|q[0-9]_[0-9a-z_]+|iq[0-9]_[a-z]+|ud-q[0-9]_[a-z_]+))+$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun normalizeModelBasePrefix(fileName: String): String {
+        val base = fileName.substringAfterLast('/').substringAfterLast('\\')
+            .removeSuffix(".gguf").removeSuffix(".GGUF")
+        return base.replace(QUANT_OR_PROJECTOR_SUFFIX_REGEX, "")
+            .lowercase(Locale.ROOT)
+            .trim('-', '_', ' ', '.')
+    }
+
+    /**
+     * Finds the best matching companion `mmproj` GGUF filename for [modelFileName] using normalized
+     * common prefix matching (e.g. `Qwen3.5-4B-Q3_K_S.gguf` pairs with `Qwen3.5-4B-mmproj-Q8_0.gguf`).
+     */
+    fun findMatchingMmprojCandidate(modelFileName: String, candidateFileNames: List<String>): String? {
+        if (isLikelyMmprojFileName(modelFileName)) return null
+        val modelPrefix = normalizeModelBasePrefix(modelFileName)
+        if (modelPrefix.length < 3) return null
+        return candidateFileNames
+            .filter { isLikelyMmprojFileName(it) }
+            .firstOrNull { candidate ->
+                val projPrefix = normalizeModelBasePrefix(candidate)
+                projPrefix == modelPrefix ||
+                    (projPrefix.length >= 3 && (modelPrefix.startsWith(projPrefix) || projPrefix.startsWith(modelPrefix)))
+            }
+    }
+
     private val DIFFUSION_ARCHITECTURES = setOf(
         "sd1", "sd1.5", "sd2", "sdxl", "sd3", "flux", "wan",
         "chroma", "qwen_image", "z_image", "stable-diffusion",
@@ -621,12 +660,12 @@ object GgufBundleInspector {
             if (projectors.isNotEmpty()) {
                 return GgufBundleValidationResult(
                     isValid = false,
-                    errorMessage = "No main model files found. Please ensure at least one main GGUF model is present.",
+                    errorMessage = "Vision projector (mmproj) files cannot run standalone. Pair it with a base GGUF model via 'Attach mmproj' in Model Manager or select both files together.",
                     structuredError = ModelOperationError(
                         reason = ModelErrorReason.ProjectorWithoutMain,
                         stage = ModelOperationStage.Inspection,
                         affectedFilenames = projectors.map { it.displayName },
-                        diagnosticDetails = "Companion projector selected without main model"
+                        diagnosticDetails = "Companion projector selected without main model — pair it with a base GGUF via Attach mmproj."
                     )
                 )
             }

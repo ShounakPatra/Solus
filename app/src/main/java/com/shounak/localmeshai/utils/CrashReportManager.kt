@@ -70,14 +70,21 @@ object CrashReportManager {
             )
             val lines = mutableListOf<String>()
             try {
+                val readerThread = Thread({
+                    try {
+                        BufferedReader(InputStreamReader(process.inputStream)).useLines { seq ->
+                            seq.take(maxLines).forEach { line ->
+                                synchronized(lines) { lines.add(line) }
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }, "solus-logcat-reader").apply { isDaemon = true; start() }
                 val finished = process.waitFor(waitTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (process.inputStream.available() > 0 || finished) {
-                    BufferedReader(InputStreamReader(process.inputStream)).useLines { seq ->
-                        seq.take(maxLines).forEach { lines.add(it) }
-                    }
-                }
                 if (!finished) {
                     process.destroyForcibly()
+                }
+                try { readerThread.join(250L) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                 }
             } finally {
                 try { process.errorStream.close() } catch (_: Throwable) {}
@@ -265,7 +272,8 @@ object CrashReportManager {
         modelName: String,
         errorMessage: String,
         throwable: Throwable? = null,
-        runtimeInfo: String? = null
+        runtimeInfo: String? = null,
+        promptUser: Boolean = true
     ): CrashReport {
         val stackTrace = if (throwable != null) {
             val sw = StringWriter()
@@ -287,7 +295,7 @@ object CrashReportManager {
             includeLogcat = true,
             breadcrumb = breadcrumb
         )
-        saveReport(context, reportText, isNative = true)
+        saveReport(context, reportText, isNative = true, promptUser = promptUser)
         return CrashReport(
             timestamp = System.currentTimeMillis(),
             title = title,
@@ -717,6 +725,7 @@ object CrashReportManager {
         try {
             val dir = getReportsDir(context)
             dir.listFiles()?.forEach { it.delete() }
+            clearPendingCrashPrompt(context)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to clear crash reports", e)
         }

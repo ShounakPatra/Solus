@@ -57,6 +57,7 @@ import com.shounak.localmeshai.utils.LiquidGlassBox
 import com.shounak.localmeshai.utils.animatedGlassHalo
 import com.shounak.localmeshai.utils.fluidReveal
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
 import dev.chrisbanes.haze.HazeState
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -99,12 +100,12 @@ private val BottomNavVerticalPadding = 10.dp
 
 class MainActivity : ComponentActivity() {
     private val mainViewModel: MainViewModel by viewModels()
-    private var isFirstStart = true
+    private var showOpeningSplash by mutableStateOf(false)
+    private var uiRevealProgress by mutableFloatStateOf(1f)
 
     override fun onStart() {
         super.onStart()
         com.shounak.localmeshai.utils.RepositoryFileDownloads.resumePending(this)
-        isFirstStart = false
     }
 
     override fun onDestroy() {
@@ -119,11 +120,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile
+    private var splashReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen().setOnExitAnimationListener { splashScreenView ->
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !splashReady }
+        // Compose SolusOpeningSplash renders the exact solid #0A0F14 background and 112dp Solus
+        // emblem on frame 1, so removing the system splash view immediately avoids double-drawing
+        // or leaving a faded ghost logo behind the emblem.
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
             splashScreenView.remove()
         }
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            uiRevealProgress = 0f
+            showOpeningSplash = true
+        } else {
+            uiRevealProgress = 1f
+            showOpeningSplash = false
+        }
         handleIntent(intent)
         com.shounak.localmeshai.utils.CrashReportManager.install(this)
         enableEdgeToEdge(
@@ -153,11 +169,44 @@ class MainActivity : ComponentActivity() {
                 customTextColorArgb = appSettingsData.customTextColorArgb
             ) {
                 com.shounak.localmeshai.features.WorkspaceAppearance {
+                val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+                val revealOffsetPx = with(LocalDensity.current) { 20.dp.toPx() }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MainNavigation(mainViewModel)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (showOpeningSplash && !reduceMotion) {
+                                        val p = uiRevealProgress.coerceIn(0f, 1f)
+                                        alpha = p
+                                        translationY = (1f - p) * revealOffsetPx
+                                    } else {
+                                        alpha = 1f
+                                        translationY = 0f
+                                    }
+                                }
+                        ) {
+                            MainNavigation(mainViewModel)
+                        }
+                        if (showOpeningSplash) {
+                            com.shounak.localmeshai.ui.components.SolusOpeningSplash(
+                                playKey = 1,
+                                reduceMotion = reduceMotion,
+                                onRevealProgress = { uiRevealProgress = it },
+                                onFinished = {
+                                    uiRevealProgress = 1f
+                                    showOpeningSplash = false
+                                }
+                            )
+                        }
+                    }
+                    androidx.compose.runtime.SideEffect {
+                        splashReady = true
+                    }
                 }
                 }
             }
@@ -226,8 +275,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT, false)) {
             // Do not trust unverified incoming intent extras for download URLs or version data.
             // Trigger independent verification against the official repository release API.
-            mainViewModel.checkForUpdates(silent = false)
-            mainViewModel.openSettings(scrollToAbout = true)
+            mainViewModel.checkForUpdates(silent = false, openDialog = true)
             intent.removeExtra(com.shounak.localmeshai.utils.AppUpdateManager.EXTRA_OPEN_SETTINGS_ABOUT)
         }
         val action = intent.action
@@ -325,12 +373,22 @@ fun MainNavigation(mainViewModel: MainViewModel) {
 
     val pendingCrashReport by mainViewModel.pendingCrashPrompt.collectAsState()
     val pendingRamWarning by mainViewModel.pendingRamWarning.collectAsState()
+    val updateState by mainViewModel.updateState.collectAsState()
+    val showUpdateDialog by mainViewModel.showUpdateDialog.collectAsState()
+    val updateDownloadStatus by mainViewModel.updateDownloadStatus.collectAsState()
     val settingsDialogVisible by mainViewModel.settingsDialogVisible.collectAsState()
     val pendingSharedChat by mainViewModel.pendingSharedChat.collectAsState()
+    val pendingWorkflowLaunch by mainViewModel.pendingWorkflowLaunch.collectAsState()
     val shareLinkError by mainViewModel.shareLinkError.collectAsState()
 
     LaunchedEffect(pendingSharedChat) {
         if (pendingSharedChat != null) {
+            selectedIndex = 0
+            if (settingsDialogVisible) mainViewModel.dismissSettings()
+        }
+    }
+    LaunchedEffect(pendingWorkflowLaunch?.id) {
+        if (pendingWorkflowLaunch != null) {
             selectedIndex = 0
             if (settingsDialogVisible) mainViewModel.dismissSettings()
         }
@@ -447,6 +505,23 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                     autoHideTurnedOnInSettings = enabled
                 }
             )
+        } else if (showUpdateDialog) {
+            val available = updateState as? com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable
+            available?.updateInfo?.let { info ->
+                com.shounak.localmeshai.ui.components.UpdateAvailableDialog(
+                    updateInfo = info,
+                    downloadStatus = updateDownloadStatus,
+                    hazeState = hazeState,
+                    onDownloadAndInstall = {
+                        val url = info.downloadUrl
+                        if (!url.isNullOrBlank()) {
+                            mainViewModel.downloadAndInstallUpdate(info.latestVersion, url)
+                        }
+                    },
+                    onCancelDownload = { mainViewModel.cancelUpdateDownload() },
+                    onLater = { mainViewModel.dismissUpdateDialog(rememberForVersion = true) }
+                )
+            }
         }
 
         LiquidGlassBackdrop(hazeState = hazeState) {
@@ -455,6 +530,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
             var previousSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
+            var openChatHistoryNonce by remember { mutableIntStateOf(0) }
             // Animate only when actually switching tabs; start settled at 0f on initial launch
             // so the screen never shifts left and exposes a grey strip along the right edge.
             key(selectedIndex) {
@@ -464,6 +540,7 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                 }
                 LaunchedEffect(selectedIndex, reduceMotion) {
                     previousSelectedIndex = selectedIndex
+                    if (selectedIndex != 0) openChatHistoryNonce = 0
                     if (!shouldSlide) pageSlide.snapTo(0f)
                     else pageSlide.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
                 }
@@ -483,16 +560,22 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                                 },
                                 onDragCancel = { accumulatedDragX = 0f },
                                 onDragEnd = {
-                                    val targetIndex = when {
-                                        accumulatedDragX <= -tabSwipeThresholdPx ->
-                                            (selectedIndex + 1).coerceAtMost(items.lastIndex)
-                                        accumulatedDragX >= tabSwipeThresholdPx ->
-                                            (selectedIndex - 1).coerceAtLeast(0)
-                                        else -> selectedIndex
-                                    }
-                                    if (targetIndex != selectedIndex) {
-                                        selectedIndex = targetIndex
+                                    if (selectedIndex == 0 && accumulatedDragX >= tabSwipeThresholdPx) {
+                                        openChatHistoryNonce++
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else {
+                                        val targetIndex = when {
+                                            accumulatedDragX <= -tabSwipeThresholdPx ->
+                                                (selectedIndex + 1).coerceAtMost(items.lastIndex)
+                                            accumulatedDragX >= tabSwipeThresholdPx ->
+                                                (selectedIndex - 1).coerceAtLeast(0)
+                                            else -> selectedIndex
+                                        }
+                                        if (targetIndex != selectedIndex) {
+                                            openChatHistoryNonce = 0
+                                            selectedIndex = targetIndex
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
                                     }
                                     accumulatedDragX = 0f
                                 }
@@ -513,6 +596,8 @@ fun MainNavigation(mainViewModel: MainViewModel) {
                                     hazeState = hazeState,
                                     bottomContentInset = bottomContentInset,
                                     retainedScrollController = chatScrollController,
+                                    openHistoryNonce = openChatHistoryNonce,
+                                    onHistoryOpened = { openChatHistoryNonce = 0 },
                                     onGoToModels = { selectedIndex = 1 }
                                 )
                             }
@@ -781,6 +866,12 @@ private fun LiquidTabItem(
 
     Box(
         modifier = modifier
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                pressedScale = 0.90f,
+                sheenAlpha = 0.14f
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null
@@ -915,8 +1006,8 @@ private fun RamWarningGlassDialog(
                         ) {
                             Text(
                                 text = "Available RAM now: ${formatMemoryBytes(warning.availableRamBytes)}" +
-                                    if (warning.reclaimableRamBytes > 0L) " (+~${formatMemoryBytes(warning.reclaimableRamBytes)} reclaimable)" else "" +
-                                    if (warning.totalRamBytes > 0L) " of ${formatMemoryBytes(warning.totalRamBytes)} total" else "",
+                                    (if (warning.reclaimableRamBytes > 0L) " (+~${formatMemoryBytes(warning.reclaimableRamBytes)} reclaimable)" else "") +
+                                    (if (warning.totalRamBytes > 0L) " of ${formatMemoryBytes(warning.totalRamBytes)} total" else ""),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = warnAccent,
                                 fontWeight = FontWeight.SemiBold

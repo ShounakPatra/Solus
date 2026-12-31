@@ -85,10 +85,7 @@ object NonGgufBenchmarkRunner {
         val runtimeCacheDir = LiteRtRuntimeCache.prepare(context, modelId, InferenceBackend.LITERT_CPU, file.absolutePath)
         val cpuThreads = RuntimeExecutionPolicy.liteRtCpuThreads(context, modelId)
         try {
-            Engine.setNativeMinLogSeverity(
-                if (com.shounak.localmeshai.BuildConfig.DEBUG) com.google.ai.edge.litertlm.LogSeverity.INFO
-                else com.google.ai.edge.litertlm.LogSeverity.WARNING
-            )
+            Engine.setNativeMinLogSeverity(com.google.ai.edge.litertlm.LogSeverity.WARNING)
         } catch (_: Throwable) {}
         var coldLoadFtMs = 0.0
         val warmTtftList = mutableListOf<Double>()
@@ -111,18 +108,27 @@ object NonGgufBenchmarkRunner {
                 )
                 coldEngine.initialize()
                 val conv = coldEngine.createConversation(ConversationConfig())
-                val adapter = LiteRtStreamAdapter(
-                    requestId = "bench-cold",
-                    onFirstToken = {
-                        if (coldLoadFtMs == 0.0) {
-                            coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                try {
+                    val adapter = LiteRtStreamAdapter(
+                        requestId = "bench-cold",
+                        onFirstToken = {
+                            if (coldLoadFtMs == 0.0) {
+                                coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                            }
                         }
+                    )
+                    conv.sendMessageAsync(Message.user(WARM_PROMPTS[0]), adapter)
+                    try {
+                        adapter.awaitDone()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        runCatching { adapter.cancel(conv) }
+                        throw e
                     }
-                )
-                conv.sendMessageAsync(Message.user(WARM_PROMPTS[0]), adapter)
-                adapter.awaitDone()
-                if (coldLoadFtMs == 0.0) {
-                    coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                    if (coldLoadFtMs == 0.0) {
+                        coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                    }
+                } finally {
+                    runCatching { conv.close() }
                 }
             } finally {
                 try { coldEngine?.close() } catch (_: Throwable) {}
@@ -140,39 +146,47 @@ object NonGgufBenchmarkRunner {
                 )
                 warmEngine.initialize()
                 val conv = warmEngine.createConversation(ConversationConfig())
+                try {
+                    for ((index, prompt) in WARM_PROMPTS.withIndex()) {
+                        reportProgress("Benchmarking LiteRT (Warm ${index + 1}/${WARM_PROMPTS.size})", "Prompt: ${prompt.take(25)}...")
+                        val startGen = SystemClock.elapsedRealtime()
+                        var ttft = 0.0
+                        var firstTokenTime = 0L
+                        var lastTokenTime = startGen
 
-                for ((index, prompt) in WARM_PROMPTS.withIndex()) {
-                    reportProgress("Benchmarking LiteRT (Warm ${index + 1}/${WARM_PROMPTS.size})", "Prompt: ${prompt.take(25)}...")
-                    val startGen = SystemClock.elapsedRealtime()
-                    var ttft = 0.0
-                    var firstTokenTime = 0L
-                    var lastTokenTime = startGen
+                        val adapter = LiteRtStreamAdapter(
+                            requestId = "bench-warm-$index",
+                            onFirstToken = {
+                                val now = SystemClock.elapsedRealtime()
+                                ttft = (now - startGen).toDouble()
+                                firstTokenTime = now
+                                lastTokenTime = now
+                            },
+                            onDelta = { _ ->
+                                val now = SystemClock.elapsedRealtime()
+                                lastTokenTime = now
+                            }
+                        )
 
-                    val adapter = LiteRtStreamAdapter(
-                        requestId = "bench-warm-$index",
-                        onFirstToken = {
-                            val now = SystemClock.elapsedRealtime()
-                            ttft = (now - startGen).toDouble()
-                            firstTokenTime = now
-                            lastTokenTime = now
-                        },
-                        onDelta = { _ ->
-                            val now = SystemClock.elapsedRealtime()
-                            lastTokenTime = now
+                        conv.sendMessageAsync(Message.user(prompt), adapter)
+                        val snapshot = try {
+                            adapter.awaitDone()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            runCatching { adapter.cancel(conv) }
+                            throw e
                         }
-                    )
+                        val genEnd = SystemClock.elapsedRealtime()
 
-                    conv.sendMessageAsync(Message.user(prompt), adapter)
-                    val snapshot = adapter.awaitDone()
-                    val genEnd = SystemClock.elapsedRealtime()
-
-                    if (ttft > 0.0) warmTtftList.add(ttft)
-                    val decodeDuration = if (firstTokenTime > 0L) genEnd - firstTokenTime else genEnd - startGen
-                    val tokens = if (adapter.tokenCount > 0) adapter.tokenCount else maxOf(1, Math.round(snapshot.answerText.length / 3.8).toInt())
-                    if (decodeDuration > 0 && tokens > 0) {
-                        val tokPerSec = (tokens.toDouble() * 1000.0) / decodeDuration.toDouble()
-                        decodeTokPerSecList.add(tokPerSec)
+                        if (ttft > 0.0) warmTtftList.add(ttft)
+                        val decodeDuration = if (firstTokenTime > 0L) genEnd - firstTokenTime else genEnd - startGen
+                        val tokens = if (adapter.tokenCount > 0) adapter.tokenCount else maxOf(1, Math.round(snapshot.answerText.length / 3.8).toInt())
+                        if (decodeDuration > 0 && tokens > 0) {
+                            val tokPerSec = (tokens.toDouble() * 1000.0) / decodeDuration.toDouble()
+                            decodeTokPerSecList.add(tokPerSec)
+                        }
                     }
+                } finally {
+                    runCatching { conv.close() }
                 }
             } finally {
                 try { warmEngine?.close() } catch (_: Throwable) {}
@@ -251,19 +265,32 @@ object NonGgufBenchmarkRunner {
                 coldInference,
                 LlmInferenceSession.LlmInferenceSessionOptions.builder().build()
             )
-            session.addQueryChunk(WARM_PROMPTS[0])
-            val future = session.generateResponseAsync(
-                ProgressListener<String> { _, _ ->
-                    if (coldLoadFtMs == 0.0) {
-                        coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+            try {
+                session.addQueryChunk(WARM_PROMPTS[0])
+                val future = session.generateResponseAsync(
+                    ProgressListener<String> { _, _ ->
+                        if (coldLoadFtMs == 0.0) {
+                            coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                        }
                     }
+                )
+                try {
+                    while (!future.isDone) {
+                        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException()
+                        try { future.get(50, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: java.util.concurrent.TimeoutException) {}
+                    }
+                    future.get()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    runCatching { session.cancelGenerateResponseAsync() }
+                    runCatching { future.cancel(true) }
+                    throw e
                 }
-            )
-            future.get()
-            if (coldLoadFtMs == 0.0) {
-                coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                if (coldLoadFtMs == 0.0) {
+                    coldLoadFtMs = (SystemClock.elapsedRealtime() - coldStart).toDouble()
+                }
+            } finally {
+                runCatching { session.close() }
             }
-            session.close()
         } finally {
             try { coldInference?.close() } catch (_: Throwable) {}
         }
@@ -282,36 +309,49 @@ object NonGgufBenchmarkRunner {
                     warmInference,
                     LlmInferenceSession.LlmInferenceSessionOptions.builder().build()
                 )
-                val startGen = SystemClock.elapsedRealtime()
-                var ttft = 0.0
-                var firstTokenTime = 0L
-                var lastTokenTime = startGen
-                var tokenCount = 0
+                try {
+                    val startGen = SystemClock.elapsedRealtime()
+                    var ttft = 0.0
+                    var firstTokenTime = 0L
+                    var lastTokenTime = startGen
+                    var tokenCount = 0
 
-                session.addQueryChunk(prompt)
-                val future = session.generateResponseAsync(
-                    ProgressListener<String> { partial, _ ->
-                        if (partial.isNullOrEmpty()) return@ProgressListener
-                        tokenCount++
-                        val now = SystemClock.elapsedRealtime()
-                        if (firstTokenTime == 0L) {
-                            firstTokenTime = now
-                            ttft = (now - startGen).toDouble()
+                    session.addQueryChunk(prompt)
+                    val future = session.generateResponseAsync(
+                        ProgressListener<String> { partial, _ ->
+                            if (partial.isNullOrEmpty()) return@ProgressListener
+                            tokenCount++
+                            val now = SystemClock.elapsedRealtime()
+                            if (firstTokenTime == 0L) {
+                                firstTokenTime = now
+                                ttft = (now - startGen).toDouble()
+                            }
+                            lastTokenTime = now
                         }
-                        lastTokenTime = now
+                    )
+                    val resp = try {
+                        while (!future.isDone) {
+                            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException()
+                            try { future.get(50, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: java.util.concurrent.TimeoutException) {}
+                        }
+                        future.get()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        runCatching { session.cancelGenerateResponseAsync() }
+                        runCatching { future.cancel(true) }
+                        throw e
                     }
-                )
-                val resp = future.get()
-                val genEnd = SystemClock.elapsedRealtime()
+                    val genEnd = SystemClock.elapsedRealtime()
 
-                if (ttft > 0.0) warmTtftList.add(ttft)
-                val decodeDuration = if (firstTokenTime > 0L) genEnd - firstTokenTime else genEnd - startGen
-                val tokens = if (tokenCount > 0) tokenCount else maxOf(1, Math.round(resp.length / 3.8).toInt())
-                if (decodeDuration > 0 && tokens > 0) {
-                    val tokPerSec = (tokens.toDouble() * 1000.0) / decodeDuration.toDouble()
-                    decodeTokPerSecList.add(tokPerSec)
+                    if (ttft > 0.0) warmTtftList.add(ttft)
+                    val decodeDuration = if (firstTokenTime > 0L) genEnd - firstTokenTime else genEnd - startGen
+                    val tokens = if (tokenCount > 0) tokenCount else maxOf(1, Math.round(resp.length / 3.8).toInt())
+                    if (decodeDuration > 0 && tokens > 0) {
+                        val tokPerSec = (tokens.toDouble() * 1000.0) / decodeDuration.toDouble()
+                        decodeTokPerSecList.add(tokPerSec)
+                    }
+                } finally {
+                    runCatching { session.close() }
                 }
-                session.close()
             }
         } finally {
             try { warmInference?.close() } catch (_: Throwable) {}

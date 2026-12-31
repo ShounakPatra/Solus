@@ -279,4 +279,138 @@ class ModelAnswerFormatterTest {
         assertTrue(text.contains("6. "))
         assertTrue(text.contains("This is the discriminant root."))
     }
+
+    @Test
+    fun convertsAsteriskAndPlusBulletsWithoutBreakingHorizontalRules() {
+        val source = """
+            *  Reflection: This involves light bouncing off a surface.
+            *  Total Internal Reflection (TIR): Happens at the interface.
+            +  Example 20: Prism focus.
+            * * *
+            ---
+        """.trimIndent()
+        val text = ModelAnswerFormatter.parse(source)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+
+        assertTrue(text.contains("• Reflection:"))
+        assertTrue(text.contains("• Total Internal Reflection (TIR):"))
+        assertTrue(text.contains("• Example 20:"))
+        assertTrue(text.contains("* * *"))
+        assertTrue(text.contains("---"))
+        assertFalse(text.contains("*  Reflection:"))
+    }
+
+    @Test
+    fun rendersDegreeSymbolsAndSubscriptsWithoutParensOrSnakeCaseCorruption() {
+        val source = """
+            interface (θ_c = 42^circ).
+            critical angle (≈ 42^\circ) and (≈ 42^{\circ}).
+            angle (θ_((i)) > θ_c) and (θ_i) and n_1 \sin i = n_2 \sin r.
+            keep user_id and my_var_name and \int_0^1 \infty \top untouched.
+        """.trimIndent()
+        val text = ModelAnswerFormatter.parse(source)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+
+        assertTrue(text.contains("interface (θ_c = 42°)."))
+        assertTrue(text.contains("(≈ 42°) and (≈ 42°)"))
+        assertTrue(text.contains("(θᵢ > θ_c)"))
+        assertTrue(text.contains("(θᵢ)"))
+        assertTrue(text.contains("n₁ sin i = n₂ sin r"))
+        assertTrue(text.contains("user_id"))
+        assertTrue(text.contains("my_var_name"))
+        assertTrue(text.contains("∫₀¹"))
+        assertTrue(text.contains("∞"))
+        assertFalse(text.contains("^circ"))
+        assertFalse(text.contains("((i))"))
+        assertFalse(text.contains("_(c)"))
+        assertFalse(text.contains("∈t"))
+    }
+
+    @Test
+    fun keepsShortEmbeddedDoubleDollarMathInlineInsideParentheses() {
+        val source = "between two media (\$\$n_1 \\to n_2\$\$) where the indices differ, and from denser (\$\$n_1 > n_2\$\$) to rarer."
+        val segments = ModelAnswerFormatter.parse(source)
+
+        assertFalse(segments.any { it is ModelAnswerSegment.DisplayMath })
+        val text = segments.filterIsInstance<ModelAnswerSegment.Text>().joinToString("") { it.text }
+        assertEquals("between two media (n₁ → n₂) where the indices differ, and from denser (n₁ > n₂) to rarer.", text)
+    }
+
+    @Test
+    fun preserveBoldMarkersKeepsPairedBoldAndStripsDanglingMarkersAcrossMathSplit() {
+        val boldProse = "**Key Concepts:**\n*  **Reflection:** bouncing light."
+        val proseText = ModelAnswerFormatter.parse(boldProse, preserveBoldMarkers = true)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+        assertEquals("**Key Concepts:**\n• **Reflection:** bouncing light.", proseText)
+
+        val split = "6. **\\(\\sqrt{b^2 - 4ac}\\)**: **This is the discriminant root.**"
+        val segments = ModelAnswerFormatter.parse(split, preserveBoldMarkers = true)
+        assertTrue(segments.any { it is ModelAnswerSegment.DisplayMath })
+        assertEquals("6. ", (segments[0] as ModelAnswerSegment.Text).text)
+        assertEquals(": **This is the discriminant root.**", (segments[2] as ModelAnswerSegment.Text).text)
+    }
+
+    @Test
+    fun keepsSimpleInlineMathBulletsInProseFlowSoBoldAndBulletsStayInline() {
+        val source = """
+            * **Example 20 (Reflection/TIR Focus):** This deals with **critical angle** (\(\theta_c = 42^\circ\)).
+            * **Refraction:** Occurs when light passes *between* two media (__DD__n_1 \to n_2__DD__) where (__DD__n_1 \neq n_2__DD__).
+            * **Total Internal Reflection (TIR):** Denser (__DD__n_{\text{incident}} > n_{\text{transmitted}}__DD__) and (\(\theta_i > \theta_c\)).
+        """.trimIndent().replace("__DD__", "\$\$")
+        val segments = ModelAnswerFormatter.parse(source, preserveBoldMarkers = true)
+
+        assertFalse("Must not break simple inline-math bullets into InlineMathListItem", segments.any { it is ModelAnswerSegment.InlineMathListItem })
+        assertFalse("Must not break embedded math into DisplayMath cards", segments.any { it is ModelAnswerSegment.DisplayMath })
+        val text = segments.filterIsInstance<ModelAnswerSegment.Text>().joinToString("") { it.text }
+        assertTrue(text.contains("• **Example 20 (Reflection/TIR Focus):**"))
+        assertTrue(text.contains("(θ_c = 42°)"))
+        assertTrue(text.contains("• **Refraction:** Occurs when light passes *between* two media (n₁ → n₂) where (n₁ ≠ n₂)."))
+        assertTrue(text.contains("(n_(incident) > n_(transmitted))"))
+        assertTrue(text.contains("(θᵢ > θ_c)"))
+    }
+
+    @Test
+    fun parsesGfmMarkdownTableWithInlineMathAndAlignmentsWithoutBreakingRow() {
+        val source = """
+            Summary:
+            | Feature | Example 19 | Example 20 |
+            | :--- | :---: | ---: |
+            | **Primary Phenomenon** | **Refraction:** (n₁ to n₂) | **TIR:** trapped |
+            | **Governing Law** | Snell's Law | Critical angle: __DD__\sin i = \sin \theta_c = 1/\sqrt{n_2/n_1}__DD__ |
+            | **Critical Angle** | — | (\(\theta_c = 42^\circ\)) |
+            Done.
+        """.trimIndent().replace("__DD__", "\$\$")
+        val segments = ModelAnswerFormatter.parse(source, preserveBoldMarkers = true)
+
+        val table = segments.filterIsInstance<ModelAnswerSegment.Table>().single()
+        assertEquals(listOf("Feature", "Example 19", "Example 20"), table.headers)
+        assertEquals(listOf(TableAlignment.Left, TableAlignment.Center, TableAlignment.Right), table.alignments)
+        assertEquals(3, table.rows.size)
+        assertEquals("**Primary Phenomenon**", table.rows[0][0])
+        assertTrue(table.rows[1][2].contains("sin i = sin θ_c = 1/√(n₂/n₁)"))
+        assertEquals("(θ_c = 42°)", table.rows[2][2])
+        assertTrue(segments.last() is ModelAnswerSegment.Text)
+        assertTrue((segments.last() as ModelAnswerSegment.Text).text.contains("Done."))
+    }
+
+    @Test
+    fun preservesHorizontalRuleLinesWithoutStrippingDoubleMarkersIntoLoneStars() {
+        val poem = "Intro:\n\n***\n\n**The Quiet Dawn**\n\n___\n\n* * *\n\n---\n\nOutro."
+        val preserved = ModelAnswerFormatter.parse(poem, preserveBoldMarkers = true)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+        assertEquals(poem, preserved)
+
+        val stripped = ModelAnswerFormatter.parse(poem, preserveBoldMarkers = false)
+            .filterIsInstance<ModelAnswerSegment.Text>()
+            .joinToString("") { it.text }
+        assertTrue(stripped.contains("\n***\n"))
+        assertTrue(stripped.contains("\n___\n"))
+        assertTrue(stripped.contains("\n* * *\n"))
+        assertTrue(stripped.contains("\n---\n"))
+        assertTrue(stripped.contains("\nThe Quiet Dawn\n"))
+    }
 }

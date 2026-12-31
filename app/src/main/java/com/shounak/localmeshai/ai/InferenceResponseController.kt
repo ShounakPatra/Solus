@@ -97,7 +97,7 @@ class InferenceResponseController(
                 }
             }
             if (answer.isNotEmpty()) {
-                val cleaned = ModelOutputSanitizer.cleanAssistantText(answer, rawUserText)
+                val cleaned = cleanStreamingAnswer(answer)
                 answerBuffer.clear()
                 answerBuffer.append(cleaned)
                 if (cleaned.isNotBlank()) {
@@ -105,6 +105,11 @@ class InferenceResponseController(
                 }
             }
         }
+    }
+
+    private fun cleanStreamingAnswer(text: String): String {
+        val cleaned = ModelOutputSanitizer.cleanAssistantText(text, rawUserText)
+        return if (isFinished) cleaned else ModelOutputSanitizer.holdIncompleteDateTimePlaceholder(cleaned)
     }
 
     fun snapshot(revision: Int = 0): StructuredResponseSnapshot = synchronized(lock) {
@@ -124,7 +129,7 @@ class InferenceResponseController(
             val safeRaw = ThinkingTextUtils.holdIncompleteTag(raw)
             val parsed = ThinkingTextUtils.parse(safeRaw, allowActiveThinking = true)
             val thinking = parsed.thinkingText.orEmpty().trim()
-            val answer = ModelOutputSanitizer.cleanAssistantText(parsed.finalResponseText, rawUserText)
+            val answer = cleanStreamingAnswer(parsed.finalResponseText)
             StructuredResponseSnapshot(
                 requestId = requestId,
                 attemptId = currentAttemptId,
@@ -145,7 +150,7 @@ class InferenceResponseController(
         return when {
             parsed.isThinkingActive -> {
                 if (answer.isNotBlank()) {
-                    "${ModelOutputSanitizer.cleanAssistantText(answer, rawUserText)}\n\n<think>\n$thinking"
+                    "${cleanStreamingAnswer(answer)}\n\n<think>\n$thinking"
                 } else {
                     "<think>\n$thinking"
                 }
@@ -157,11 +162,11 @@ class InferenceResponseController(
                     append("\n</think>")
                     if (answer.isNotBlank()) {
                         append("\n\n")
-                        append(ModelOutputSanitizer.cleanAssistantText(answer, rawUserText))
+                        append(cleanStreamingAnswer(answer))
                     }
                 }
             }
-            else -> ModelOutputSanitizer.cleanAssistantText(answer, rawUserText)
+            else -> cleanStreamingAnswer(answer)
         }
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -30,6 +31,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -243,10 +245,40 @@ fun SolusDialog(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+            var visible by remember { mutableStateOf(reduceMotion) }
+            LaunchedEffect(Unit) { visible = true }
+            val dialogScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (visible) 1f else 0.91f,
+                animationSpec = if (reduceMotion) {
+                    androidx.compose.animation.core.snap()
+                } else {
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                    )
+                },
+                label = "solus_dialog_scale"
+            )
+            val dialogAlpha by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (visible) 1f else 0f,
+                animationSpec = if (reduceMotion) {
+                    androidx.compose.animation.core.snap()
+                } else {
+                    androidx.compose.animation.core.tween(durationMillis = 150)
+                },
+                label = "solus_dialog_alpha"
+            )
             Box(
-                modifier = widthConstrainedModifier.onGloballyPositioned { coords ->
-                    contentBounds = coords.boundsInRoot()
-                }
+                modifier = widthConstrainedModifier
+                    .graphicsLayer {
+                        scaleX = dialogScale
+                        scaleY = dialogScale
+                        alpha = dialogAlpha
+                    }
+                    .onGloballyPositioned { coords ->
+                        contentBounds = coords.boundsInRoot()
+                    }
             ) {
                 BlurredDialogHost(dimAlpha = hostDimAlpha) {
                     content()

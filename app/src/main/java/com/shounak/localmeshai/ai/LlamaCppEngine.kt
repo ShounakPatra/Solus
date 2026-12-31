@@ -309,6 +309,8 @@ internal interface LlamaNativeBridge {
         callback: LlamaTokenCallback
     ): Int = generateStream(handle, generationId, prompt, roles, contents, temperature, topP, topK, minP, repeatPenalty, maxTokens, seed, enableThinking, callback)
     fun stop(handle: Long, generationId: Long)
+    fun setThreads(handle: Long, nThreads: Int, nThreadsBatch: Int = nThreads): Boolean = false
+    fun supportsVision(handle: Long): Boolean = false
     fun getMetadata(handle: Long): String?
     fun free(handle: Long)
     fun getLastFailureCategory(): String? = null
@@ -491,6 +493,14 @@ internal object DefaultLlamaNativeBridge : LlamaNativeBridge {
 
     override fun stop(handle: Long, generationId: Long) {
         if (isAvailable()) LlamaCppEngine.nativeStop(handle, generationId)
+    }
+
+    override fun setThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean {
+        return isAvailable() && LlamaCppEngine.nativeSetThreads(handle, nThreads, nThreadsBatch)
+    }
+
+    override fun supportsVision(handle: Long): Boolean {
+        return isAvailable() && LlamaCppEngine.nativeSupportsVision(handle)
     }
 
     override fun getMetadata(handle: Long): String? {
@@ -911,6 +921,8 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             callback: LlamaTokenCallback
         ): Int
         @JvmStatic external fun nativeStop(handle: Long, generationId: Long)
+        @JvmStatic external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean
+        @JvmStatic external fun nativeSupportsVision(handle: Long): Boolean
         @JvmStatic external fun nativeGetMetadata(handle: Long): String?
         @JvmStatic external fun nativeResetAfterValidation(handle: Long)
         @JvmStatic external fun nativeClearProbeReferences()
@@ -1102,6 +1114,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             if (!nativeBridge.isAvailable()) {
                 throw IllegalStateException("Native library libsolus_llama.so is not available on this device/ABI")
             }
+            validateGgufFilesBeforeLoad(modelPaths)
             handle = AppTrace.section("cpu_gpu_loading") {
                 NativeBreadcrumbStore.withBreadcrumb(
                     context = context,
@@ -1129,7 +1142,7 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 val cat = nativeBridge.getLastFailureCategory()
                 val code = nativeBridge.getLastFailureCode()
                 val nativeErr = nativeBridge.getLastError()?.takeIf { it.isNotBlank() } ?: "unknown native loader failure"
-                if (cat == "UserStopped" || nativeErr.contains("cancelled", ignoreCase = true) || nativeErr.contains("user", ignoreCase = true)) {
+                if (cat == "UserStopped" || nativeErr.contains("cancelled", ignoreCase = true) || nativeErr.contains("canceled", ignoreCase = true)) {
                     throw CancellationException("Model loading cancelled: $nativeErr")
                 }
                 val suffix = if (!cat.isNullOrBlank()) " [$cat:$code]" else ""
@@ -1319,6 +1332,21 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
                 evaluatedPromptTokens: Int
             ) {
                 if (activeGenerationId == genId) {
+                    val evalTok = evaluatedPromptTokens.coerceAtLeast(0)
+                    val ppTokS = if (prefillDurationMs > 0L && evalTok > 0) {
+                        evalTok * 1000.0 / prefillDurationMs
+                    } else 0.0
+                    val tgTokS = if (decodeDurationMs > 0L && tokenCount > 0) {
+                        tokenCount * 1000.0 / decodeDurationMs
+                    } else 0.0
+                    Log.i(
+                        TtftLog.TAG,
+                        "gguf prefill=${prefillDurationMs}ms decode=${decodeDurationMs}ms " +
+                            "tok=$promptTokens reused=$reusedPromptTokens eval=$evalTok " +
+                            "gen=$tokenCount pp=${"%.1f".format(java.util.Locale.US, ppTokS)} " +
+                            "tg=${"%.1f".format(java.util.Locale.US, tgTokS)} " +
+                            "backend=${activeBackend.displayName} ctx=${actualConfiguration?.contextWindow ?: 0}"
+                    )
                     onMetrics?.invoke(
                         LlamaGenerationMetrics(
                             prefillDurationMs = prefillDurationMs,
@@ -1568,6 +1596,85 @@ class LlamaCppEngine @VisibleForTesting internal constructor(
             null
         } finally {
             synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    /**
+     * Updates active LLM decode and batch thread counts immediately without reloading the model.
+     * Note: multimodal projector (`mtmd`) threads are fixed at projector init time.
+     */
+    fun setThreads(nThreads: Int, nThreadsBatch: Int = nThreads): Boolean {
+        var leaseHandle = 0L
+        synchronized(lifecycleLock) {
+            leaseHandle = acquireOperationLeaseUnlocked()
+            if (leaseHandle == 0L) return false
+        }
+        return try {
+            if (!nativeBridge.isAvailable()) return false
+            val ok = nativeBridge.setThreads(leaseHandle, nThreads, nThreadsBatch)
+            if (ok) {
+                _actualConfiguration = _actualConfiguration?.copy(
+                    threads = nThreads,
+                    prefillThreads = nThreadsBatch
+                )
+            }
+            ok
+        } catch (e: Exception) {
+            safeLogW("Failed to update thread count: ${e.message}")
+            false
+        } finally {
+            synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    /**
+     * Returns true only when the native `mtmd` vision projector initialized and reports vision support.
+     */
+    fun supportsVision(): Boolean {
+        var leaseHandle = 0L
+        synchronized(lifecycleLock) {
+            leaseHandle = acquireOperationLeaseUnlocked()
+            if (leaseHandle == 0L) return false
+        }
+        return try {
+            nativeBridge.isAvailable() && nativeBridge.supportsVision(leaseHandle)
+        } catch (e: Exception) {
+            safeLogW("Failed to query native supportsVision: ${e.message}")
+            false
+        } finally {
+            synchronized(lifecycleLock) { releaseOperationLeaseUnlocked() }
+        }
+    }
+
+    private fun validateGgufFilesBeforeLoad(modelPaths: List<String>) {
+        if (modelPaths.isEmpty()) {
+            throw IllegalStateException("Corrupt or invalid GGUF file: no model files provided.")
+        }
+        modelPaths.forEachIndexed { idx, path ->
+            val file = File(path)
+            if (!file.isFile) {
+                if (modelPaths.size > 1) {
+                    throw IllegalStateException("Incomplete multi-part GGUF: shard ${idx + 1}/${modelPaths.size} missing (${file.name}).")
+                }
+                throw IllegalStateException("Corrupt or invalid GGUF file: model file not found (${file.name}).")
+            }
+            if (file.length() < 24L) {
+                throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' is truncated (${file.length()} bytes).")
+            }
+            val header = ByteArray(8)
+            val readCount = java.io.FileInputStream(file).use { it.read(header) }
+            if (readCount != 8 || header[0] != 'G'.code.toByte() || header[1] != 'G'.code.toByte() ||
+                header[2] != 'U'.code.toByte() || header[3] != 'F'.code.toByte()
+            ) {
+                throw IllegalStateException("Corrupt or invalid GGUF file: '${file.name}' does not start with a valid GGUF header.")
+            }
+            val version = (header[4].toInt() and 0xFF) or
+                ((header[5].toInt() and 0xFF) shl 8) or
+                ((header[6].toInt() and 0xFF) shl 16) or
+                ((header[7].toInt() and 0xFF) shl 24)
+            if (version < 2 || version > 3) {
+                throw IllegalStateException("Unsupported GGUF version $version in '${file.name}' (Solus supports GGUF v2 and v3).")
+            }
         }
     }
 

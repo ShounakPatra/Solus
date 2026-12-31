@@ -89,7 +89,6 @@ internal class RepositoryFileTransfer(private val root: File, private val client
         if (completeSize > 0 && part.isFile && part.length() == completeSize) {
             if (verify(part)) {
                 target.parentFile?.mkdirs()
-                if (target.exists() && !target.delete()) throw IOException("Could not replace ${file.path}")
                 if (!part.renameTo(target)) throw IOException("Could not publish ${file.path}")
                 metadata.delete()
                 onProgress(completeSize, completeSize)
@@ -119,24 +118,23 @@ internal class RepositoryFileTransfer(private val root: File, private val client
                 val total = range?.groupValues?.get(3)?.toLong() ?: response.body.contentLength()
                 if (file.sizeBytes > 0 && total >= 0 && total != file.sizeBytes) throw IOException("Unexpected file size")
                 val expected = file.sizeBytes.takeIf { it > 0 } ?: total
-                val digest = file.sha256?.let { MessageDigest.getInstance("SHA-256") }
-                var bytes = if (append) offset else 0L
-                if (append && digest != null) part.inputStream().use { input ->
-                    val buffer = ByteArray(65536)
-                    while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
-                }
                 val validator = response.header("ETag")?.takeUnless { it.startsWith("W/") } ?: response.header("Last-Modified").orEmpty()
                 val oldValidator = saved?.optString("validator").orEmpty()
                 if (append && oldValidator.isNotBlank() && validator.isNotBlank() && oldValidator != validator) {
                     discardPartial = true
                     throw IOException("Download source changed; select again to restart")
                 }
+                val digest = file.sha256?.let { MessageDigest.getInstance("SHA-256") }
+                var bytes = if (append) offset else 0L
+                if (append && digest != null) part.inputStream().use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+                }
                 if (!append) part.delete()
                 identity.put("total", expected)
-                identity.put("validator", response.header("ETag")?.takeUnless { it.startsWith("W/") }
-                    ?: response.header("Last-Modified").orEmpty())
+                identity.put("validator", validator)
                 metadata.writeText(identity.toString())
-                response.body.byteStream().use { input -> java.io.FileOutputStream(part, append).use { output ->
+                response.body.byteStream().use { input -> java.io.BufferedOutputStream(java.io.FileOutputStream(part, append), 64 * 1024).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         checkActive()
@@ -156,7 +154,6 @@ internal class RepositoryFileTransfer(private val root: File, private val client
                 }
             }
             target.parentFile?.mkdirs()
-            if (target.exists() && !target.delete()) throw IOException("Could not replace ${file.path}")
             if (!part.renameTo(target)) throw IOException("Could not publish ${file.path}")
             metadata.delete()
             return target

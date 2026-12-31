@@ -69,4 +69,56 @@ class ToolCallingLoopTest {
         } catch (_: kotlinx.coroutines.CancellationException) { }
         assertEquals(0, executions)
     }
+
+    @Test fun terminalRoundTrailingToolCallDegradesGracefullyWithoutThrowing() = runBlocking<Unit> {
+        val uses = mutableListOf<ToolUse>()
+        var generations = 0
+        val answer = ToolCallingLoop.run(JSONArray(), listOf(CalculatorTool()), uses::add, {}) { request ->
+            generations++
+            if (JSONObject(request).getBoolean("allow_calls")) {
+                call()
+            } else {
+                // Noncompliant small local model emits tool_calls even with allow_calls=false
+                JSONObject("""{"role":"assistant","content":"Final text kept","tool_calls":[{"id":"call_extra","type":"function","function":{"name":"calculator","arguments":"{\"expression\":\"2+2\"}"}}]}""")
+            }
+        }
+        assertEquals(4, generations)
+        assertEquals("Final text kept", answer.getString("content"))
+        assertFalse(answer.has("tool_calls"))
+        assertEquals(4, uses.size)
+        assertEquals("Ignored: tool-call round limit reached", uses.last().result)
+    }
+
+    @Test fun toolResultsAreTruncatedPerResultAndPerRound() = runBlocking<Unit> {
+        val hugePayload = "A".repeat(10_000)
+        val bigTool = object : ChatTool {
+            override val name = "big_search"
+            override fun getToolDescriptionJsonString() = """{"name":"big_search","description":"returns big text","parameters":{"type":"object","properties":{}}}"""
+            override fun execute(paramsJsonString: String) = hugePayload
+        }
+        val uses = mutableListOf<ToolUse>()
+        var rounds = 0
+        var injectedMessages = JSONArray()
+        ToolCallingLoop.run(JSONArray(), listOf(bigTool), uses::add, {}) { request ->
+            if (rounds++ == 0) {
+                val calls = JSONArray()
+                repeat(4) { i ->
+                    calls.put(JSONObject().put("id", "c$i").put("type", "function")
+                        .put("function", JSONObject().put("name", "big_search").put("arguments", "{}")))
+                }
+                JSONObject().put("role", "assistant").put("content", "").put("tool_calls", calls)
+            } else {
+                injectedMessages = JSONObject(request).getJSONArray("messages")
+                JSONObject().put("content", "done")
+            }
+        }
+        val toolContents = (0 until injectedMessages.length())
+            .map { injectedMessages.getJSONObject(it) }
+            .filter { it.optString("role") == "tool" }
+            .map { it.getString("content") }
+        assertEquals(4, toolContents.size)
+        assertTrue(toolContents.all { it.length <= ToolCallingLoop.MAX_TOOL_RESULT_CHARS })
+        assertTrue(toolContents.sumOf { it.length } <= ToolCallingLoop.MAX_ROUND_TOOL_CHARS)
+        assertTrue(toolContents.first().endsWith("[truncated]"))
+    }
 }

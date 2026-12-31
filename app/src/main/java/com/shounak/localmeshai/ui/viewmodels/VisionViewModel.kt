@@ -333,7 +333,34 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     val selectedModelPath: String? get() = currentModelPath
     private var currentBundle: ModelBundle? = null
     private var currentModelId: String = ""
-    private var currentModelName: String = ""
+    private val _currentModelNameFlow = MutableStateFlow("")
+    private var currentModelName: String
+        get() = _currentModelNameFlow.value
+        set(value) {
+            _currentModelNameFlow.value = value
+        }
+    private var visionWakeLock: android.os.PowerManager.WakeLock? = null
+
+    private fun setVisionWakeLockHeld(held: Boolean) {
+        try {
+            if (held) {
+                val lock = visionWakeLock ?: run {
+                    val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::VisionInferenceWakeLock")
+                        ?.apply { setReferenceCounted(false) }
+                        ?.also { visionWakeLock = it }
+                }
+                if (lock != null && !lock.isHeld) {
+                    lock.acquire(3L * 60L * 60L * 1000L)
+                }
+            } else {
+                visionWakeLock?.let { lock ->
+                    if (lock.isHeld) lock.release()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
     private var currentModelSize: String = ""
     private var currentContextWindowTokensTokens: Int? = null
     private var currentSupportsAudioInput: Boolean = false
@@ -670,6 +697,70 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        // Keep multimodal model loading, preparing, and answer generation alive in background
+        // and surface Vision's true phase & model name in Live Updates / Dynamic Island.
+        com.shounak.localmeshai.services.ModelExecutionController.setVisionStopHandler {
+            viewModelScope.launch {
+                try {
+                    stopAnalyzing()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine<Any?, Pair<Boolean, com.shounak.localmeshai.services.ModelExecutionNotificationState>>(
+                appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
+                _currentModelNameFlow,
+                isInitializing,
+                isAnalyzing,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow,
+                _sessionState
+            ) { values ->
+                val enabled = values[0] as Boolean
+                val modelName = values[1] as String
+                val initializing = values[2] as Boolean
+                val analyzing = values[3] as Boolean
+                val stopping = values[4] as Boolean
+                val runtimeBusy = values[5] as Boolean
+                val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val sessionState = values[7] as InferenceSessionState
+                val visionRuntimeBusy = runtimeBusy && activeOwner == ModelRuntimeOwner.Vision
+                val preparingPrompt = analyzing && sessionState is InferenceSessionState.Preparing
+                enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
+                    enabled = enabled,
+                    modelName = modelName,
+                    isInitializing = initializing,
+                    isGenerating = analyzing,
+                    isStopping = stopping,
+                    isRuntimeBusy = visionRuntimeBusy,
+                    modelLoadState = com.shounak.localmeshai.ai.ModelLoadState.Unloaded,
+                    imageState = com.shounak.localmeshai.models.state.ImageGenerationState.Idle,
+                    isPreparingPrompt = preparingPrompt
+                )
+            }.distinctUntilChanged().collect { (enabled, state) ->
+                com.shounak.localmeshai.services.ModelExecutionController.updateVision(
+                    context = getApplication(),
+                    enabled = enabled,
+                    state = state
+                )
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                isInitializing,
+                isAnalyzing,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow
+            ) { initializing, analyzing, stopping, runtimeBusy, activeOwner ->
+                val visionRuntimeBusy = runtimeBusy && activeOwner == ModelRuntimeOwner.Vision
+                initializing || analyzing || stopping || visionRuntimeBusy
+            }.distinctUntilChanged().collect { active ->
+                setVisionWakeLockHeld(active)
+            }
+        }
         viewModelScope.launch {
             appSettings.settings
                 .map { it.autoUnloadMinutes }
@@ -694,7 +785,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     val path = currentModelPath
-                    if (path != null && _isModelReady.value) {
+                    if (path != null && (_isModelReady.value || _isInitializing.value)) {
                         Log.i("VisionViewModel", "Backend preference changed to $newPref, reloading vision model: $path")
                         initModel(
                             path = path,
@@ -707,6 +798,38 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                             forceReload = true,
                             bundle = currentBundle
                         )
+                    }
+                }
+        }
+        // Apply CPU decode/batch thread changes live to LLM and reload idle paired mmproj only when decode threads change
+        viewModelScope.launch {
+            var previousDecodeOverride = appSettings.settings.value.cpuThreadsOverride
+            appSettings.settings
+                .map { it.cpuThreadsOverride to it.cpuBatchThreadsOverride }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (decodeOverride, _) ->
+                    val decodeChanged = decodeOverride != previousDecodeOverride
+                    previousDecodeOverride = decodeOverride
+                    val path = currentModelPath
+                    if (path != null && _isModelReady.value) {
+                        val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
+                        val effectiveBatch = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveBatchThreads(getApplication(), effectiveThreads)
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveBatch)
+                        Log.i("VisionViewModel", "CPU threads updated to $effectiveThreads/$effectiveBatch (appliedLive=$appliedLive, decodeChanged=$decodeChanged) for $path")
+                        if (decodeChanged && appliedLive && currentBundle?.projectorArtifact != null && !_isAnalyzing.value) {
+                            initModel(
+                                path = path,
+                                modelId = currentModelId,
+                                modelName = currentModelName,
+                                modelSize = currentModelSize,
+                                contextWindowTokens = defaultProfileContext,
+                                supportsAudioInput = currentSupportsAudioInput,
+                                allowUnsafeOverride = currentAllowUnsafeOverride,
+                                forceReload = true,
+                                bundle = currentBundle
+                            )
+                        }
                     }
                 }
         }
@@ -919,7 +1042,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     ioMutex.withLock {
                         // A newer init has been requested or cancelled; drop this one silently.
                         if (myGen != initGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) return@withLock
-                        AppCacheCleaner.clearAppCache(getApplication())
+                        com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(getApplication())
+                            .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
                         try {
                             inferenceManager.initialize(
                                 modelPath = path,
@@ -1379,11 +1503,10 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         _isAnalyzing.value = true
-        _sessionState.value = InferenceSessionState.Generating(
+        _sessionState.value = InferenceSessionState.Preparing(
             modelId = currentModelId,
-            requestId = requestId,
-            tokensPerSecond = _tokensPerSecond.value,
-            isThinking = _thinkingMode.value
+            stage = if (!_isModelReady.value) com.shounak.localmeshai.ai.ModelLoadStage.General
+            else com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
         )
         timing.recordAcknowledged()
         val thinkingModeForRequest = thinkingMode
@@ -1393,6 +1516,48 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         fun isCurrentRequest(): Boolean = activeRequestId == requestId && currentModelEpoch == reqModelEpoch &&
             _currentSessionId.value == activeSessionId &&
             assistantIndex < messages.size && messages[assistantIndex].id == assistantMessageId && myGen == analysisGeneration
+        fun syncSessionStateForProgress(progress: RequestProgress) {
+            if (_sessionState.value is InferenceSessionState.Stopping) return
+            when (progress) {
+                RequestProgress.LoadingModel,
+                RequestProgress.ValidatingBackend,
+                RequestProgress.RecoveringOnCpu -> {
+                    val cur = _sessionState.value
+                    if (cur !is InferenceSessionState.Preparing || cur.stage is com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation) {
+                        _sessionState.value = InferenceSessionState.Preparing(
+                            modelId = currentModelId,
+                            stage = com.shounak.localmeshai.ai.ModelLoadStage.General
+                        )
+                    }
+                }
+                RequestProgress.PreparingInput,
+                RequestProgress.ProcessingPrompt -> {
+                    _sessionState.value = InferenceSessionState.Preparing(
+                        modelId = currentModelId,
+                        stage = com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
+                    )
+                }
+                RequestProgress.Generating,
+                RequestProgress.UsingTools,
+                RequestProgress.RetryingWithoutTools -> {
+                    if (_sessionState.value !is InferenceSessionState.Generating) {
+                        _sessionState.value = InferenceSessionState.Generating(
+                            modelId = currentModelId,
+                            requestId = requestId,
+                            tokensPerSecond = _tokensPerSecond.value,
+                            isThinking = thinkingModeForRequest
+                        )
+                    }
+                }
+                RequestProgress.StoppingAfterTimeout -> {
+                    _sessionState.value = InferenceSessionState.Stopping(
+                        modelId = currentModelId,
+                        requestId = requestId,
+                        targetState = "ready"
+                    )
+                }
+            }
+        }
         val historySnapshot = messages.toList()
         val sessionSnapshot = imageChatSessions.firstOrNull { it.id == activeSessionId }
 
@@ -1523,7 +1688,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     val uIndex = messages.indexOfFirst { it.id == userMessageId }
                     if (uIndex >= 0 && uIndex < messages.size) {
                         messages[uIndex] = messages[uIndex].copy(
-                            bitmap = effectiveBitmap,
+                            bitmap = if (persistentImageFile != null) null else effectiveBitmap,
                             imagePath = persistentImageFile?.absolutePath,
                             audioPath = persistentAudioFile?.absolutePath,
                             audioDurationMs = resolvedAudioDurationMs,
@@ -1712,6 +1877,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@withContext
                     if (_currentSessionId.value == activeSessionId && assistantIndex < messages.size) {
+                        syncSessionStateForProgress(RequestProgress.ProcessingPrompt)
                         messages[assistantIndex] = messages[assistantIndex].copy(
                             text = "Processing prompt…",
                             progress = RequestProgress.ProcessingPrompt
@@ -1726,7 +1892,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     if (!isCurrentRequest()) return@launch
                     liveUpdates.receiveAsFlow().collect { snap ->
                         if (activeRequestId == requestId && myGen == analysisGeneration && currentModelEpoch == reqModelEpoch && _currentSessionId.value == activeSessionId && assistantIndex < messages.size && messages[assistantIndex].terminalStatus == null) {
-                            if (snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()) timing.recordFirstVisibleText()
+                            val hasVisibleText = snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()
+                            if (hasVisibleText) {
+                                timing.recordFirstVisibleText()
+                                syncSessionStateForProgress(RequestProgress.Generating)
+                            }
                             _answer.value = snap.answerText
                             if (snap.answerText.isNotBlank()) {
                                 voiceStreamingObserver?.onStreamingAnswerSnapshot(requestId, snap.answerText)
@@ -1740,7 +1910,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 isThinkingActive = snap.isThinkingActive,
                                 revision = messages[assistantIndex].revision + 1,
                                 responseFormatVersion = 1,
-                                progress = if (snap.answerText.isBlank() && snap.reasoningText.isBlank()) messages[assistantIndex].progress else RequestProgress.Generating
+                                progress = if (!hasVisibleText) messages[assistantIndex].progress else RequestProgress.Generating
                             )
                         }
                     }
@@ -1764,6 +1934,9 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                             historySnapshot.any { it.audioPath != null }
                         if (inferenceManager.needsMediaEncoders(needsVision, needsAudio)) {
                             timing.startLoading()
+                            withContext(Dispatchers.Main.immediate) {
+                                if (isCurrentRequest()) syncSessionStateForProgress(RequestProgress.LoadingModel)
+                            }
                             try { inferenceManager.prepareMediaEncoders(needsVision, needsAudio, thinkingPreference = thinkingModeForRequest) }
                             finally {
                                 timing.endLoading()
@@ -1837,6 +2010,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                                     if (myGen == analysisGeneration && reqModelEpoch == currentModelEpoch && _currentSessionId.value == activeSessionId && assistantIndex < messages.size) {
+                                        if (messages[assistantIndex].terminalStatus == null) syncSessionStateForProgress(p)
                                         messages[assistantIndex] = messages[assistantIndex].copy(progress = if (messages[assistantIndex].terminalStatus == null) p else null)
                                     }
                                 }
@@ -2406,6 +2580,11 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         deleteSessions(listOf(sessionId))
     }
 
+    fun deleteChatSessions(sessionIds: List<String>) {
+        if (sessionIds.isEmpty()) return
+        deleteSessions(sessionIds.distinct())
+    }
+
     fun clearHistory() {
         deleteSessions(imageChatSessions.map { it.id })
     }
@@ -2499,7 +2678,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                     audioDurationMs = if (audioDurationMs > 0L) audioDurationMs else previous.audioDurationMs,
                     documentName = documentName ?: previous.documentName,
                     documentId = sessionDocId,
-                    messages = messages.toList()
+                    messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it }
                 )
                 if (currentSessionDocumentId == null && sessionDocId != null) {
                     currentSessionDocumentId = sessionDocId
@@ -2533,7 +2712,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = audioDurationMs,
             documentName = documentName,
             documentId = sessionDocId,
-            messages = messages.toList(),
+            messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it },
             backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
                 activeBackendLabel = _activeBackend.value,
                 configuredPreference = appSettings.settings.value.llamaBackendPreference
@@ -2618,7 +2797,7 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
             audioDurationMs = if (audioDurationMs > 0L) audioDurationMs else (anyUserWithAudio?.audioDurationMs ?: previous?.audioDurationMs ?: 0L),
             documentName = documentName ?: anyUserWithDoc?.documentName ?: previous?.documentName,
             documentId = sessionDocId,
-            messages = messages.toList(),
+            messages = messages.map { if (it.bitmap != null) it.copy(bitmap = null) else it },
             backendPreference = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveSessionEnginePreference(
                 activeBackendLabel = _activeBackend.value,
                 configuredPreference = appSettings.settings.value.llamaBackendPreference,
@@ -3019,7 +3198,6 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
                 message.text.trim() !in PLACEHOLDER_ANSWERS
         }
         if (assistantIndex == -1) {
-            persistSessions()
             return
         }
         val userMessage = messages.take(assistantIndex).lastOrNull { it.isUser } ?: return
@@ -3061,6 +3239,8 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        setVisionWakeLockHeld(false)
+        com.shounak.localmeshai.services.ModelExecutionController.clearVision(getApplication())
         documentPreparation.cancel()
         imagePreparation.cancel()
         saveVisibleConversationIfComplete()
@@ -3068,15 +3248,15 @@ class VisionViewModel(application: Application) : AndroidViewModel(application) 
         val temporaryId = _currentSessionId.value.takeIf { _temporaryChat.value }
         val token = coordinatorToken
         ModelRuntimeCoordinator.shutdownScope.launch {
+            var canUnregister = false
             try {
-                kotlinx.coroutines.withTimeout(10_000L) {
-                    releaseJob?.join()
-                }
-                if (lastShutdownResult?.isSuccess == true && temporaryId != null) {
+                val joinOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob, timeoutMs = 30_000L)
+                canUnregister = joinOk && lastShutdownResult?.isSuccess != false
+                if (joinOk && lastShutdownResult?.isSuccess == true && temporaryId != null) {
                     com.shounak.localmeshai.features.TemporaryChatFiles.discard(temporaryAttachments.getSessionAttachmentsDir(com.shounak.localmeshai.data.ChatKind.Vision, temporaryId))
                 }
             } finally {
-                if (token != null) {
+                if (canUnregister && token != null) {
                     ModelRuntimeCoordinator.unregister(ModelRuntimeOwner.Vision, token)
                 }
                 coordinatorToken = null

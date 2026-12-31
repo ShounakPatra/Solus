@@ -201,6 +201,8 @@ class ErrorClassifierTest {
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Low Memory Process Kill (LMK)"))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("ENOSPC: No space left on device"))
         assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError("Generation was interrupted; retry available."))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError(com.shounak.localmeshai.ai.ResponseFinalizer.FAILED_NO_ANSWER_MESSAGE))
+        assertFalse(ErrorClassifier.shouldAllowRepoReportForInlineError(com.shounak.localmeshai.ai.PromptTimeoutException().message))
         assertTrue(ErrorClassifier.shouldAllowRepoReportForInlineError("OrtException: Invalid graph node shape mismatch"))
     }
 
@@ -230,5 +232,46 @@ class ErrorClassifierTest {
         assertFalse(fgGpuAnr.isReportableBug)
         assertTrue(fgGpuAnr.headline.contains("GPU", ignoreCase = true))
         assertTrue(fgGpuAnr.recommendation.contains("CPU", ignoreCase = true))
+    }
+
+    @Test
+    fun classifiesLiteRtTokenOverflowAsRecoverableContextLimit() {
+        val raw = "Status Code: 3. Message: Input token ids are too long. Exceeding the maximum number of tokens allowed: 4874 >= 4096"
+        assertTrue(ErrorClassifier.isRecoverableInlineError(null, raw))
+        val explanation = ErrorClassifier.explainCrashReport(
+            title = "Vision Model Inference Error",
+            details = "Model: Gemma 4 E2B IT (LiteRT) | Backend: LiteRT-LM CPU | Ctx: 4096\n$raw"
+        )
+        assertEquals("CONTEXT LIMIT", explanation.categoryBadge)
+        assertFalse(explanation.isReportableBug)
+    }
+
+    @Test
+    fun classifiesGgufFormatAndCorruptionErrors() {
+        val arch = ErrorClassifier.classify("GGUF initialization failed [UnsupportedTemplate:-3]: unknown model architecture: 'lfm3' — this model requires a newer Solus / llama.cpp build.")
+        assertEquals(ErrorCategory.RuntimeUnsupported, arch!!.category)
+
+        val missing = ErrorClassifier.classify("GGUF initialization failed [UnsupportedTemplate:-3]: Missing required GGUF tensor (error loading model tensors: tensor 'blk.0.ssm_beta.weight' not found) — this model uses a newer or incompatible GGUF layout.")
+        assertEquals(ErrorCategory.RuntimeUnsupported, missing!!.category)
+
+        val split = ErrorClassifier.classify("Incomplete multi-part GGUF: shard 2/2 missing (model-00002-of-00002.gguf).")
+        assertEquals(ErrorCategory.InvalidFormat, split!!.category)
+
+        val corrupt = ErrorClassifier.classify("Corrupt or invalid GGUF file: 'bad.gguf' does not start with a valid GGUF header.")
+        assertEquals(ErrorCategory.InvalidFormat, corrupt!!.category)
+
+        val archExplain = ErrorClassifier.explainCrashReport(
+            "Model Load Error",
+            "GGUF initialization failed [UnsupportedTemplate:-3]: unknown model architecture: 'lfm3' — this model requires a newer Solus / llama.cpp build."
+        )
+        assertEquals("UNSUPPORTED FORMAT", archExplain.categoryBadge)
+        assertFalse(archExplain.isReportableBug)
+
+        val corruptExplain = ErrorClassifier.explainCrashReport(
+            "Model Load Error",
+            "Incomplete multi-part GGUF: shard 2/2 missing (model-00002-of-00002.gguf)."
+        )
+        assertEquals("INVALID FORMAT", corruptExplain.categoryBadge)
+        assertFalse(corruptExplain.isReportableBug)
     }
 }

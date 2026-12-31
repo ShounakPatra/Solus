@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,9 @@ fun InferenceTelemetryBar(
     npuUnavailableReason: String? = null,
     npuWarningReason: String? = null,
     onSelectBackendPreference: ((String) -> Unit)? = null,
+    cpuThreadsOverride: Int = 0,
+    cpuBatchThreadsOverride: Int = 0,
+    onSelectThreadPreset: ((decodeOverride: Int, batchOverride: Int) -> Unit)? = null,
     batteryTempC: Float? = null,
     availableRamMb: Long? = null,
     accentColor: Color = Color(0xFF38BDF8),
@@ -99,6 +103,8 @@ fun InferenceTelemetryBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val showSpinner = runtimeStatus == "Loading…" || runtimeStatus == "Preparing…" || runtimeStatus == "Stopping"
+            val prioritizeStatus = showSpinner || runtimeStatus == "Load failed"
             if (isNoModel) {
                 Text(
                     text = "No model",
@@ -112,14 +118,22 @@ fun InferenceTelemetryBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = AppIcons.Speed,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(13.dp)
-                    )
+                    if (showSpinner) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.5.dp,
+                            color = accentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = AppIcons.Speed,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                     Text(
-                        text = if (tokensPerSecond > 0f) String.format(Locale.US, "%.1f t/s", tokensPerSecond) else runtimeStatus,
+                        text = if (!prioritizeStatus && tokensPerSecond > 0f) String.format(Locale.US, "%.1f t/s", tokensPerSecond) else runtimeStatus,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accentColor,
@@ -133,7 +147,7 @@ fun InferenceTelemetryBar(
                 contextIndicator()
             }
 
-            if (!isNoModel && lastInferenceMs > 0L) {
+            if (!isNoModel && !prioritizeStatus && lastInferenceMs > 0L) {
                 Text(text = "·", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569), maxLines = 1)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -146,7 +160,11 @@ fun InferenceTelemetryBar(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = "${lastInferenceMs}ms",
+                        text = if (lastInferenceMs >= 10_000L) {
+                            String.format(Locale.US, "%.1fs", lastInferenceMs / 1000.0)
+                        } else {
+                            "${lastInferenceMs}ms"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFFC084FC),
@@ -206,7 +224,7 @@ fun InferenceTelemetryBar(
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
-                        text = badgeLabel,
+                        text = compactBackendBadgeLabel(badgeLabel),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = badgeTint,
@@ -310,6 +328,253 @@ fun InferenceTelemetryBar(
                 }
             }
 
+            if (onSelectThreadPreset != null) {
+                val barContext = androidx.compose.ui.platform.LocalContext.current
+                val maxCores = remember { maxOf(1, Runtime.getRuntime().availableProcessors()) }
+                val autoThreads = remember(barContext, cpuThreadsOverride, cpuBatchThreadsOverride) {
+                    com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(barContext).cpuThreads
+                }
+                var threadMenuExpanded by remember { mutableStateOf(false) }
+                var threadMenuDismissedAtMs by remember { mutableStateOf(0L) }
+                var showCustomThreadDialog by remember { mutableStateOf(false) }
+                val threadBadgeLabel = if (cpuThreadsOverride <= 0 && cpuBatchThreadsOverride <= 0) {
+                    "${autoThreads}T"
+                } else {
+                    com.shounak.localmeshai.ai.RuntimeExecutionPolicy.formatThreadPresetBadge(
+                        decodeOverride = cpuThreadsOverride,
+                        batchOverride = cpuBatchThreadsOverride
+                    )
+                }
+                val threadArrowRot by animateFloatAsState(
+                    targetValue = if (threadMenuExpanded) 180f else 0f,
+                    label = "telemetry_thread_arrow_rotation"
+                )
+                val threadTint = Color(0xFF93C5FD)
+
+                Text(text = "·", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569), maxLines = 1)
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(threadTint.copy(alpha = 0.14f))
+                            .border(0.6.dp, threadTint.copy(alpha = 0.40f), CircleShape)
+                            .clickable {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (threadMenuExpanded) {
+                                    threadMenuExpanded = false
+                                    threadMenuDismissedAtMs = 0L
+                                } else if (now - threadMenuDismissedAtMs < 350L) {
+                                    threadMenuDismissedAtMs = 0L
+                                } else {
+                                    threadMenuExpanded = true
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = threadBadgeLabel,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = threadTint,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = AppIcons.Dropdown,
+                            contentDescription = "Select CPU core/thread preset",
+                            tint = threadTint,
+                            modifier = Modifier.size(13.dp).rotate(threadArrowRot)
+                        )
+                    }
+
+                    GlassDropdownMenu(
+                        expanded = threadMenuExpanded,
+                        onDismissRequest = {
+                            if (threadMenuExpanded) {
+                                threadMenuDismissedAtMs = android.os.SystemClock.elapsedRealtime()
+                            }
+                            threadMenuExpanded = false
+                        },
+                        hazeState = hazeState,
+                        offset = DpOffset(0.dp, 6.dp),
+                        transformOrigin = TransformOrigin(0.5f, 0f),
+                        centerUnderAnchor = true,
+                        modifier = Modifier.widthIn(min = 230.dp, max = 290.dp)
+                    ) {
+                        val presets = buildList {
+                            add(Triple("Auto (Recommended)", "Dynamic (${autoThreads}T decode · ${autoThreads}T batch)", 0 to 0))
+                            if (maxCores >= 2) add(Triple("2C / 2T", "2 decode · 2 batch (low heat)", 2 to 2))
+                            if (maxCores >= 4) add(Triple("4C / 4T", "4 decode · 4 batch", 4 to 4))
+                            if (maxCores >= 8) add(Triple("4C / 8T", "4 decode · 8 batch (fast prompt)", 4 to 8))
+                            if (maxCores >= 6) add(Triple("6C / 6T", "6 decode · 6 batch", 6 to 6))
+                            if (maxCores >= 8) add(Triple("8C / 8T", "8 decode · 8 batch (all cores)", 8 to 8))
+                        }
+                        presets.forEach { (title, subtitle, pair) ->
+                            val isSelected = cpuThreadsOverride == pair.first && cpuBatchThreadsOverride == pair.second
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) colors.primary else colors.onSurface
+                                            )
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Icon(
+                                                imageVector = AppIcons.Check,
+                                                contentDescription = "Selected",
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    threadMenuDismissedAtMs = 0L
+                                    threadMenuExpanded = false
+                                    onSelectThreadPreset(pair.first, pair.second)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                    Text(
+                                        text = "Custom…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.primary
+                                    )
+                                    Text(
+                                        text = "Pick decode & batch threads (1–$maxCores)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                threadMenuDismissedAtMs = 0L
+                                threadMenuExpanded = false
+                                showCustomThreadDialog = true
+                            }
+                        )
+                    }
+                }
+
+                if (showCustomThreadDialog) {
+                    var draftDecode by remember(cpuThreadsOverride) {
+                        mutableStateOf((if (cpuThreadsOverride > 0) cpuThreadsOverride else minOf(4, maxCores)).coerceIn(1, maxCores))
+                    }
+                    var draftBatch by remember(cpuBatchThreadsOverride, draftDecode) {
+                        mutableStateOf((if (cpuBatchThreadsOverride > 0) cpuBatchThreadsOverride else draftDecode).coerceIn(1, maxCores))
+                    }
+                    SolusDialog(
+                        onDismissRequest = { showCustomThreadDialog = false }
+                    ) {
+                        val cardShape = RoundedCornerShape(24.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth(0.9f)
+                                .widthIn(max = 380.dp)
+                                .clip(cardShape)
+                                .background(colors.surfaceContainerHigh.copy(alpha = 0.96f))
+                                .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), cardShape)
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Custom CPU Threads",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onSurface
+                                )
+                                Text(
+                                    text = "Tune decode (token gen) & batch (prompt eval) threads live on $maxCores available cores.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Decode threads", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                                    Text("${draftDecode}T", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = colors.primary)
+                                }
+                                if (maxCores > 1) {
+                                    androidx.compose.material3.Slider(
+                                        value = draftDecode.toFloat(),
+                                        onValueChange = { draftDecode = kotlin.math.round(it).toInt().coerceIn(1, maxCores) },
+                                        valueRange = 1f..maxCores.toFloat(),
+                                        steps = (maxCores - 2).coerceAtLeast(0)
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Batch / prompt threads", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                                    Text("${draftBatch}T", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = colors.primary)
+                                }
+                                if (maxCores > 1) {
+                                    androidx.compose.material3.Slider(
+                                        value = draftBatch.toFloat(),
+                                        onValueChange = { draftBatch = kotlin.math.round(it).toInt().coerceIn(1, maxCores) },
+                                        valueRange = 1f..maxCores.toFloat(),
+                                        steps = (maxCores - 2).coerceAtLeast(0)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        onSelectThreadPreset(0, 0)
+                                        showCustomThreadDialog = false
+                                    }
+                                ) {
+                                    Text("Reset Auto", color = colors.onSurfaceVariant)
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                com.shounak.localmeshai.utils.LiquidGlassButton(
+                                    onClick = {
+                                        onSelectThreadPreset(draftDecode, draftBatch)
+                                        showCustomThreadDialog = false
+                                    },
+                                    hazeState = hazeState ?: remember { HazeState() },
+                                    shape = RoundedCornerShape(14.dp),
+                                    tintColor = colors.primary.copy(alpha = 0.28f),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    Text("Apply", fontWeight = FontWeight.SemiBold, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (batteryTempC != null) {
                 Text(text = "·", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569), maxLines = 1)
                 Row(
@@ -344,6 +609,17 @@ fun InferenceTelemetryBar(
             }
         }
         }
+    }
+}
+
+private fun compactBackendBadgeLabel(label: String): String {
+    val trimmed = label.trim()
+    return when {
+        trimmed.length <= 10 -> trimmed
+        trimmed.startsWith("MediaTek ", ignoreCase = true) -> trimmed.substring(9).trim()
+        trimmed.startsWith("Qualcomm ", ignoreCase = true) -> trimmed.substring(9).trim()
+        trimmed.startsWith("Samsung ", ignoreCase = true) -> trimmed.substring(8).trim()
+        else -> trimmed
     }
 }
 

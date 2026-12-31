@@ -169,7 +169,13 @@ private val LOCAL_AI_WAIT_TIPS = listOf(
     "Everything runs 100% locally — your prompts never touch a cloud server.",
     "Tip: Open the Aurora Pulse grid below while weights warm up in RAM.",
     "ARMv8.2 dotprod & fp16 / Vulkan kernels accelerate on-device inference.",
-    "You can switch to Hands-Free Voice anytime using the waveform button."
+    "You can switch to Hands-Free Voice anytime using the waveform button.",
+    "First load compiles & caches kernels; later loads start noticeably faster.",
+    "Tip: Turn off unused tool skills in Settings to speed up the first token.",
+    "Smaller context windows (2k–4k) use less RAM and answer faster.",
+    "Keep Solus in the foreground while loading large models on 6–8 GB phones.",
+    "Tip: Toggle off Thinking mode on 2B models for snappier everyday replies.",
+    "Your chats stay private on-device with zero accounts or background telemetry."
 )
 
 /**

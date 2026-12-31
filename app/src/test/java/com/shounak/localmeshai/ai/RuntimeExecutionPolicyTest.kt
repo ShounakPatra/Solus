@@ -111,6 +111,14 @@ class RuntimeExecutionPolicyTest {
         assertEquals(6, RuntimeExecutionPolicy.resolve(8, 8.0, false, frequencies, 6).cpuThreads)
         assertEquals(2, RuntimeExecutionPolicy.resolve(8, 8.0, true, frequencies, 6).cpuThreads)
         assertEquals(2, RuntimeExecutionPolicy.resolve(8, 3.0, false, frequencies, 6).cpuThreads)
+        assertEquals(8, RuntimeExecutionPolicy.resolve(8, 8.0, false, frequencies, userThreadsOverride = 8).cpuThreads)
+        assertEquals(4, RuntimeExecutionPolicy.resolve(8, 3.0, true, frequencies, userThreadsOverride = 4).cpuThreads)
+        assertEquals(4, RuntimeExecutionPolicy.resolve(4, 8.0, false, emptyList(), userThreadsOverride = 12).cpuThreads)
+        assertEquals("Auto", RuntimeExecutionPolicy.formatThreadPresetBadge(0, 0))
+        assertEquals("4C/4T", RuntimeExecutionPolicy.formatThreadPresetBadge(4, 4))
+        assertEquals("4C/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(4, 8))
+        assertEquals("8C/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(8, 8))
+        assertEquals("Auto/8T", RuntimeExecutionPolicy.formatThreadPresetBadge(0, 8))
     }
 
     @Test
@@ -156,6 +164,65 @@ class RuntimeExecutionPolicyTest {
         )
         org.junit.Assert.assertNull(
             RuntimeExecutionPolicy.nextRecoveryIdentity(identity, IllegalStateException("SHA-256 checksum mismatch"))
+        )
+    }
+
+    @Test
+    fun resolveBatchThreadsMatchesDecodeThreadsUnlessExplicitlyOverridden() {
+        // 8-core phone (e.g. 4x A78 + 4x A55): auto keeps prefill on the 4 perf cores
+        // (matching IRIDIS & PocketPal) so A55 cores don't stall barrier sync.
+        assertEquals(
+            4,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = false
+            )
+        )
+        // 12-core phone also defaults auto prefill threads to decodeThreads.
+        assertEquals(
+            4,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 12,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = false
+            )
+        )
+        // Power save or low RAM stays conservative at decodeThreads.
+        assertEquals(
+            4,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 0,
+                isPowerSaveMode = true,
+                isLowRam = false
+            )
+        )
+        assertEquals(
+            2,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 2,
+                batchOverride = 0,
+                isPowerSaveMode = false,
+                isLowRam = true
+            )
+        )
+        // Explicit user override (e.g. 4C/6T or 4C/8T) always wins.
+        assertEquals(
+            6,
+            RuntimeExecutionPolicy.resolveBatchThreads(
+                availableProcessors = 8,
+                decodeThreads = 4,
+                batchOverride = 6,
+                isPowerSaveMode = true,
+                isLowRam = true
+            )
         )
     }
 }

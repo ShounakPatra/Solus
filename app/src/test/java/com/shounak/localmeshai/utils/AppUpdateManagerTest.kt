@@ -81,6 +81,19 @@ class AppUpdateManagerTest {
         assertEquals(9002, AppUpdateManager.BACKGROUND_UPDATE_JOB_ID)
         assertEquals(6 * 60 * 60 * 1000L, AppUpdateManager.UPDATE_CHECK_INTERVAL_MS)
         assertEquals(30 * 60 * 1000L, AppUpdateManager.UPDATE_CHECK_FLEX_MS)
+        assertEquals(3L * 24L * 60L * 60L * 1000L, AppUpdateManager.UPDATE_NOTIFICATION_INTERVAL_MS)
+    }
+
+    @Test
+    fun updateNotificationThrottlesToOnceEveryThreeDays() {
+        val threeDaysMs = AppUpdateManager.UPDATE_NOTIFICATION_INTERVAL_MS
+        val start = 1_700_000_000_000L
+        assertTrue("First notification should send", AppUpdateManager.shouldSendUpdateNotification(0L, start))
+        assertFalse("1 hour later must be suppressed", AppUpdateManager.shouldSendUpdateNotification(start, start + 3_600_000L))
+        assertFalse("Just under 3 days must be suppressed", AppUpdateManager.shouldSendUpdateNotification(start, start + threeDaysMs - 1L))
+        assertTrue("Exactly 3 days later should send again", AppUpdateManager.shouldSendUpdateNotification(start, start + threeDaysMs))
+        assertTrue("After 4 days should send again", AppUpdateManager.shouldSendUpdateNotification(start, start + threeDaysMs + 86_400_000L))
+        assertFalse("Clock moved backwards must not spam", AppUpdateManager.shouldSendUpdateNotification(start, start - 60_000L))
     }
 }
 

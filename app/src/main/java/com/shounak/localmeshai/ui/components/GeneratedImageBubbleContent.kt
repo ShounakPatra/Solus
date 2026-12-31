@@ -348,7 +348,7 @@ fun GeneratedImageBubbleContent(
         value = withContext(Dispatchers.IO) {
             val file = File(imagePath)
             if (file.isFile && file.length() > 0L) {
-                BitmapFactory.decodeFile(file.absolutePath)
+                com.shounak.localmeshai.utils.ImagePreviewDecoder.decode(file)
             } else {
                 null
             }
@@ -359,17 +359,18 @@ fun GeneratedImageBubbleContent(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (bitmap != null) {
+        val bmp = bitmap
+        if (bmp != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(bitmap!!.width.toFloat() / bitmap!!.height.coerceAtLeast(1).toFloat())
+                    .aspectRatio(bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat())
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF0E0E14))
                     .clickable(onClick = onFullscreenClick)
             ) {
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = promptText.ifBlank { "Offline generated image" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -511,7 +512,11 @@ fun GeneratedImageFullscreenDialog(
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = imagePath) {
         value = withContext(Dispatchers.IO) {
             val file = File(imagePath)
-            if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
+            if (file.isFile && file.length() > 0L) {
+                com.shounak.localmeshai.utils.ImagePreviewDecoder.decode(file)
+            } else {
+                null
+            }
         }
     }
 

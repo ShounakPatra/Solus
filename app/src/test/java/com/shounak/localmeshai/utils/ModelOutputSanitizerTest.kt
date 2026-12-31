@@ -131,4 +131,58 @@ class ModelOutputSanitizerTest {
         val raw = "<|turn>model\nHello! How can I help?<turn|>"
         assertEquals("Hello! How can I help?", ModelOutputSanitizer.cleanAssistantText(raw, "hi"))
     }
+
+    @Test
+    fun cleanIsIdempotentAcrossCorpus() {
+        val corpus = listOf(
+            "Hi! How can I assist you today?\u0120\u00F0\u013F\u0130 What can I do for you?",
+            "Hi\u0120\u00F0\u0141\u013A\u012C",
+            "Cafe",
+            "Caf\u00C3\u00A9",
+            "Sparkles:\u0120\u00E2\u013E\u00A8",
+            "M\u0101ori and \u0141\u00F3d\u017A stay readable.",
+            "<think>\nchecking\u0120spacing\n</think>\n\nDone.\u0120\u00F0\u013F\u0130",
+            "<start_of_turn>model\nA qubit can represent a combination of states.<end_of_turn>",
+            "Hi\nAssistant\n\nWhat is quantum computing?\n\nQuantum computing uses qubits.",
+            "Answer 🙂 🐦‍🔥 👩🏽‍💻 🇮🇳 🫩",
+            "Hi! I'm Your. You like ice cream, and your dog's name is Lambda.",
+            "Hi! I'm Your.",
+            "I'm Your. You prefer Kotlin.",
+            "Hi! I'm your assistant.",
+            "<|turn>model\nHello! How can I help?<turn|>"
+        )
+        for (sample in corpus) {
+            val once = ModelOutputSanitizer.clean(sample)
+            val twice = ModelOutputSanitizer.clean(once)
+            assertEquals("clean() was not idempotent for: $sample", once, twice)
+
+            val onceAssistant = ModelOutputSanitizer.cleanAssistantText(sample, "hi")
+            val twiceAssistant = ModelOutputSanitizer.cleanAssistantText(onceAssistant, "hi")
+            assertEquals("cleanAssistantText() was not idempotent for: $sample", onceAssistant, twiceAssistant)
+        }
+    }
+
+    @Test
+    fun stripsHallucinatedDateTimePlaceholderSentence() {
+        assertEquals(
+            "Hi! How can I help you today? \uD83D\uDE0A",
+            ModelOutputSanitizer.clean("Hi! How can I help you today? It is currently [current date and time]. \uD83D\uDE0A")
+        )
+        assertEquals(
+            "Hello!",
+            ModelOutputSanitizer.clean("It is currently [current date and time]. Hello!")
+        )
+        assertEquals(
+            "What is a [current date and time] placeholder?",
+            ModelOutputSanitizer.clean("What is a [current date and time] placeholder?")
+        )
+        assertEquals(
+            "Hi! How can I help you today?",
+            ModelOutputSanitizer.holdIncompleteDateTimePlaceholder("Hi! How can I help you today? It is currently [current date")
+        )
+        assertEquals(
+            "It is currently [raining] outside.",
+            ModelOutputSanitizer.holdIncompleteDateTimePlaceholder("It is currently [raining] outside.")
+        )
+    }
 }

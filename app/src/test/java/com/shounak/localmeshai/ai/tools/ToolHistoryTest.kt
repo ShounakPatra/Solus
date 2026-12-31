@@ -42,15 +42,19 @@ class ToolHistoryTest {
             fail("Malformed tool history was accepted")
         } catch (_: IllegalArgumentException) { }
     }
-    @Test fun toolSettingIsOptInAndPersistsUnderItsStableKey() {
+    @Test fun toolSettingDefaultsOffAndPersistsUnderItsStableKey() {
         val prefs = com.shounak.localmeshai.features.FeatureTestPreferences()
         val tokenStore = com.shounak.localmeshai.utils.HuggingFaceTokenStore(
             prefs, com.shounak.localmeshai.utils.TestTokenCipher())
         val settings = com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore)
         assertFalse(settings.settings.value.enableToolCalling)
+        assertTrue(settings.settings.value.enabledToolSkills.isEmpty())
         settings.updateSettings { it.copy(enableToolCalling = true) }
         assertTrue(prefs.getBoolean("enable_tool_calling", false))
         assertTrue(com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore).settings.value.enableToolCalling)
+        settings.updateSettings { it.copy(enableToolCalling = false) }
+        assertFalse(prefs.getBoolean("enable_tool_calling", true))
+        assertFalse(com.shounak.localmeshai.utils.AppSettings(prefs, tokenStore).settings.value.enableToolCalling)
     }
     @Test fun settingsExportAndOldBackupCompatibility() {
         val enabled = AppSettingsData(enableToolCalling = true)

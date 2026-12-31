@@ -7,13 +7,17 @@ class RepositoryFileSelectionTest {
     private fun repo(vararg paths: String) = ResolvedRepoInfo("owner/repo", "main", "abc123", paths.map { RepoFile(it, 100) })
     private fun plan(repo: ResolvedRepoInfo, vararg paths: String) = RepositoryFileSelection.plan(repo, HuggingFaceModelResolver.groupVariants(repo), paths.toSet())
 
-    @Test fun listsEveryFormatAndDocumentWithoutRequiringARunnableVariant() {
-        val repo = repo("README.md", ".gitattributes", "pytorch_model.bin", "model.pt", "audio.wav", "nested/custom.xyz", "tokenizer.model")
+    @Test fun listsEveryFormatAndBlocksUnsupportedWeightsFromRepositoryDownloads() {
+        val repo = repo("README.md", ".gitattributes", "pytorch_model.bin", "model.weights", "convert.py", "model.pt", "audio.wav", "nested/custom.xyz", "tokenizer.model")
         assertEquals(repo.files.toSet(), RepositoryFileSelection.visibleFiles(repo, ParsedHfInput(repo.repoId)).toSet())
-        val plan = plan(repo, "pytorch_model.bin", "README.md", "nested/custom.xyz")
+        val plan = plan(repo, "pytorch_model.bin", "model.weights", "convert.py", "model.pt", "README.md", "nested/custom.xyz")
         assertTrue(plan.models.isEmpty())
-        assertEquals(3, plan.extraFiles.size)
-        assertEquals(3, plan.downloadFiles.size)
+        assertEquals(setOf("README.md", "nested/custom.xyz"), plan.extraFiles.map { it.path }.toSet())
+        assertEquals(setOf("README.md", "nested/custom.xyz"), plan.downloadFiles.map { it.path }.toSet())
+        assertEquals(
+            setOf("pytorch_model.bin", "model.weights", "convert.py", "model.pt"),
+            plan.unsupportedFiles.map { it.first.path }.toSet()
+        )
     }
 
     @Test fun folderLinksShowAllDescendantFormatsWithoutPrefixSiblingLeaks() {

@@ -78,6 +78,7 @@ data class GgufExecutionProfile(
                 maxDeviceContext
             }
             val threads = RuntimeExecutionPolicy.resolve(context, modelId).cpuThreads
+            val prefillThreads = RuntimeExecutionPolicy.resolveBatchThreads(context, threads)
             val (batch, ubatch) = DeviceUtils.recommendedBatchSize(context)
             val isGpu = backendPreference.equals("VULKAN", ignoreCase = true) ||
                 backendPreference.equals("GPU", ignoreCase = true) ||
@@ -86,7 +87,7 @@ data class GgufExecutionProfile(
 
             return GgufExecutionProfile(
                 decodeThreads = threads,
-                prefillThreads = threads, // Production baseline: 4 threads
+                prefillThreads = prefillThreads,
                 contextTokens = contextWindow,
                 batchTokens = minOf(batch, contextWindow),
                 microBatchTokens = minOf(ubatch, batch),

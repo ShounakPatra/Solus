@@ -6,7 +6,7 @@ import org.junit.Test
 
 class ConversationToolSettingsTest {
     @Test fun enablingAndDisablingEitherFeatureInvalidatesTheConversation() {
-        val defaults = AppSettingsData()
+        val defaults = AppSettingsData(enabledToolSkills = setOf("calculator", "search_documents"))
         for (before in listOf(false, true)) {
             val tools = ConversationToolSettings.from(defaults.copy(enableToolCalling = before))
             assertTrue(tools.requiresRefresh(ConversationToolSettings.from(defaults.copy(enableToolCalling = !before))))
@@ -16,7 +16,7 @@ class ConversationToolSettingsTest {
     }
 
     @Test fun unrelatedSettingsAndRetrievalTuningDoNotDiscardNativeHistory() {
-        val settings = AppSettingsData(enableToolCalling = true, enableRag = true)
+        val settings = AppSettingsData(enableToolCalling = true, enableRag = true, enabledToolSkills = setOf("search_documents"))
         val applied = ConversationToolSettings.from(settings)
         assertFalse(applied.requiresRefresh(ConversationToolSettings.from(settings.copy(
             enableDarkMode = false, ragTopK = 5, ragMinSimilarity = 0.6f
@@ -24,7 +24,7 @@ class ConversationToolSettingsTest {
     }
 
     @Test fun activeTurnKeepsItsSnapshotAndNextRequestSeesPendingChanges() {
-        var settings = AppSettingsData(enableToolCalling = true, enableRag = false)
+        var settings = AppSettingsData(enableToolCalling = true, enableRag = false, enabledToolSkills = setOf("search_documents"))
         val activeTurn = ConversationToolSettings.from(settings)
         settings = settings.copy(enableRag = true)
         assertFalse(activeTurn.documentSearch)
@@ -35,7 +35,7 @@ class ConversationToolSettingsTest {
     }
 
     @Test fun changeDuringRecreationIsNotMistakenForAnAppliedSetting() {
-        var settings = AppSettingsData(enableToolCalling = true)
+        var settings = AppSettingsData(enableToolCalling = true, enabledToolSkills = setOf("calculator"))
         val creating = ConversationToolSettings.from(settings)
         settings = settings.copy(enableToolCalling = false)
         assertTrue(creating.requiresRefresh(ConversationToolSettings.from(settings)))

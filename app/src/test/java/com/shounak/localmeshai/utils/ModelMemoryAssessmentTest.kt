@@ -117,4 +117,20 @@ class ModelMemoryAssessmentTest {
         )
         assertFalse(blocked512.first)
     }
+
+    @Test
+    fun assessFileForDeviceRamClassifiesOkTightAndLow() {
+        assertEquals(
+            ModelMemoryAssessment.MemoryWarningLevel.Ok,
+            ModelMemoryAssessment.assessFileForDeviceRam(8.0, 500_000_000L, ModelFormat.GGUF)
+        )
+        assertEquals(
+            ModelMemoryAssessment.MemoryWarningLevel.Tight,
+            ModelMemoryAssessment.assessFileForDeviceRam(8.0, 4_030_000_000L, ModelFormat.GGUF, includeVisionOverhead = true)
+        )
+        assertEquals(
+            ModelMemoryAssessment.MemoryWarningLevel.Low,
+            ModelMemoryAssessment.assessFileForDeviceRam(8.0, 10_300_000_000L, ModelFormat.GGUF, includeVisionOverhead = true)
+        )
+    }
 }

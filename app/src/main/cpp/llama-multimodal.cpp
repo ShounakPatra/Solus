@@ -10,6 +10,17 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+static bool mtmd_abort_eval_callback(struct ggml_tensor * /* t */, bool ask, void * user_data) {
+    auto * mm = static_cast<LlamaMultimodalContext *>(user_data);
+    if (!mm || !mm->is_cancel_requested()) {
+        // Keep full batched graph execution with zero sync overhead when not cancelled.
+        return false;
+    }
+    // On ask==true, return true to split here and trigger ask==false.
+    // On ask==false, return false so ggml_backend_sched_graph_compute_async breaks immediately.
+    return ask;
+}
+
 LlamaMultimodalContext::LlamaMultimodalContext() : ctx(nullptr) {}
 
 LlamaMultimodalContext::~LlamaMultimodalContext() {
@@ -17,6 +28,7 @@ LlamaMultimodalContext::~LlamaMultimodalContext() {
 }
 
 void LlamaMultimodalContext::free() {
+    cancel_flag.store(true, std::memory_order_release);
     if (ctx) {
         mtmd_free(ctx);
         ctx = nullptr;
@@ -30,6 +42,7 @@ bool LlamaMultimodalContext::init(const std::string & projector_path,
                                   std::string & error_out,
                                   NativeOperationControl * op_control) {
     free();
+    cancel_flag.store(false, std::memory_order_release);
     if (projector_path.empty()) {
         error_out = "Projector path is empty";
         return false;
@@ -43,6 +56,13 @@ bool LlamaMultimodalContext::init(const std::string & projector_path,
     mparams.use_gpu = use_gpu;
     mparams.n_threads = (n_threads > 0) ? n_threads : 4;
     mparams.print_timings = false;
+    // Skip the huge 46x46 (2116-token) warmup encode on mobile load.
+    mparams.warmup = false;
+    // Prevent dynamic-resolution ViTs (e.g. Qwen3.5) from expanding images to 1024-4096 tokens on mobile.
+    mparams.image_min_tokens = 16;
+    mparams.image_max_tokens = use_gpu ? 512 : 256;
+    mparams.cb_eval = mtmd_abort_eval_callback;
+    mparams.cb_eval_user_data = this;
 
     if (op_control) {
         op_control->set_stage("ProjectorLoading");
@@ -57,14 +77,20 @@ bool LlamaMultimodalContext::init(const std::string & projector_path,
     }
 
     ctx = mtmd_init_from_file(projector_path.c_str(), model, mparams);
+    if (!ctx && use_gpu && !(op_control && op_control->is_cancelled())) {
+        LOGI("Retrying multimodal projector init on CPU after GPU init failed: %s", projector_path.c_str());
+        mparams.use_gpu = false;
+        mparams.image_max_tokens = 256;
+        ctx = mtmd_init_from_file(projector_path.c_str(), model, mparams);
+    }
     if (!ctx) {
-        error_out = "Failed to initialize mtmd from file: " + projector_path;
+        error_out = "Failed to initialize multimodal projector from file: " + projector_path;
         LOGE("%s", error_out.c_str());
         return false;
     }
 
-    LOGI("Successfully initialized multimodal projector (vision=%d, audio=%d)",
-         supports_vision() ? 1 : 0, supports_audio() ? 1 : 0);
+    LOGI("Successfully initialized multimodal projector (vision=%d, audio=%d, use_gpu=%d, n_threads=%d, max_img_tokens=%d)",
+         supports_vision() ? 1 : 0, supports_audio() ? 1 : 0, mparams.use_gpu ? 1 : 0, mparams.n_threads, mparams.image_max_tokens);
     return true;
 }
 
@@ -99,6 +125,10 @@ bool LlamaMultimodalContext::eval_multimodal_prompt(llama_context * lctx,
     }
     if (!lctx) {
         error_out = "Language model context is null";
+        return false;
+    }
+    if (is_cancel_requested()) {
+        error_out = "Stopped during multimodal prompt decode";
         return false;
     }
 
@@ -168,6 +198,10 @@ bool LlamaMultimodalContext::eval_multimodal_prompt(llama_context * lctx,
         LOGE("%s", error_out.c_str());
         return false;
     }
+    if (is_cancel_requested()) {
+        error_out = "Stopped during multimodal prompt decode";
+        return false;
+    }
 
     size_t n_tokens = mtmd_helper_get_n_tokens(chunks);
     prompt_token_cells = n_tokens;
@@ -197,11 +231,26 @@ bool LlamaMultimodalContext::eval_multimodal_prompt(llama_context * lctx,
     int32_t effective_batch = (n_batch > 0) ? std::min(static_cast<uint32_t>(n_batch), effective_limit) : static_cast<int32_t>(effective_limit);
     if (effective_batch <= 0) effective_batch = 128;
 
-    int32_t eval_res = mtmd_helper_eval_chunks(ctx, lctx, chunks, n_past, 0, effective_batch, true, &new_n_past);
-    if (eval_res != 0) {
-        error_out = "mtmd_helper_eval_chunks failed with code: " + std::to_string(eval_res);
-        LOGE("%s", error_out.c_str());
-        return false;
+    const size_t n_chunks = mtmd_input_chunks_size(chunks);
+    llama_pos cur_past = n_past;
+    for (size_t i = 0; i < n_chunks; ++i) {
+        if (is_cancel_requested()) {
+            error_out = "Stopped during multimodal prompt decode";
+            return false;
+        }
+        const bool chunk_logits_last = (i == n_chunks - 1);
+        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
+        int32_t eval_res = mtmd_helper_eval_chunk_single(ctx, lctx, chunk, cur_past, 0, effective_batch, chunk_logits_last, &cur_past);
+        if (is_cancel_requested()) {
+            error_out = "Stopped during multimodal prompt decode";
+            return false;
+        }
+        if (eval_res != 0) {
+            error_out = "mtmd_helper_eval_chunks failed with code: " + std::to_string(eval_res);
+            LOGE("%s", error_out.c_str());
+            return false;
+        }
+        new_n_past = cur_past;
     }
 
     return true;

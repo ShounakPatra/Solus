@@ -72,6 +72,61 @@ object ModelSecurityPrecheck {
     internal fun unavailableReport(): SecurityReport =
         SecurityReport(verdict = Verdict.Review, findings = listOf(headerUncheckedFinding()))
 
+    /**
+     * Runs [ModelSecurityScanner] and bounded GGUF header inspection on a local file import
+     * (`AppManaged` files or `PersistedUri` storage imports).
+     */
+    suspend fun runForLocalImport(
+        context: android.content.Context,
+        bundle: com.shounak.localmeshai.models.ModelBundle,
+    ): SecurityReport = withContext(Dispatchers.IO) {
+        val extra = mutableListOf<Finding>()
+        val artifacts = bundle.allArtifacts
+        val scanFiles = artifacts.map { ScanFile(it.displayName, it.sizeBytes) }
+        val primaryGguf = artifacts.firstOrNull {
+            it.role == ArtifactRole.Main && it.displayName.endsWith(".gguf", ignoreCase = true)
+        }
+        val gguf = if (primaryGguf == null) {
+            null
+        } else {
+            try {
+                when (val source = primaryGguf.source) {
+                    is com.shounak.localmeshai.models.ArtifactSource.AppManaged -> {
+                        java.io.File(source.path).inputStream().use { GgufHeaderProbe.read(it) }
+                    }
+                    is com.shounak.localmeshai.models.ArtifactSource.PersistedUri -> {
+                        val uri = android.net.Uri.parse(source.uriString)
+                        context.contentResolver.openInputStream(uri)?.use { GgufHeaderProbe.read(it) }
+                            ?: throw IOException("Could not open imported file for security check")
+                    }
+                }
+            } catch (_: IOException) {
+                extra += Finding(
+                    code = HEADER_UNCHECKED_CODE,
+                    severity = Severity.Review,
+                    message = "Could not inspect the imported GGUF header; Solus will still validate it when loading.",
+                )
+                null
+            } catch (_: IllegalArgumentException) {
+                extra += Finding(
+                    code = HEADER_UNCHECKED_CODE,
+                    severity = Severity.Review,
+                    message = "Could not inspect the imported GGUF header; Solus will still validate it when loading.",
+                )
+                null
+            }
+        }
+        val scanned = ModelSecurityScanner.scan(
+            ScanInput(
+                repoFiles = scanFiles,
+                selectedPaths = scanFiles.map { it.path }.toSet(),
+                gguf = gguf,
+            )
+        )
+        val all = scanned.findings + extra
+        SecurityReport(verdict = verdictOf(all), findings = all, chatTemplate = scanned.chatTemplate)
+    }
+
     private fun headerUncheckedFinding(): Finding = Finding(
         code = HEADER_UNCHECKED_CODE,
         severity = Severity.Review,

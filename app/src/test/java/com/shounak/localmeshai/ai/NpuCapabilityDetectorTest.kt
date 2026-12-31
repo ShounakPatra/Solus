@@ -101,6 +101,20 @@ class NpuCapabilityDetectorTest {
         assertEquals(NpuVendor.NONE, exynos.vendor)
         assertFalse(exynos.anyNpuSupported)
         assertEquals("Samsung", exynos.exactNpuName)
+
+        val duplicate = NpuCapabilityDetector.evaluate(
+            manufacturer = "tinydroid",
+            socModel = "",
+            cpuInfoHardware = "Tinydroid",
+            roHardware = "tinydroid",
+            hasQnnLibs = false,
+            hasHexagonGgufBackend = false,
+            hasNeuroPilotLibs = false,
+            hasOrtQnnEp = false
+        )
+        assertEquals(NpuVendor.NONE, duplicate.vendor)
+        assertEquals("tinydroid", duplicate.chipsetName)
+        assertTrue(duplicate.summaryReason.contains("SoC (tinydroid)"))
     }
 
     @Test

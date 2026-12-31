@@ -53,6 +53,7 @@ data class OnnxImageGenerationResult(
  */
 class OnnxImageGenerator private constructor(private val appContext: Context) {
     private val sessionMutex = Mutex()
+    private val runOptionsLock = Any()
     private val activeRunOptions = AtomicReference<OrtSession.RunOptions?>(null)
     private val activeCancelFlag = AtomicReference<java.util.concurrent.atomic.AtomicBoolean?>(null)
     private val trimScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,8 +70,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
 
     fun cancelActive() {
         activeCancelFlag.get()?.set(true)
-        activeRunOptions.get()?.let { runOpts ->
-            try { runOpts.setTerminate(true) } catch (_: Throwable) {}
+        synchronized(runOptionsLock) {
+            activeRunOptions.get()?.let { runOpts ->
+                try { runOpts.setTerminate(true) } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -114,7 +117,31 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
         }
     }
 
+    @Volatile private var npuDisabledForGarbageOutput = false
+
+    private class DegenerateAcceleratorOutputException(val provider: String) :
+        IllegalStateException("Accelerator '$provider' produced corrupt image output")
+
     suspend fun generate(
+        model: InstalledOnnxT2iModel,
+        prompt: String,
+        seed: Long = nextRandomSeed(),
+        releaseAfterGeneration: Boolean = false,
+        onStageChanged: (stage: String) -> Unit = {},
+        savePng: suspend (pngBytes: ByteArray, seed: Long) -> String
+    ): OnnxImageGenerationResult = try {
+        generateOnce(model, prompt, seed, releaseAfterGeneration, onStageChanged, savePng)
+    } catch (e: DegenerateAcceleratorOutputException) {
+        // NPU/NNAPI numerical corruption (e.g. FP16 overflow) shows up as noise or flat images.
+        // Retry once on XNNPACK/CPU and keep NPU off for this session.
+        Log.w(TAG, "${e.message}; retrying on XNNPACK/CPU")
+        npuDisabledForGarbageOutput = true
+        unload()
+        onStageChanged("Accelerator output was corrupt, retrying on CPU…")
+        generateOnce(model, prompt, seed, releaseAfterGeneration, onStageChanged, savePng)
+    }
+
+    private suspend fun generateOnce(
         model: InstalledOnnxT2iModel,
         prompt: String,
         seed: Long = nextRandomSeed(),
@@ -221,6 +248,11 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                         }
 
                         val floatOut = extractOutputFloats(outTensor, height * width * 3)
+                        if (providerName != "CPU" && providerName != "XNNPACK" && !npuDisabledForGarbageOutput &&
+                            isDegenerateImageOutput(floatOut)
+                        ) {
+                            throw DegenerateAcceleratorOutputException(providerName)
+                        }
                         val pixels = if (isNhwc) {
                             nhwcFloatToArgbPixels(floatOut, width, height)
                         } else {
@@ -256,8 +288,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                     }
                 } finally {
                     activeCancelFlag.compareAndSet(cancelFlag, null)
-                    activeRunOptions.compareAndSet(runOptions, null)
-                    closeQuietly(runOptions)
+                    synchronized(runOptionsLock) {
+                        activeRunOptions.compareAndSet(runOptions, null)
+                        closeQuietly(runOptions)
+                    }
                     inputs.values.forEach { tensor -> closeQuietly(tensor) }
                 }
             } catch (t: Throwable) {
@@ -321,9 +355,12 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
         preferredBackend: String
     ): Pair<OrtSession, String> {
         val threads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(appContext).cpuThreads.coerceIn(1, 6)
-        val allowNpu = preferredBackend == "NPU" || preferredBackend == "AUTO"
+        val allowNpu = !npuDisabledForGarbageOutput && (preferredBackend == "NPU" || preferredBackend == "AUTO")
         val npuCapability = com.shounak.localmeshai.ai.NpuCapabilityDetector.detect(appContext, ONNX_T2I_NPU_GUARD_ID)
-        if (allowNpu && npuCapability.onnx.supported) {
+        val qnnBlacklisted = com.shounak.localmeshai.utils.InitCrashGuard.isBackendBlacklisted(
+            appContext, ONNX_T2I_NPU_GUARD_ID, com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_NPU
+        )
+        if (allowNpu && !qnnBlacklisted && npuCapability.onnx.supported) {
             val qnnOpts = buildBaseSessionOptions(threads)
             val qnnAdded = runCatching {
                 val addQnn = qnnOpts.javaClass.getMethod("addQnn", Map::class.java)
@@ -346,7 +383,10 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             }
         }
 
-        if (preferredBackend == "NPU" &&
+        val nnapiBlacklisted = com.shounak.localmeshai.utils.InitCrashGuard.isBackendBlacklisted(
+            appContext, ONNX_T2I_NNAPI_GUARD_ID, com.shounak.localmeshai.utils.InitCrashGuard.BACKEND_NPU
+        )
+        if (preferredBackend == "NPU" && !npuDisabledForGarbageOutput && !nnapiBlacklisted &&
             npuCapability.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE &&
             npuCapability.litertLm.status != com.shounak.localmeshai.ai.NpuBackendSupport.UNSUPPORTED_SOC
         ) {
@@ -493,7 +533,9 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
             if (t is java.util.concurrent.CancellationException || t is InterruptedException) {
                 throw CancellationException(cancelMessage, t)
             }
-            if (cancelled || !isCoroutineActive || t.message?.contains("Terminate", ignoreCase = true) == true) {
+            if (cancelled || !isCoroutineActive ||
+                t.message?.contains("exiting due to terminate flag", ignoreCase = true) == true
+            ) {
                 throw CancellationException(cancelMessage, t)
             }
             throw t
@@ -559,6 +601,22 @@ class OnnxImageGenerator private constructor(private val appContext: Context) {
                 pixels[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
             return pixels
+        }
+
+        /**
+         * True when the output cannot be a real image: mostly NaN/inf, or (near) constant values.
+         * Real MiniT2I outputs have a clearly non-zero spread in [-1, 1].
+         */
+        internal fun isDegenerateImageOutput(output: FloatArray): Boolean {
+            if (output.isEmpty()) return true
+            var finite = 0
+            var sum = 0.0
+            for (v in output) if (v.isFinite()) { finite++; sum += v }
+            if (finite < output.size * 0.99) return true
+            val mean = sum / finite
+            var varSum = 0.0
+            for (v in output) if (v.isFinite()) { val d = v - mean; varSum += d * d }
+            return sqrt(varSum / finite) < 0.01
         }
 
         internal fun channelToByteInt(value: Float): Int {

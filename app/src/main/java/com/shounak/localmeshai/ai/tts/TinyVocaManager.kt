@@ -20,6 +20,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.shounak.localmeshai.utils.abortTransportOnCancellation
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -101,7 +103,12 @@ class TinyVocaManager internal constructor(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val httpClient = OkHttpClient.Builder().build()
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
     private val initMutex = Mutex()
     private val inferenceMutex = Mutex()
 
@@ -211,10 +218,10 @@ class TinyVocaManager internal constructor(
             withContext(Dispatchers.IO) {
                 if (ortSession == null && modelFile.exists()) {
                     val env = OrtEnvironment.getEnvironment()
-                    val opts = OrtSession.SessionOptions().apply {
-                        setIntraOpNumThreads(4)
+                    val session = OrtSession.SessionOptions().use { opts ->
+                        opts.setIntraOpNumThreads(4)
+                        env.createSession(modelFile.absolutePath, opts)
                     }
-                    val session = env.createSession(modelFile.absolutePath, opts)
                     ortSession = session
                     if (!loggedModelOutputs) {
                         loggedModelOutputs = true
@@ -625,31 +632,38 @@ class TinyVocaManager internal constructor(
         onFraction: suspend (Float) -> Unit
     ) {
         val request = Request.Builder().url(url).build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code}: ${response.message}")
-            }
-            val body = response.body
-            val totalBytes = body.contentLength().takeIf { it > 0 } ?: fallbackSize
-            var downloadedBytes = 0L
+        val call = httpClient.newCall(request)
+        val transferContext = currentCoroutineContext()
+        val cancelHandle = transferContext[kotlinx.coroutines.Job]?.abortTransportOnCancellation { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("HTTP ${response.code}: ${response.message}")
+                }
+                val body = response.body
+                val totalBytes = body.contentLength().takeIf { it > 0 } ?: fallbackSize
+                var downloadedBytes = 0L
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(32 * 1024)
-                    var bytesRead: Int
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        downloadedBytes += bytesRead
-                        onFraction((downloadedBytes.toFloat() / totalBytes).coerceIn(0.01f, 0.99f))
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var bytesRead: Int
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            transferContext.ensureActive()
+                            output.write(buffer, 0, bytesRead)
+                            downloadedBytes += bytesRead
+                            onFraction((downloadedBytes.toFloat() / totalBytes).coerceIn(0.01f, 0.99f))
+                        }
+                        output.flush()
                     }
-                    output.flush()
                 }
             }
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
     private fun replaceFileAtomically(tempFile: File, destFile: File) {
-        if (destFile.exists()) destFile.delete()
         if (!tempFile.renameTo(destFile)) {
             tempFile.copyTo(destFile, overwrite = true)
             tempFile.delete()
@@ -995,11 +1009,16 @@ class TinyVocaManager internal constructor(
             if (audio.samples.isNotEmpty()) {
                 val pcm = floatToPeakLimitedPcm16(audio.samples)
                 track = createVoiceAudioTrack(audio.sampleRate)
-                if (!engine.appliesSpeed && kotlin.math.abs(request.speed - 1f) > 0.01f) {
+                val effectiveSpeed = if (!engine.appliesSpeed && kotlin.math.abs(request.speed - 1f) > 0.01f) {
+                    request.speed.coerceIn(0.5f, 2f)
+                } else {
+                    1f
+                }
+                if (effectiveSpeed != 1f) {
                     // MMS voices have no speed input: stretch time on playback and keep the pitch.
                     try {
                         track.playbackParams = android.media.PlaybackParams()
-                            .setSpeed(request.speed.coerceIn(0.5f, 2f))
+                            .setSpeed(effectiveSpeed)
                             .setPitch(1f)
                     } catch (_: Throwable) {
                     }
@@ -1007,7 +1026,7 @@ class TinyVocaManager internal constructor(
                 activeAudioTrack = track
                 track.play()
                 writePcmBlocking(track, pcm)
-                awaitAudioTrackDrain(track, pcm.size.toLong(), PlaybackClockTracker(audio.sampleRate), audio.sampleRate)
+                awaitAudioTrackDrain(track, pcm.size.toLong(), PlaybackClockTracker(audio.sampleRate), audio.sampleRate, effectiveSpeed)
             }
             completed = true
         } catch (ce: CancellationException) {
@@ -1016,8 +1035,8 @@ class TinyVocaManager internal constructor(
         } catch (t: Throwable) {
             safeLog { Log.w(TAG, "Piper speech failed: ${t.message}") }
         } finally {
-            track?.let { releaseAudioTrackSafely(it) }
             if (track != null && activeAudioTrack === track) activeAudioTrack = null
+            track?.let { releaseAudioTrackSafely(it) }
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 if (completed) _completedUtteranceIds.tryEmit(request.utteranceId)
                 if (request.queued) {
@@ -1426,10 +1445,12 @@ class TinyVocaManager internal constructor(
         track: AudioTrack,
         totalSamples: Long,
         clockTracker: PlaybackClockTracker,
-        sampleRate: Int = SAMPLE_RATE
+        sampleRate: Int = SAMPLE_RATE,
+        playbackSpeed: Float = 1f
     ) {
         if (totalSamples <= 0L) return
-        val maxWaitMs = ((totalSamples * 1000L) / sampleRate) + 2_000L
+        val speed = playbackSpeed.coerceIn(0.5f, 2f)
+        val maxWaitMs = (((totalSamples * 1000.0) / sampleRate) / speed).toLong() + 2_000L
         val startedMs = android.os.SystemClock.elapsedRealtime()
         val timestamp = AudioTimestamp()
         var headReachedTotalAtMs = -1L

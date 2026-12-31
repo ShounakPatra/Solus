@@ -19,9 +19,13 @@ import kotlinx.coroutines.launch
  */
 class UpdateCheckJobService : JobService() {
     private var jobScope: CoroutineScope? = null
+    private val activeRunToken = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.atomic.AtomicBoolean?>(null)
 
     override fun onStartJob(params: JobParameters?): Boolean {
         Log.d(TAG, "UpdateCheckJobService triggered in background")
+        jobScope?.cancel()
+        val finishAllowed = java.util.concurrent.atomic.AtomicBoolean(true)
+        activeRunToken.set(finishAllowed)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         jobScope = scope
 
@@ -31,7 +35,6 @@ class UpdateCheckJobService : JobService() {
                 if (!appSettings.settings.value.autoCheckUpdates) {
                     Log.d(TAG, "autoCheckUpdates is disabled in settings; cancelling scheduled job.")
                     AppUpdateManager.cancelBackgroundUpdateCheck(applicationContext)
-                    jobFinished(params, false)
                     return@launch
                 }
 
@@ -56,10 +59,14 @@ class UpdateCheckJobService : JobService() {
                         Log.w(TAG, "Background update check encountered non-fatal error: ${result.message}")
                     }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Unexpected failure during background update check", e)
             } finally {
-                jobFinished(params, false)
+                if (finishAllowed.compareAndSet(true, false)) {
+                    jobFinished(params, false)
+                }
             }
         }
 
@@ -68,6 +75,7 @@ class UpdateCheckJobService : JobService() {
 
     override fun onStopJob(params: JobParameters?): Boolean {
         Log.d(TAG, "UpdateCheckJobService stopped by system")
+        activeRunToken.getAndSet(null)?.set(false)
         jobScope?.cancel()
         jobScope = null
         return true // Reschedule if aborted prematurely by system

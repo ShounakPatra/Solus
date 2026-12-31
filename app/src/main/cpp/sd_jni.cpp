@@ -31,6 +31,7 @@ struct SolusSdContext {
     bool vae_tiling = true;
     std::mutex op_mutex;
     std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> is_released{false};
 
     ~SolusSdContext() {
         if (ctx != nullptr) {
@@ -244,7 +245,12 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeInit(
         jclass /*clazz*/,
         jstring model_path_jstr,
         jint threads,
-        jboolean vae_tiling) {
+        jboolean vae_tiling,
+        jstring vae_path_jstr,
+        jstring clip_l_path_jstr,
+        jstring clip_g_path_jstr,
+        jstring t5xxl_path_jstr,
+        jstring llm_path_jstr) {
     ensure_sd_logging_initialized();
     clear_last_error();
     if (g_jvm == nullptr && env != nullptr) {
@@ -283,6 +289,24 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeInit(
         record_opt_error("model_path");
         sd_opt_free(ctx_opt);
         return 0L;
+    }
+    // Optional companion files for Flux/SD3/Chroma-class checkpoints (empty = not provided).
+    const struct { const char* key; jstring value; } companions[] = {
+        {"vae_path", vae_path_jstr},
+        {"clip_l_path", clip_l_path_jstr},
+        {"clip_g_path", clip_g_path_jstr},
+        {"t5xxl_path", t5xxl_path_jstr},
+        {"llm_path", llm_path_jstr},
+    };
+    for (const auto& c : companions) {
+        const std::string path = c.value != nullptr ? jstring_to_utf8(env, c.value) : std::string();
+        if (path.empty()) continue;
+        SD_LOGI("Using companion %s=%s", c.key, path.c_str());
+        if (sd_opt_set_string(ctx_opt, c.key, path.c_str()) != SD_STATUS_OK) {
+            record_opt_error(c.key);
+            sd_opt_free(ctx_opt);
+            return 0L;
+        }
     }
     if (sd_opt_set_int(ctx_opt, "n_threads", safe_threads) != SD_STATUS_OK) {
         record_opt_error("n_threads");
@@ -368,6 +392,12 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeGenerate(
     }
 
     std::lock_guard<std::mutex> op_lock(wrapper->op_mutex);
+    if (wrapper->is_released.load(std::memory_order_acquire) || wrapper->ctx == nullptr) {
+        const std::string err = "Stable Diffusion engine was released.";
+        SD_LOGW("%s", err.c_str());
+        set_last_error(err);
+        return nullptr;
+    }
     wrapper->cancel_requested.store(false, std::memory_order_release);
     sd_cancel_generation(wrapper->ctx, SD_CANCEL_RESET);
 
@@ -561,11 +591,14 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeRelease(
     }
     if (removed) {
         // Cancel any in-flight call if released out-of-band, then wait for op_mutex before freeing.
+        removed->is_released.store(true, std::memory_order_release);
         removed->cancel_requested.store(true, std::memory_order_release);
         if (removed->ctx != nullptr) {
             sd_cancel_generation(removed->ctx, SD_CANCEL_ALL);
         }
-        std::lock_guard<std::mutex> op_lock(removed->op_mutex);
+        {
+            std::lock_guard<std::mutex> op_lock(removed->op_mutex);
+        }
         removed.reset();
         SD_LOGI("Released stable-diffusion.cpp context handle=%lld", static_cast<long long>(ctx_ptr));
     }

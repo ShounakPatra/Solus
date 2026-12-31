@@ -11,7 +11,7 @@ class EmbeddingSettingsTest {
     @Test fun laterAndSuccessfulModelSelectionSurviveReload() {
         val prefs = FeatureTestPreferences()
         val settings = AppSettings(prefs)
-        settings.updateSettings { it.copy(embeddingModelPromptSkipped = true) }
+        settings.updateSettings { it.copy(embeddingModelPromptSkipped = true, enabledToolSkills = setOf("calculator")) }
         settings.commitEmbeddingModel(EmbeddingModels.POTION_BASE_2M.id)
         val reloaded = AppSettings(prefs).settings.value
         assertTrue(reloaded.embeddingModelPromptSkipped)

@@ -79,6 +79,9 @@ import com.shounak.localmeshai.utils.glassmorphic
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.GlassDropdownMenu
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.lifecycle.repeatOnLifecycle
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
 import com.shounak.localmeshai.utils.ModelOutputSanitizer
@@ -278,61 +281,18 @@ enum class HistorySessionType {
     Vision
 }
 
-private fun String.toAsteriskEmphasisText() = buildAnnotatedString {
-    val source = this@toAsteriskEmphasisText
-    var index = 0
-    while (index < source.length) {
-        val asteriskIndex = source.indexOf('*', startIndex = index)
-        val codeIndex = source.indexOf('`', startIndex = index)
-        val markerIndex = when {
-            asteriskIndex < 0 -> codeIndex
-            codeIndex < 0 -> asteriskIndex
-            else -> minOf(asteriskIndex, codeIndex)
-        }
-        if (markerIndex == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        if (source[markerIndex] == '`') {
-            val end = source.indexOf('`', startIndex = markerIndex + 1)
-            if (end == -1) {
-                append(source.substring(index))
-                break
-            }
-            append(source.substring(index, markerIndex))
-            val code = source.substring(markerIndex + 1, end)
-            if (code.isBlank()) append("``") else withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-            ) {
-                append(code)
-            }
-            index = end + 1
-            continue
-        }
-
-        val marker = when {
-            source.startsWith("***", markerIndex) -> "***"
-            source.startsWith("**", markerIndex) -> "**"
-            else -> "*"
-        }
-        val contentStart = markerIndex + marker.length
-        val end = source.indexOf(marker, startIndex = contentStart)
-        if (end == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        val emphasized = source.substring(contentStart, end)
-        if (emphasized.isBlank()) {
-            append(source.substring(index, markerIndex))
-        } else {
-            append(source.substring(index, markerIndex))
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                append(emphasized)
-            }
-        }
-        index = end + marker.length
+@Composable
+private fun String.toAsteriskEmphasisText(): androidx.compose.ui.text.AnnotatedString {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return remember(this, primary, onSurface) {
+        com.shounak.localmeshai.ui.components.formatInlineMarkdown(
+            raw = this,
+            primaryColor = primary,
+            defaultColor = onSurface,
+            onOpenUrl = { url -> com.shounak.localmeshai.ui.components.openReleaseNotesUrl(context, url) }
+        )
     }
 }
 
@@ -405,6 +365,8 @@ fun ChatScreen(
     hazeState: HazeState,
     bottomContentInset: androidx.compose.ui.unit.Dp = 0.dp,
     retainedScrollController: com.shounak.localmeshai.ui.models.ChatScrollController? = null,
+    openHistoryNonce: Int = 0,
+    onHistoryOpened: () -> Unit = {},
     onGoToModels: (() -> Unit)? = null
 ) {
     var selectedBitmap by chatViewModel.composerAttachments.bitmap
@@ -426,6 +388,26 @@ fun ChatScreen(
     var showHistory by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(openHistoryNonce) {
+        if (openHistoryNonce > 0) {
+            showHistory = true
+            onHistoryOpened()
+        }
+    }
+
+    val pendingWorkflowLaunch by mainViewModel.pendingWorkflowLaunch.collectAsState()
+    val workflowContext = LocalContext.current
+    LaunchedEffect(pendingWorkflowLaunch?.id) {
+        val launch = pendingWorkflowLaunch ?: return@LaunchedEffect
+        chatViewModel.setDraftText(launch.prompt)
+        mainViewModel.consumePendingWorkflowLaunch(launch.id)
+        android.widget.Toast.makeText(
+            workflowContext,
+            "Loaded \"${launch.title}\" — review & send",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
 
     LaunchedEffect(showHistory) {
         if (showHistory) {
@@ -588,9 +570,19 @@ fun ChatScreen(
     val selectedVisionModelSupportsFiles = selectedVisionModelPath?.let { path ->
         path.endsWith(".task", ignoreCase = true) || path.endsWith(".litertlm", ignoreCase = true) || path.endsWith(".gguf", ignoreCase = true)
     } ?: false
-    val runtimeSnapshot = (if (selectedSupportsAttachments) visionRuntimeCapabilities else chatRuntimeCapabilities)
-        ?.takeIf { it.modelId == selectedModel?.id && it.artifactRevision == ModelCapabilitySnapshot.revision(selectedModel.bundle, selectedModelPath.orEmpty()) }
+    val selectedRevision = selectedModel?.let { ModelCapabilitySnapshot.revision(it.bundle, selectedModelPath.orEmpty()) }
+    val matchingVisionSnapshot = visionRuntimeCapabilities
+        ?.takeIf { selectedModel != null && it.modelId == selectedModel.id && it.artifactRevision == selectedRevision }
+    val matchingChatSnapshot = chatRuntimeCapabilities
+        ?.takeIf { selectedModel != null && it.modelId == selectedModel.id && it.artifactRevision == selectedRevision }
+    val runtimeSnapshot = if (selectedSupportsAttachments) {
+        matchingVisionSnapshot ?: matchingChatSnapshot
+    } else {
+        matchingChatSnapshot ?: matchingVisionSnapshot
+    }
+    val selectedDeclaredVision = selectedModel?.supportsVision == true
     val selectedDeclaredAudio = selectedModel?.supportsAudio == true
+    val selectedSupportsVision = runtimeSnapshot?.capabilities?.supportsVision == true
     val selectedSupportsAudio = runtimeSnapshot?.capabilities?.supportsAudio == true
     val isCurrentModelReady = if (selectedSupportsAttachments) isVisionModelReady else isModelReady
     val composerChatTemplate = if (isCurrentModelReady) runtimeSnapshot?.capabilities?.chatTemplate else selectedModel?.chatTemplate
@@ -621,7 +613,7 @@ fun ChatScreen(
     val effectiveSupportsAttachments = when {
         activeHistoryChatType == HistorySessionType.Vision -> true
         activeHistoryChatType == HistorySessionType.Text -> false
-        selectedModel?.isMultimodal == true -> true
+        selectedModel?.isMultimodal == true || selectedSupportsVision || selectedSupportsAudio -> true
         selectedModel != null && !selectedModel.isMultimodal -> false
         else -> visionMessages.isNotEmpty() && textMessages.isEmpty()
     }
@@ -1575,13 +1567,24 @@ fun ChatScreen(
                                 com.shounak.localmeshai.ui.components.LocalFindInChatHighlight provides com.shounak.localmeshai.ui.components.FindInChatHighlight(
                                     query = if (isFindInChatOpen) findInChatQuery.trim() else "",
                                     focusedMessageId = focusedMatchMessageId
-                                )
+                                ),
+                                com.shounak.localmeshai.ui.components.LocalOnTextSelectionActive provides { active ->
+                                    scrollController.onTextSelectionActive(active)
+                                }
                             ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .windowInsetsPadding(WindowInsets.ime),
+                                    .windowInsetsPadding(WindowInsets.ime)
+                                    .pointerInput(scrollController) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                scrollController.onListTouchActive(event.changes.any { it.pressed })
+                                            }
+                                        }
+                                    },
                                 contentPadding = PaddingValues(
                                     top = topControlsHeight + 8.dp,
                                     bottom = floatingBottomInset + (if (isKeyboardOpen) 0.dp else bottomContentInset) + 20.dp
@@ -1798,8 +1801,8 @@ fun ChatScreen(
                                     modelLoadState is ModelLoadState.Loading,
                                 modelName = selectedModel?.cleanDisplayName,
                                 effectiveSupportsAttachments = effectiveSupportsAttachments && visionMessages.isEmpty(),
-                                supportsVision = runtimeSnapshot?.capabilities?.supportsVision == true || selectedModel?.isMultimodal == true,
-                                supportsAudio = selectedSupportsAudio,
+                                supportsVision = selectedSupportsVision || (selectedDeclaredVision && !isCurrentModelReady),
+                                supportsAudio = selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady),
                                 hazeState = hazeState,
                                 topInset = topControlsHeight,
                                 bottomInset = restingEmptyStateBottomInset,
@@ -1897,8 +1900,8 @@ fun ChatScreen(
                             androidx.compose.animation.core.snap()
                         } else {
                             spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = 300f,
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = 320f,
                                 visibilityThreshold = 0.0005f
                             )
                         },
@@ -1959,14 +1962,18 @@ fun ChatScreen(
                 ComposerAttachmentTray(
                     visible = attachmentMenuExpanded,
                     hazeState = hazeState,
-                    supportsVision = effectiveSupportsAttachments &&
-                        runtimeSnapshot?.capabilities?.supportsVision == true,
-                    supportsAudio = effectiveSupportsAttachments && selectedSupportsAudio,
+                    supportsVision = effectiveSupportsAttachments && (
+                        selectedSupportsVision || (selectedDeclaredVision && !isCurrentModelReady)
+                        ),
+                    supportsAudio = effectiveSupportsAttachments && (
+                        selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady)
+                        ),
                     visionDisabledReason = when {
                         selectedModel == null -> "Select a model"
                         !effectiveSupportsAttachments -> "Start a multimodal chat to use images or audio"
+                        !isCurrentModelReady && selectedDeclaredVision -> null
                         !isCurrentModelReady -> "Initialize the model to use images"
-                        runtimeSnapshot?.capabilities?.supportsVision != true ->
+                        !selectedSupportsVision ->
                             "Image input unavailable in this runtime"
                         else -> null
                     },
@@ -2449,7 +2456,9 @@ fun ChatScreen(
                                 onSeedChange = { sdSeedInput = it }
                             )
                         }
-                        val composerSupportsAudioInput = effectiveSupportsAttachments && selectedSupportsAudio
+                        val composerSupportsAudioInput = effectiveSupportsAttachments && (
+                            selectedSupportsAudio || (selectedDeclaredAudio && !isCurrentModelReady)
+                            )
 
                         MorphingChatComposer(
                             expandProgressState = expandProgressState,
@@ -2806,6 +2815,7 @@ fun ChatScreen(
                 } else null,
                 onCompactChat = {
                     when {
+                        effectiveSupportsAttachments -> Toast.makeText(context, "Compact chat is available for text chats only", Toast.LENGTH_SHORT).show()
                         isBusyWithInference -> Toast.makeText(context, "Wait for the current operation to finish", Toast.LENGTH_SHORT).show()
                         activeMessageCount < 2 -> Toast.makeText(context, "Need at least 2 messages to compact", Toast.LENGTH_SHORT).show()
                         else -> chatViewModel.compactCurrentChat { _, msg ->
@@ -2908,6 +2918,18 @@ fun ChatScreen(
                     chatViewModel.clearDraftContextIfActive("vision:$sessionId")
                 }
                 visionViewModel.deleteChatSession(sessionId)
+            },
+            onDeleteTextSessions = chatViewModel::deleteChatSessions,
+            onDeleteVisionSessions = { sessionIds ->
+                val distinctIds = sessionIds.distinct()
+                distinctIds.forEach { sessionId ->
+                    chatViewModel.clearSessionDraft("vision:$sessionId")
+                    if (visionCurrentSessionId == sessionId) {
+                        activeHistoryChatType = null
+                        chatViewModel.clearDraftContextIfActive("vision:$sessionId")
+                    }
+                }
+                visionViewModel.deleteChatSessions(distinctIds)
             },
             onClearAll = { showClearConfirm = true },
             onDismiss = { showHistory = false },
@@ -4752,12 +4774,10 @@ private fun RecordingComposerPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            FilledTonalButton(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onCancel,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                    contentColor = MaterialTheme.colorScheme.error
-                ),
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                contentColor = MaterialTheme.colorScheme.error,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
@@ -4774,12 +4794,10 @@ private fun RecordingComposerPanel(
                 )
             }
 
-            FilledTonalButton(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onTogglePause,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (isPaused) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = if (isPaused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                ),
+                containerColor = if (isPaused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.70f),
+                contentColor = if (isPaused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
@@ -4796,12 +4814,10 @@ private fun RecordingComposerPanel(
                 )
             }
 
-            Button(
+            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                 onClick = onDone,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
             ) {
@@ -4907,6 +4923,12 @@ private fun HazeCircleActionButton(
                 width = 0.85.dp,
                 color = borderColor,
                 shape = CircleShape
+            )
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                pressedScale = 0.90f,
+                sheenAlpha = 0.15f
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -5204,6 +5226,7 @@ private fun CombinedChatActionsPill(
     val pillShape = CircleShape
     val tintColor = colors.surfaceContainerHigh.copy(alpha = 0.52f)
     val borderColor = colors.outline.copy(alpha = 0.44f)
+    var lastDismissTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
 
     Box(modifier = modifier) {
         Row(
@@ -5241,7 +5264,13 @@ private fun CombinedChatActionsPill(
                     .clip(RoundedCornerShape(topEnd = 23.dp, bottomEnd = 23.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onMenuExpandedChange(true)
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (menuExpanded) {
+                            onMenuExpandedChange(false)
+                            lastDismissTime = now
+                        } else if (now - lastDismissTime > 300L) {
+                            onMenuExpandedChange(true)
+                        }
                     }
                     .padding(start = 8.dp, end = 12.dp),
                 contentAlignment = Alignment.Center
@@ -5257,7 +5286,12 @@ private fun CombinedChatActionsPill(
 
         GlassDropdownMenu(
             expanded = menuExpanded,
-            onDismissRequest = { onMenuExpandedChange(false) },
+            onDismissRequest = {
+                if (menuExpanded) {
+                    lastDismissTime = android.os.SystemClock.uptimeMillis()
+                }
+                onMenuExpandedChange(false)
+            },
             hazeState = hazeState
         ) {
             onFindInChat?.let { findAction ->
@@ -5371,6 +5405,7 @@ private fun FindInChatBar(
     val barShape = RoundedCornerShape(18.dp)
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    var isFindFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
         keyboardController?.show()
@@ -5378,6 +5413,7 @@ private fun FindInChatBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .bouncyFocusPop(isFindFocused, focusedScale = 1.02f)
             .clip(barShape)
             .hazeEffect(
                 state = hazeState,
@@ -5388,7 +5424,7 @@ private fun FindInChatBar(
                     noiseFactor = 0f
                 )
             )
-            .border(0.85.dp, colors.outline.copy(alpha = 0.44f), barShape)
+            .border(0.85.dp, if (isFindFocused) colors.primary.copy(alpha = 0.65f) else colors.outline.copy(alpha = 0.44f), barShape)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -5408,7 +5444,8 @@ private fun FindInChatBar(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier
                 .weight(1f)
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .onFocusChanged { isFindFocused = it.isFocused },
             decorationBox = { innerTextField ->
                 if (query.isEmpty()) {
                     Text(
@@ -5425,7 +5462,7 @@ private fun FindInChatBar(
         if (query.isNotBlank()) {
             if (matchCount > 0) {
                 Text(
-                    text = "$currentMatchIndex/$matchCount",
+                    text = "${currentMatchIndex + 1}/$matchCount",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.primary
                 )
@@ -5681,6 +5718,7 @@ private fun ChatTopControlsOverlay(
             .onSizeChanged { onTopControlsHeightChanged(with(density) { it.height.toDp() }) },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val guardsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         val guards by produceState<Pair<Float?, Long?>>(
             initialValue = null to null,
             key1 = listOf(
@@ -5688,15 +5726,22 @@ private fun ChatTopControlsOverlay(
                 isModelReady,
                 isVisionModelReady,
                 appSettingsData.showThermalGuard,
-                appSettingsData.showRamGuard
+                appSettingsData.showRamGuard,
+                guardsLifecycleOwner
             )
         ) {
-            while (true) {
-                value = withContext(Dispatchers.IO) {
-                    (if (appSettingsData.showThermalGuard) DeviceUtils.getBatteryTemperatureCelsius(context) else null) to
-                        (if (appSettingsData.showRamGuard) DeviceUtils.getAvailableRamMb(context) else null)
+            if (!appSettingsData.showThermalGuard && !appSettingsData.showRamGuard) {
+                value = null to null
+                return@produceState
+            }
+            guardsLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (true) {
+                    value = withContext(Dispatchers.IO) {
+                        (if (appSettingsData.showThermalGuard) DeviceUtils.getBatteryTemperatureCelsius(context) else null) to
+                            (if (appSettingsData.showRamGuard) DeviceUtils.getAvailableRamMb(context) else null)
+                    }
+                    delay(15_000L)
                 }
-                delay(5_000L)
             }
         }
         val (batteryTempC, availableRamMb) = guards
@@ -5724,10 +5769,10 @@ private fun ChatTopControlsOverlay(
         }
         val hardwareNames by produceState(
             initialValue = DeviceUtils.HardwareAcceleratorNames(
-                npuName = DeviceUtils.resolveManufacturerFallback(),
-                cpuName = DeviceUtils.resolveManufacturerFallback(),
-                gpuName = DeviceUtils.resolveManufacturerFallback(),
-                manufacturerName = DeviceUtils.resolveManufacturerFallback()
+                npuName = "NPU",
+                cpuName = "CPU",
+                gpuName = "GPU",
+                manufacturerName = "Unknown"
             ),
             key1 = npuSnapshot
         ) {
@@ -5771,7 +5816,7 @@ private fun ChatTopControlsOverlay(
 
         val runtimeStatus = if (activeModelPath == null) "No model" else when (activeSessionState) {
             is InferenceSessionState.Idle -> "Not loaded"
-            is InferenceSessionState.Preparing -> "Preparing…"
+            is InferenceSessionState.Preparing -> if (activeSessionState.stage is com.shounak.localmeshai.ai.ModelLoadStage.ContextPreparation) "Preparing…" else "Loading…"
             is InferenceSessionState.Ready -> "Ready"
             is InferenceSessionState.Generating -> "Generating…"
             is InferenceSessionState.Stopping -> "Stopping"
@@ -5836,6 +5881,16 @@ private fun ChatTopControlsOverlay(
                                 }
                                 chatAppSettings.updateSettings { it.copy(llamaBackendPreference = backendPref) }
                             },
+                            cpuThreadsOverride = appSettingsData.cpuThreadsOverride,
+                            cpuBatchThreadsOverride = appSettingsData.cpuBatchThreadsOverride,
+                            onSelectThreadPreset = { decodeOverride, batchOverride ->
+                                chatAppSettings.updateSettings {
+                                    it.copy(
+                                        cpuThreadsOverride = decodeOverride,
+                                        cpuBatchThreadsOverride = batchOverride
+                                    )
+                                }
+                            },
                             batteryTempC = batteryTempC,
                             availableRamMb = availableRamMb,
                             accentColor = modelAccentColor,
@@ -5863,8 +5918,18 @@ private fun ChatTopControlsOverlay(
 
         androidx.compose.animation.AnimatedVisibility(
             visible = isFindInChatOpen,
-            enter = fadeIn(tween(180)) + expandVertically(),
-            exit = fadeOut(tween(140)) + shrinkVertically(),
+            enter = fadeIn(tween(180)) + expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+            exit = fadeOut(tween(130)) + shrinkVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -6115,13 +6180,22 @@ private fun ComposerModelPicker(
                     color = colors.outline.copy(alpha = 0.44f),
                     shape = pillShape
                 )
+                .liquidGlassTap(
+                    interactionSource = pillInteractionSource,
+                    shape = pillShape,
+                    pressedScale = 0.94f,
+                    sheenAlpha = 0.12f
+                )
                 .clickable(
                     interactionSource = pillInteractionSource,
                     indication = null
                 ) {
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (now - lastDismissTime > 250L) {
-                        expanded = !expanded
+                    if (expanded) {
+                        expanded = false
+                        lastDismissTime = now
+                    } else if (now - lastDismissTime > 300L) {
+                        expanded = true
                     }
                 }
                 .padding(start = 10.dp, end = 8.dp),
@@ -6726,6 +6800,12 @@ private fun ScrollHazeFab(
                 width = 0.8.dp,
                 color = colors.outline.copy(alpha = 0.42f),
                 shape = shape
+            )
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = shape,
+                pressedScale = 0.93f,
+                sheenAlpha = 0.14f
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -7339,7 +7419,10 @@ private fun ChatBubble(
                         onCancel = { onCancelImageGeneration?.invoke() }
                     )
                 } else if (!isUser && progress != null && displayText.isStreamingPlaceholderText()) {
-                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(progress = progress)
+                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(
+                        progress = progress,
+                        turnKey = messageId
+                    )
                 } else if (showStreamingDots) {
                     StreamingDotsIndicator(
                         color = MaterialTheme.colorScheme.onSurface
@@ -7347,7 +7430,8 @@ private fun ChatBubble(
                 } else if (!isUser && !imagePath.isNullOrBlank()) {
                     // Image bubble already renders prompt via fullscreen/alt and image + metadata pills.
                 } else {
-                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && displayText.isBlank()) {
+                    val isStalePlaceholder = !isUser && !isStreaming && progress == null && displayText.isStreamingPlaceholderText()
+                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && (displayText.isBlank() || isStalePlaceholder)) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -7371,13 +7455,17 @@ private fun ChatBubble(
                                 )
                             }
                         }
-                    } else {
-                        val segmentRanges = remember(displayText, segments) {
-                            com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
-                        }
-                        val renderMessageContent: @Composable () -> Unit = {
+                    } else if (!isStalePlaceholder) {
+                        com.shounak.localmeshai.ui.components.StreamingSelectableContent(
+                            isStreaming = isStreaming,
+                            displayText = displayText,
+                            segments = segments
+                        ) { renderedDisplayText, renderedSegments ->
+                            val segmentRanges = remember(renderedDisplayText, renderedSegments) {
+                                com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(renderedDisplayText, renderedSegments)
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                segments.forEachIndexed { segIdx, segment ->
+                                renderedSegments.forEachIndexed { segIdx, segment ->
                                     when (segment) {
                                         is ModelAnswerSegment.Text -> {
                                             if (segment.text.isNotBlank() && (!segment.text.startsWith("⚠️ Error:") || errorMessage != null)) {
@@ -7406,11 +7494,16 @@ private fun ChatBubble(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+                                        is ModelAnswerSegment.Table -> {
+                                            com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                                table = segment,
+                                                hazeState = hazeState
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)
@@ -7505,7 +7598,7 @@ private fun ChatBubble(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (onRetry != null) {
-                                            FilledTonalButton(
+                                            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                                                 onClick = onRetry,
                                                 shape = RoundedCornerShape(8.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -7521,7 +7614,7 @@ private fun ChatBubble(
                                             }
                                         }
                                         if (showRepoReportAction) {
-                                            OutlinedButton(
+                                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                                 onClick = {
                                                     val reports = CrashReportManager.getAllReports(context)
                                                     val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
@@ -7535,9 +7628,8 @@ private fun ChatBubble(
                                                         )
                                                     }
                                                 },
+                                                accentColor = MaterialTheme.colorScheme.error,
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {
@@ -7693,102 +7785,12 @@ private fun CodeBlock(
     context: android.content.Context,
     hazeState: HazeState
 ) {
-    var copied by remember { mutableStateOf(false) }
-    // Auto-reset "Copied!" label after 1.5 s
-    LaunchedEffect(copied) {
-        if (copied) {
-            kotlinx.coroutines.delay(1_500)
-            copied = false
-        }
-    }
-
-    val codeTint = MaterialTheme.colorScheme.surfaceContainerLowest
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fluidReveal(initialScale = 0.96f, initialYOffset = 8.dp)
-            .glassEffect(hazeState = hazeState, shape = RoundedCornerShape(12.dp), blurRadius = 10.dp, tintColor = codeTint)
-    ) {
-        Column {
-            // ── Header ─────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = language.ifBlank { "code" }.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                LiquidGlassButton(
-                    onClick = {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                        copied = true
-                    },
-                    hazeState = hazeState,
-                    modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                ) {
-                    if (copied) {
-                        Text(
-                            "Copied!",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            AppIcons.Copy,
-                            contentDescription = "Copy code",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // ── Code content ───────────────────────────────────────────────
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
-                val currentMessageId = com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId.current
-                val isFocusedMatch = findHighlight.query.isNotBlank() &&
-                    currentMessageId.isNotEmpty() &&
-                    findHighlight.focusedMessageId == currentMessageId
-                Text(
-                    text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
-                        text = code,
-                        query = findHighlight.query,
-                        isFocusedMessage = isFocusedMatch
-                    ),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = androidx.compose.ui.unit.TextUnit(
-                            11.5f, androidx.compose.ui.unit.TextUnitType.Sp
-                        ),
-                        lineHeight = androidx.compose.ui.unit.TextUnit(
-                            18f, androidx.compose.ui.unit.TextUnitType.Sp
-                        )
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = false
-                )
-            }
-        }
-    }
+    com.shounak.localmeshai.ui.components.SolusCodeBlock(
+        code = code,
+        language = language,
+        context = context,
+        hazeState = hazeState
+    )
 }
 
 private enum class HistoryFilterType {
@@ -8012,15 +8014,27 @@ internal fun ChatHistoryDrawer(
     onGoToModels: (() -> Unit)? = null,
     onOpenKnowledgeBase: (() -> Unit)? = null,
     onShareTextSession: ((ChatSession) -> Unit)? = null,
-    onShareVisionSession: ((VisionChatSession) -> Unit)? = null
+    onShareVisionSession: ((VisionChatSession) -> Unit)? = null,
+    onDeleteTextSessions: ((List<String>) -> Unit)? = null,
+    onDeleteVisionSessions: ((List<String>) -> Unit)? = null
 ) {
     val historyPreferences = com.shounak.localmeshai.features.WorkspacePreferences.get(LocalContext.current)
     val metadataRevision by historyPreferences.revision.collectAsState()
     var historyQuery by rememberSaveable { mutableStateOf("") }
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var filterType by rememberSaveable { mutableStateOf(HistoryFilterType.All) }
+    var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedSessionKeys by remember { mutableStateOf(setOf<String>()) }
+    var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
     val historySearchFocusRequester = remember { FocusRequester() }
     val historyKeyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(visible) {
+        if (!visible) {
+            isSelectionMode = false
+            selectedSessionKeys = emptySet()
+            showDeleteSelectedConfirm = false
+        }
+    }
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
             historySearchFocusRequester.requestFocus()
@@ -8030,34 +8044,47 @@ internal fun ChatHistoryDrawer(
         }
     }
 
-    val activeTextSessions = textSessions.toList()
-    val activeVisionSessions = visionSessions.toList()
-
-    val mergedSessions = remember(activeTextSessions, activeVisionSessions, filterType, historyQuery, metadataRevision) {
-        val textItems = activeTextSessions.map { UnifiedChatSessionItem.TextSession(it) }
-        val visionItems = activeVisionSessions.map { UnifiedChatSessionItem.VisionSession(it) }
-        val combined = when (filterType) {
-            HistoryFilterType.All -> textItems + visionItems
-            HistoryFilterType.Text -> textItems
-            HistoryFilterType.Vision -> visionItems
-        }
-        combined.filter { item ->
-            if (historyQuery.isBlank()) return@filter true
-            val title = historyPreferences.title(item.type.name.lowercase(), item.id, item.title)
-            title.contains(historyQuery, ignoreCase = true) || when (item) {
-                is UnifiedChatSessionItem.TextSession -> item.session.messages.any { it.text.contains(historyQuery, ignoreCase = true) }
-                is UnifiedChatSessionItem.VisionSession -> item.session.messages.any { it.text.contains(historyQuery, ignoreCase = true) } ||
-                    item.session.question.contains(historyQuery, ignoreCase = true) || item.session.answer.contains(historyQuery, ignoreCase = true)
+    val mergedSessions = if (!visible) {
+        emptyList()
+    } else {
+        val activeTextSessions = textSessions.toList()
+        val activeVisionSessions = visionSessions.toList()
+        remember(activeTextSessions, activeVisionSessions, filterType, historyQuery, metadataRevision) {
+            val textItems = activeTextSessions.map { UnifiedChatSessionItem.TextSession(it) }
+            val visionItems = activeVisionSessions.map { UnifiedChatSessionItem.VisionSession(it) }
+            val combined = when (filterType) {
+                HistoryFilterType.All -> textItems + visionItems
+                HistoryFilterType.Text -> textItems
+                HistoryFilterType.Vision -> visionItems
             }
-        }.sortedWith(
-            compareByDescending<UnifiedChatSessionItem> { historyPreferences.pinned(it.type.name.lowercase(), it.id) }
-                .thenByDescending { it.updatedAt }
-                .thenBy { historyPreferences.title(it.type.name.lowercase(), it.id, it.title) }
-        )
+            combined.filter { item ->
+                if (historyQuery.isBlank()) return@filter true
+                val title = historyPreferences.title(item.type.name.lowercase(), item.id, item.title)
+                title.contains(historyQuery, ignoreCase = true) || when (item) {
+                    is UnifiedChatSessionItem.TextSession -> item.session.messages.any { it.text.contains(historyQuery, ignoreCase = true) }
+                    is UnifiedChatSessionItem.VisionSession -> item.session.messages.any { it.text.contains(historyQuery, ignoreCase = true) } ||
+                        item.session.question.contains(historyQuery, ignoreCase = true) || item.session.answer.contains(historyQuery, ignoreCase = true)
+                }
+            }.sortedWith(
+                compareByDescending<UnifiedChatSessionItem> { historyPreferences.pinned(it.type.name.lowercase(), it.id) }
+                    .thenByDescending { it.updatedAt }
+                    .thenBy { historyPreferences.title(it.type.name.lowercase(), it.id, it.title) }
+            )
+        }
+    }
+
+    val visibleKeys = remember(mergedSessions) { mergedSessions.map { "${it.type}_${it.id}" }.toSet() }
+    val activeSelectedKeys = remember(selectedSessionKeys, visibleKeys) { selectedSessionKeys.intersect(visibleKeys) }
+    val allVisibleSelected = visibleKeys.isNotEmpty() && activeSelectedKeys.size == visibleKeys.size
+
+    fun exitSelectionMode() {
+        isSelectionMode = false
+        selectedSessionKeys = emptySet()
+        showDeleteSelectedConfirm = false
     }
 
     BackHandler(enabled = visible) {
-        onDismiss()
+        if (isSelectionMode) exitSelectionMode() else onDismiss()
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -8085,14 +8112,14 @@ internal fun ChatHistoryDrawer(
             enter = slideInHorizontally(
                 initialOffsetX = { -it },
                 animationSpec = spring(
-                    dampingRatio = 0.84f,
+                    dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
             ),
             exit = slideOutHorizontally(
                 targetOffsetX = { -it },
                 animationSpec = spring(
-                    dampingRatio = 0.90f,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
             )
@@ -8132,7 +8159,7 @@ internal fun ChatHistoryDrawer(
                         .navigationBarsPadding()
                         .imePadding()
                 ) {
-                    // Header: Solus Title + Clear All + Search
+                    // Header: Solus Title + Clear All / Select / Search (or Selection Mode toolbar)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -8140,23 +8167,29 @@ internal fun ChatHistoryDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Solus",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 23.sp,
-                                letterSpacing = (-0.5).sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (activeTextSessions.isNotEmpty() || activeVisionSessions.isNotEmpty()) {
+                        if (isSelectionMode) {
+                            Text(
+                                text = "${activeSelectedKeys.size} selected",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (visibleKeys.isNotEmpty()) {
+                                    com.shounak.localmeshai.utils.SolusGlassTextButton(
+                                        onClick = {
+                                            selectedSessionKeys = if (allVisibleSelected) emptySet() else visibleKeys
+                                        }
+                                    ) {
+                                        Text(if (allVisibleSelected) "None" else "All", maxLines = 1)
+                                    }
+                                }
                                 LiquidGlassButton(
-                                    onClick = onClearAll,
+                                    onClick = { exitSelectionMode() },
                                     hazeState = hazeState,
                                     modifier = Modifier.size(38.dp),
                                     shape = CircleShape,
@@ -8164,28 +8197,79 @@ internal fun ChatHistoryDrawer(
                                     contentPadding = PaddingValues(0.dp)
                                 ) {
                                     Icon(
-                                        imageVector = AppIcons.ClearAll,
-                                        contentDescription = "Clear all",
+                                        imageVector = AppIcons.Close,
+                                        contentDescription = "Cancel selection",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
-                            LiquidGlassButton(
-                                onClick = { isSearchActive = !isSearchActive },
-                                hazeState = hazeState,
-                                modifier = Modifier.size(38.dp),
-                                shape = CircleShape,
-                                tintColor = if (isSearchActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                                           else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
-                                contentPadding = PaddingValues(0.dp)
+                        } else {
+                            Text(
+                                text = "Solus",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 23.sp,
+                                    letterSpacing = (-0.5).sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = AppIcons.Search,
-                                    contentDescription = "Search chats",
-                                    tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                if (textSessions.isNotEmpty() || visionSessions.isNotEmpty()) {
+                                    LiquidGlassButton(
+                                        onClick = {
+                                            isSelectionMode = true
+                                            selectedSessionKeys = emptySet()
+                                        },
+                                        hazeState = hazeState,
+                                        modifier = Modifier.size(38.dp),
+                                        shape = CircleShape,
+                                        tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.CheckCircle,
+                                            contentDescription = "Select chats",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    LiquidGlassButton(
+                                        onClick = onClearAll,
+                                        hazeState = hazeState,
+                                        modifier = Modifier.size(38.dp),
+                                        shape = CircleShape,
+                                        tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.ClearAll,
+                                            contentDescription = "Clear all",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                LiquidGlassButton(
+                                    onClick = { isSearchActive = !isSearchActive },
+                                    hazeState = hazeState,
+                                    modifier = Modifier.size(38.dp),
+                                    shape = CircleShape,
+                                    tintColor = if (isSearchActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                               else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Search,
+                                        contentDescription = "Search chats",
+                                        tint = if (isSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -8319,6 +8403,8 @@ internal fun ChatHistoryDrawer(
                                 key = { _, item -> "${item.type}_${item.id}" },
                                 contentType = { _, item -> item.type.name }
                             ) { _, item ->
+                                val itemKey = "${item.type}_${item.id}"
+                                val isChecked = itemKey in activeSelectedKeys
                                 val selected = when (item) {
                                     is UnifiedChatSessionItem.TextSession -> item.id == currentTextSessionId && !isVisionModeActive
                                     is UnifiedChatSessionItem.VisionSession -> item.id == currentVisionSessionId && isVisionModeActive
@@ -8327,7 +8413,7 @@ internal fun ChatHistoryDrawer(
                                 val rowShape = RoundedCornerShape(12.dp)
                                 var showHistoryMenu by remember(item.id) { mutableStateOf(false) }
                                 val haptics = LocalHapticFeedback.current
-                                val details = if (showHistoryMenu) {
+                                val details = if (showHistoryMenu && !isSelectionMode) {
                                     remember(item, historyQuery) {
                                         when (item) {
                                             is UnifiedChatSessionItem.TextSession -> {
@@ -8379,6 +8465,7 @@ internal fun ChatHistoryDrawer(
                                 }
 
                                 Box(modifier = Modifier.fillMaxWidth()) {
+                                    val rowHighlighted = if (isSelectionMode) isChecked else selected
                                     @OptIn(ExperimentalFoundationApi::class)
                                     Row(
                                         modifier = Modifier
@@ -8386,32 +8473,71 @@ internal fun ChatHistoryDrawer(
                                             .heightIn(min = 56.dp)
                                             .clip(rowShape)
                                             .background(
-                                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                                if (isSelectionMode && isChecked) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                                else if (rowHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
                                                 else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.12f)
                                             )
                                             .border(
-                                                width = if (selected) 1.2.dp else 0.6.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                                width = if (rowHighlighted) 1.2.dp else 0.6.dp,
+                                                color = if (isSelectionMode && isChecked) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                                                        else if (rowHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                                         else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f),
                                                 shape = rowShape
                                             )
                                             .combinedClickable(
                                                 onClick = {
-                                                    when (item) {
-                                                        is UnifiedChatSessionItem.TextSession -> onSelectTextSession(item.id)
-                                                        is UnifiedChatSessionItem.VisionSession -> onSelectVisionSession(item.id)
+                                                    if (isSelectionMode) {
+                                                        selectedSessionKeys = if (isChecked) {
+                                                            selectedSessionKeys - itemKey
+                                                        } else {
+                                                            selectedSessionKeys + itemKey
+                                                        }
+                                                    } else {
+                                                        when (item) {
+                                                            is UnifiedChatSessionItem.TextSession -> onSelectTextSession(item.id)
+                                                            is UnifiedChatSessionItem.VisionSession -> onSelectVisionSession(item.id)
+                                                        }
                                                     }
                                                 },
                                                 onLongClickLabel = "Conversation actions for $title",
                                                 onLongClick = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    showHistoryMenu = true
+                                                    if (!isSelectionMode) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        showHistoryMenu = true
+                                                    }
                                                 }
                                             )
                                             .padding(horizontal = 14.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (selected) {
+                                        if (isSelectionMode) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(end = 10.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isChecked) MaterialTheme.colorScheme.error
+                                                        else Color.Transparent
+                                                    )
+                                                    .border(
+                                                        width = 1.6.dp,
+                                                        color = if (isChecked) MaterialTheme.colorScheme.error
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isChecked) {
+                                                    Icon(
+                                                        imageVector = AppIcons.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = MaterialTheme.colorScheme.onError,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else if (selected) {
                                             Box(
                                                 modifier = Modifier
                                                     .padding(end = 10.dp)
@@ -8424,9 +8550,11 @@ internal fun ChatHistoryDrawer(
                                         Text(
                                             text = title,
                                             style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                                fontWeight = if (rowHighlighted) FontWeight.Bold else FontWeight.Normal
                                             ),
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isSelectionMode && isChecked) MaterialTheme.colorScheme.error
+                                                    else if (rowHighlighted) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
@@ -8446,7 +8574,7 @@ internal fun ChatHistoryDrawer(
                                         kind = item.type.name.lowercase(),
                                         id = item.id,
                                         defaultTitle = item.title,
-                                        expanded = showHistoryMenu,
+                                        expanded = showHistoryMenu && !isSelectionMode,
                                         onDismissMenu = { showHistoryMenu = false },
                                         hazeState = hazeState,
                                         details = details,
@@ -8456,6 +8584,10 @@ internal fun ChatHistoryDrawer(
                                                 is UnifiedChatSessionItem.TextSession -> onShareTextSession?.invoke(item.session)
                                                 is UnifiedChatSessionItem.VisionSession -> onShareVisionSession?.invoke(item.session)
                                             }
+                                        },
+                                        onSelect = {
+                                            isSelectionMode = true
+                                            selectedSessionKeys = setOf(itemKey)
                                         }
                                     ) {
                                         when (item) {
@@ -8475,52 +8607,125 @@ internal fun ChatHistoryDrawer(
                         }
                     }
 
-                    // Bottom Bar: "+ Chat" pill button on left, Settings button on right
+                    // Bottom Bar: Delete selected (in selection mode) OR "+ Chat" + Settings
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.20f),
                         thickness = 0.8.dp
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        // Left: Pill button for "+ Chat" with liquid glass
-                        ModernNewChatButton(
-                            onClick = {
-                                onDismiss()
-                                onNewChat()
-                            },
-                            hazeState = hazeState
-                        )
-
-                        // Right: Circular Settings button with liquid glass
-                        onSettings?.let { openSettings ->
+                    if (isSelectionMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             LiquidGlassButton(
-                                onClick = {
-                                    onDismiss()
-                                    openSettings()
-                                },
+                                onClick = { exitSelectionMode() },
                                 hazeState = hazeState,
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(14.dp),
                                 tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
-                                modifier = Modifier.size(46.dp),
-                                contentPadding = PaddingValues(0.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                            ) {
+                                Text("Cancel", maxLines = 1)
+                            }
+                            LiquidGlassButton(
+                                onClick = { showDeleteSelectedConfirm = true },
+                                enabled = activeSelectedKeys.isNotEmpty(),
+                                hazeState = hazeState,
+                                shape = RoundedCornerShape(14.dp),
+                                tintColor = MaterialTheme.colorScheme.error.copy(alpha = if (activeSelectedKeys.isNotEmpty()) 0.28f else 0.10f),
+                                modifier = Modifier.weight(1.4f).heightIn(min = 46.dp)
                             ) {
                                 Icon(
-                                    imageVector = AppIcons.Settings,
-                                    contentDescription = "Settings",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(24.dp)
+                                    imageVector = AppIcons.Delete,
+                                    contentDescription = null,
+                                    tint = if (activeSelectedKeys.isNotEmpty()) MaterialTheme.colorScheme.error
+                                           else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeSelectedKeys.isEmpty()) "Delete" else "Delete (${activeSelectedKeys.size})",
+                                    color = if (activeSelectedKeys.isNotEmpty()) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            // Left: Pill button for "+ Chat" with liquid glass
+                            ModernNewChatButton(
+                                onClick = {
+                                    onDismiss()
+                                    onNewChat()
+                                },
+                                hazeState = hazeState
+                            )
+
+                            // Right: Circular Settings button with liquid glass
+                            onSettings?.let { openSettings ->
+                                LiquidGlassButton(
+                                    onClick = {
+                                        onDismiss()
+                                        openSettings()
+                                    },
+                                    hazeState = hazeState,
+                                    shape = CircleShape,
+                                    tintColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(46.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Settings,
+                                        contentDescription = "Settings",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (showDeleteSelectedConfirm && activeSelectedKeys.isNotEmpty()) {
+        val count = activeSelectedKeys.size
+        com.shounak.localmeshai.features.GlassActionDialog(
+            hazeState = hazeState,
+            onDismiss = { showDeleteSelectedConfirm = false },
+            title = if (count == 1) "Delete 1 conversation?" else "Delete $count conversations?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                val chosen = mergedSessions.filter { "${it.type}_${it.id}" in activeSelectedKeys }
+                val textIds = chosen.filterIsInstance<UnifiedChatSessionItem.TextSession>().map { it.id }
+                val visionIds = chosen.filterIsInstance<UnifiedChatSessionItem.VisionSession>().map { it.id }
+                if (textIds.isNotEmpty()) {
+                    if (onDeleteTextSessions != null) onDeleteTextSessions(textIds)
+                    else textIds.forEach(onDeleteTextSession)
+                }
+                if (visionIds.isNotEmpty()) {
+                    if (onDeleteVisionSessions != null) onDeleteVisionSessions(visionIds)
+                    else visionIds.forEach(onDeleteVisionSession)
+                }
+                exitSelectionMode()
+            }
+        ) {
+            Text(
+                if (count == 1) "This selected chat will be permanently deleted from this device."
+                else "These $count selected chats will be permanently deleted from this device."
+            )
         }
     }
 }
@@ -8655,11 +8860,14 @@ private fun FullscreenAnswerPanel(
                         }
                         answerSegments.forEach { segment ->
                             when (segment) {
-                                is ModelAnswerSegment.Text -> Text(
-                                    text = segment.text.toAsteriskEmphasisText(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                is ModelAnswerSegment.Text -> {
+                                    if (segment.text.isNotBlank()) {
+                                        com.shounak.localmeshai.ui.components.HighlightedMessageText(
+                                            text = segment.text.trim('\n'),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
                                 is ModelAnswerSegment.Code -> CodeBlock(
                                     code = segment.code,
                                     language = segment.language,
@@ -8672,6 +8880,11 @@ private fun FullscreenAnswerPanel(
                                     InlineMathListItem(
                                         parts = segment.parts,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                is ModelAnswerSegment.Table ->
+                                    com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                        table = segment,
+                                        hazeState = hazeState
                                     )
                             }
                         }

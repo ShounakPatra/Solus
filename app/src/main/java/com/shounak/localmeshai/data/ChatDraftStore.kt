@@ -25,7 +25,7 @@ class ChatDraftStore internal constructor(private val prefs: SharedPreferences) 
             clear(key)
             return
         }
-        prefs.edit().putString(key, text).commit()
+        prefs.edit().putString(key, text).apply()
     }
 
     override fun clear(key: String) {
@@ -34,18 +34,18 @@ class ChatDraftStore internal constructor(private val prefs: SharedPreferences) 
             if (loadLastTarget() == key) {
                 remove(LAST_DRAFT_TARGET_KEY)
             }
-        }.commit()
+        }.apply()
     }
 
     override fun loadLastTarget(): String? =
         prefs.getString(LAST_DRAFT_TARGET_KEY, null)?.takeIf { it.isNotBlank() }
 
     override fun saveLastTarget(key: String) {
-        prefs.edit().putString(LAST_DRAFT_TARGET_KEY, key).commit()
+        prefs.edit().putString(LAST_DRAFT_TARGET_KEY, key).apply()
     }
 
     override fun clearLastTarget() {
-        prefs.edit().remove(LAST_DRAFT_TARGET_KEY).commit()
+        prefs.edit().remove(LAST_DRAFT_TARGET_KEY).apply()
     }
 
     companion object {
@@ -118,6 +118,7 @@ class ChatDraftCoordinator(
     }
 
     fun clearActive() {
+        if (isTemporaryChat()) return
         storage.clear(activeKey)
     }
 

@@ -268,135 +268,144 @@ internal object GgufDiagnosticRunner {
         var initSuccess = false
         var initDurationMs = 0L
         var initError: String? = null
-
-        val initStartNano = System.nanoTime()
-        try {
-            engine.initialize(
-                modelPath = modelPath,
-                threads = threads,
-                prefillThreads = prefillThreads,
-                contextWindow = contextWindow,
-                nBatch = nBatch,
-                nUbatch = nUbatch,
-                backend = resolvedBackend,
-                expectedFileSizeBytes = expectedBytes
-            )
-            initSuccess = engine.isInitialized
-            initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
-            initError = t.message ?: t.toString()
-            Log.e(TAG, "GGUF diagnostic init failed for $fileName", t)
-        }
-
-        // Phase 5: Standard prompt matrix execution
         val promptResults = mutableListOf<GgufPromptDiagnosticResult>()
-        if (initSuccess) {
-            for (prompt in prompts) {
-                val promptStartNano = System.nanoTime()
-                var nativeFirstTokenMs = 0L
-                var firstCallbackMs = 0L
-                val tokens = mutableListOf<String>()
-                var generationMetrics: LlamaGenerationMetrics? = null
+        var backendUsed = engine.activeBackend.displayName
+        var activeBackend = engine.activeBackend
+        var anomalyReport: String? = null
+        var validationResult: GgufGpuValidator.ValidationResult = GgufGpuValidator.ValidationResult.Pass
+        var overallSuccess = false
+        var numericalValidationPassed = false
+        var responseQualityVerified = false
+        var closeSuccess = false
 
-                try {
-                    val messages = listOf("user" to prompt)
-                    val result = engine.generateStream(
-                        prompt = prompt,
-                        messages = messages,
-                        samplingParams = LlamaSamplingParams(maxTokens = 32, temperature = 0.6f),
-                        onMetrics = { m -> generationMetrics = m },
-                        onFirstToken = {
-                            if (nativeFirstTokenMs == 0L) {
-                                nativeFirstTokenMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+        try {
+            val initStartNano = System.nanoTime()
+            try {
+                engine.initialize(
+                    modelPath = modelPath,
+                    threads = threads,
+                    prefillThreads = prefillThreads,
+                    contextWindow = contextWindow,
+                    nBatch = nBatch,
+                    nUbatch = nUbatch,
+                    backend = resolvedBackend,
+                    expectedFileSizeBytes = expectedBytes
+                )
+                initSuccess = engine.isInitialized
+                initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
+                initError = t.message ?: t.toString()
+                Log.e(TAG, "GGUF diagnostic init failed for $fileName", t)
+            }
+
+            // Phase 5: Standard prompt matrix execution
+            if (initSuccess) {
+                for (prompt in prompts) {
+                    val promptStartNano = System.nanoTime()
+                    var nativeFirstTokenMs = 0L
+                    var firstCallbackMs = 0L
+                    val tokens = mutableListOf<String>()
+                    var generationMetrics: LlamaGenerationMetrics? = null
+
+                    try {
+                        val messages = listOf("user" to prompt)
+                        val result = engine.generateStream(
+                            prompt = prompt,
+                            messages = messages,
+                            samplingParams = LlamaSamplingParams(maxTokens = 32, temperature = 0.6f),
+                            onMetrics = { m -> generationMetrics = m },
+                            onFirstToken = {
+                                if (nativeFirstTokenMs == 0L) {
+                                    nativeFirstTokenMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                                }
                             }
+                        ) { token ->
+                            if (tokens.isEmpty() && firstCallbackMs == 0L) {
+                                firstCallbackMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                            }
+                            tokens.add(token)
                         }
-                    ) { token ->
-                        if (tokens.isEmpty() && firstCallbackMs == 0L) {
-                            firstCallbackMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        val tokCount = generationMetrics?.tokenCount ?: tokens.size
+                        val decodeMs = generationMetrics?.decodeDurationMs ?: run {
+                            val start = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs
+                            if (start > 0L && totalDurationMs >= start) totalDurationMs - start else totalDurationMs
                         }
-                        tokens.add(token)
-                    }
+                        val promptDecodeMs = generationMetrics?.prefillDurationMs ?: (if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs)
+                        val tokPerSec = if (decodeMs > 0L && tokCount > 0) {
+                            tokCount.toDouble() / (decodeMs.toDouble() / 1000.0)
+                        } else if (totalDurationMs > 0L && tokCount > 0) {
+                            tokCount.toDouble() / (totalDurationMs.toDouble() / 1000.0)
+                        } else 0.0
 
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    val tokCount = generationMetrics?.tokenCount ?: tokens.size
-                    val decodeMs = generationMetrics?.decodeDurationMs ?: run {
-                        val start = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs
-                        if (start > 0L && totalDurationMs >= start) totalDurationMs - start else totalDurationMs
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = (result == LlamaGenerationResult.Completed),
+                                promptTokensCount = 0, // Left unknown; do not substitute word count
+                                promptDecodeDurationMs = promptDecodeMs,
+                                timeToFirstTokenMs = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs,
+                                generatedTokenCount = tokCount,
+                                totalGenerationDurationMs = totalDurationMs,
+                                tokensPerSecond = tokPerSec,
+                                generatedText = tokens.joinToString(""),
+                                errorMessage = if (result == LlamaGenerationResult.Failed) "Generation returned Failed" else null
+                            )
+                        )
+                    } catch (e: LlamaExecutionException) {
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = false,
+                                totalGenerationDurationMs = totalDurationMs,
+                                errorMessage = "${e.category}: ${e.message}"
+                            )
+                        )
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = false,
+                                totalGenerationDurationMs = totalDurationMs,
+                                errorMessage = t.message ?: t.toString()
+                            )
+                        )
                     }
-                    val promptDecodeMs = generationMetrics?.prefillDurationMs ?: (if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs)
-                    val tokPerSec = if (decodeMs > 0L && tokCount > 0) {
-                        tokCount.toDouble() / (decodeMs.toDouble() / 1000.0)
-                    } else if (totalDurationMs > 0L && tokCount > 0) {
-                        tokCount.toDouble() / (totalDurationMs.toDouble() / 1000.0)
-                    } else 0.0
-
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = (result == LlamaGenerationResult.Completed),
-                            promptTokensCount = 0, // Left unknown; do not substitute word count
-                            promptDecodeDurationMs = promptDecodeMs,
-                            timeToFirstTokenMs = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs,
-                            generatedTokenCount = tokCount,
-                            totalGenerationDurationMs = totalDurationMs,
-                            tokensPerSecond = tokPerSec,
-                            generatedText = tokens.joinToString(""),
-                            errorMessage = if (result == LlamaGenerationResult.Failed) "Generation returned Failed" else null
-                        )
-                    )
-                } catch (e: LlamaExecutionException) {
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = false,
-                            totalGenerationDurationMs = totalDurationMs,
-                            errorMessage = "${e.category}: ${e.message}"
-                        )
-                    )
-                } catch (t: Throwable) {
-                    if (t is kotlinx.coroutines.CancellationException) throw t
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = false,
-                            totalGenerationDurationMs = totalDurationMs,
-                            errorMessage = t.message ?: t.toString()
-                        )
-                    )
                 }
             }
-        }
 
-        // Capture actual runtime diagnostics BEFORE closing the engine
-        val backendUsed = engine.activeBackend.displayName
-        val activeBackend = engine.activeBackend
-        val anomalyReport = LlamaCppEngine.getLastError()?.takeIf { it.contains("[NUMERICAL_AUDIT]") }
+            // Capture actual runtime diagnostics BEFORE closing the engine
+            backendUsed = engine.activeBackend.displayName
+            activeBackend = engine.activeBackend
+            anomalyReport = LlamaCppEngine.getLastError()?.takeIf { it.contains("[NUMERICAL_AUDIT]") }
 
-        val validationResult = if (activeBackend == LlamaBackend.VULKAN) {
-            val cacheKey = GgufGpuValidator.buildCacheKey(modelSha256, threads, contextWindow, nBatch, nUbatch, prefillThreads)
-            GgufGpuValidator.getCachedResult(context, cacheKey)
-        } else {
-            GgufGpuValidator.ValidationResult.Pass
-        }
+            validationResult = if (activeBackend == LlamaBackend.VULKAN) {
+                val cacheKey = GgufGpuValidator.buildCacheKey(modelSha256, threads, contextWindow, nBatch, nUbatch, prefillThreads)
+                GgufGpuValidator.getCachedResult(context, cacheKey)
+            } else {
+                GgufGpuValidator.ValidationResult.Pass
+            }
 
-        val overallSuccess = initSuccess && promptResults.isNotEmpty() && promptResults.all { it.success }
-        val numericalValidationPassed = anomalyReport == null &&
-            (activeBackend != LlamaBackend.VULKAN || validationResult is GgufGpuValidator.ValidationResult.Pass)
-        val responseQualityVerified = overallSuccess &&
-            promptResults.all { it.generatedText.isNotBlank() } &&
-            numericalValidationPassed
-
-        // Phase 6: Cleanup
-        var closeSuccess = false
-        try {
-            engine.close()
-            closeSuccess = !engine.isInitialized
-        } catch (t: Throwable) {
-            Log.w(TAG, "Error closing diagnostic engine: ${t.message}")
+            overallSuccess = initSuccess && promptResults.isNotEmpty() && promptResults.all { it.success }
+            numericalValidationPassed = anomalyReport == null &&
+                (activeBackend != LlamaBackend.VULKAN || validationResult is GgufGpuValidator.ValidationResult.Pass)
+            responseQualityVerified = overallSuccess &&
+                promptResults.all { it.generatedText.isNotBlank() } &&
+                numericalValidationPassed
+        } finally {
+            // Phase 6: Cleanup (always run even if cancelled or interrupted)
+            try {
+                engine.close()
+                closeSuccess = !engine.isInitialized
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error closing diagnostic engine: ${t.message}")
+            }
         }
 
         // Save report to disk if context is provided
@@ -639,137 +648,146 @@ internal object GgufDiagnosticRunner {
         var initSuccess = false
         var initDurationMs = 0L
         var initError: String? = null
-
-        val initStartNano = System.nanoTime()
-        try {
-            engine.initializeBundle(
-                context = context,
-                bundle = bundle,
-                threads = threads,
-                prefillThreads = prefillThreads,
-                contextWindow = contextWindow,
-                nBatch = nBatch,
-                nUbatch = nUbatch,
-                backend = resolvedBackend,
-                nGpuLayers = if (resolvedBackend == LlamaBackend.VULKAN) 99 else 0,
-                expectedFileSizeBytes = expectedBytes
-            )
-            initSuccess = engine.isInitialized
-            initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
-            initError = t.message ?: t.toString()
-            try { Log.e(TAG, "GGUF diagnostic init failed for bundle ${bundle.id}", t) } catch (_: Throwable) {}
-        }
-
-        // Phase 5: Standard prompt matrix execution
         val promptResults = mutableListOf<GgufPromptDiagnosticResult>()
-        if (initSuccess) {
-            for (prompt in prompts) {
-                val promptStartNano = System.nanoTime()
-                var nativeFirstTokenMs = 0L
-                var firstCallbackMs = 0L
-                val tokens = mutableListOf<String>()
-                var generationMetrics: LlamaGenerationMetrics? = null
+        var backendUsed = engine.activeBackend.displayName
+        var activeBackend = engine.activeBackend
+        var anomalyReport: String? = null
+        var validationResult: GgufGpuValidator.ValidationResult = GgufGpuValidator.ValidationResult.Pass
+        var overallSuccess = false
+        var numericalValidationPassed = false
+        var responseQualityVerified = false
+        var closeSuccess = false
 
-                try {
-                    val messages = listOf("user" to prompt)
-                    val result = engine.generateStream(
-                        prompt = prompt,
-                        messages = messages,
-                        samplingParams = LlamaSamplingParams(maxTokens = 32, temperature = 0.6f),
-                        onMetrics = { m -> generationMetrics = m },
-                        onFirstToken = {
-                            if (nativeFirstTokenMs == 0L) {
-                                nativeFirstTokenMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+        try {
+            val initStartNano = System.nanoTime()
+            try {
+                engine.initializeBundle(
+                    context = context,
+                    bundle = bundle,
+                    threads = threads,
+                    prefillThreads = prefillThreads,
+                    contextWindow = contextWindow,
+                    nBatch = nBatch,
+                    nUbatch = nUbatch,
+                    backend = resolvedBackend,
+                    nGpuLayers = if (resolvedBackend == LlamaBackend.VULKAN) 99 else 0,
+                    expectedFileSizeBytes = expectedBytes
+                )
+                initSuccess = engine.isInitialized
+                initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                initDurationMs = (System.nanoTime() - initStartNano) / 1_000_000L
+                initError = t.message ?: t.toString()
+                try { Log.e(TAG, "GGUF diagnostic init failed for bundle ${bundle.id}", t) } catch (_: Throwable) {}
+            }
+
+            // Phase 5: Standard prompt matrix execution
+            if (initSuccess) {
+                for (prompt in prompts) {
+                    val promptStartNano = System.nanoTime()
+                    var nativeFirstTokenMs = 0L
+                    var firstCallbackMs = 0L
+                    val tokens = mutableListOf<String>()
+                    var generationMetrics: LlamaGenerationMetrics? = null
+
+                    try {
+                        val messages = listOf("user" to prompt)
+                        val result = engine.generateStream(
+                            prompt = prompt,
+                            messages = messages,
+                            samplingParams = LlamaSamplingParams(maxTokens = 32, temperature = 0.6f),
+                            onMetrics = { m -> generationMetrics = m },
+                            onFirstToken = {
+                                if (nativeFirstTokenMs == 0L) {
+                                    nativeFirstTokenMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                                }
                             }
+                        ) { token ->
+                            if (tokens.isEmpty() && firstCallbackMs == 0L) {
+                                firstCallbackMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                            }
+                            tokens.add(token)
                         }
-                    ) { token ->
-                        if (tokens.isEmpty() && firstCallbackMs == 0L) {
-                            firstCallbackMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        val tokCount = generationMetrics?.tokenCount ?: tokens.size
+                        val decodeMs = generationMetrics?.decodeDurationMs ?: run {
+                            val start = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs
+                            if (start > 0L && totalDurationMs >= start) totalDurationMs - start else totalDurationMs
                         }
-                        tokens.add(token)
-                    }
+                        val promptDecodeMs = generationMetrics?.prefillDurationMs ?: (if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs)
+                        val tokPerSec = if (decodeMs > 0L && tokCount > 0) {
+                            tokCount.toDouble() / (decodeMs.toDouble() / 1000.0)
+                        } else if (totalDurationMs > 0L && tokCount > 0) {
+                            tokCount.toDouble() / (totalDurationMs.toDouble() / 1000.0)
+                        } else 0.0
 
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    val tokCount = generationMetrics?.tokenCount ?: tokens.size
-                    val decodeMs = generationMetrics?.decodeDurationMs ?: run {
-                        val start = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs
-                        if (start > 0L && totalDurationMs >= start) totalDurationMs - start else totalDurationMs
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = (result == LlamaGenerationResult.Completed),
+                                promptTokensCount = 0,
+                                promptDecodeDurationMs = promptDecodeMs,
+                                timeToFirstTokenMs = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs,
+                                generatedTokenCount = tokCount,
+                                totalGenerationDurationMs = totalDurationMs,
+                                tokensPerSecond = tokPerSec,
+                                generatedText = tokens.joinToString(""),
+                                errorMessage = if (result == LlamaGenerationResult.Failed) "Generation returned Failed" else null
+                            )
+                        )
+                    } catch (e: LlamaExecutionException) {
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = false,
+                                totalGenerationDurationMs = totalDurationMs,
+                                errorMessage = "${e.category}: ${e.message}"
+                            )
+                        )
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
+                        promptResults.add(
+                            GgufPromptDiagnosticResult(
+                                prompt = prompt,
+                                success = false,
+                                totalGenerationDurationMs = totalDurationMs,
+                                errorMessage = t.message ?: t.toString()
+                            )
+                        )
                     }
-                    val promptDecodeMs = generationMetrics?.prefillDurationMs ?: (if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs)
-                    val tokPerSec = if (decodeMs > 0L && tokCount > 0) {
-                        tokCount.toDouble() / (decodeMs.toDouble() / 1000.0)
-                    } else if (totalDurationMs > 0L && tokCount > 0) {
-                        tokCount.toDouble() / (totalDurationMs.toDouble() / 1000.0)
-                    } else 0.0
-
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = (result == LlamaGenerationResult.Completed),
-                            promptTokensCount = 0,
-                            promptDecodeDurationMs = promptDecodeMs,
-                            timeToFirstTokenMs = if (nativeFirstTokenMs > 0L) nativeFirstTokenMs else firstCallbackMs,
-                            generatedTokenCount = tokCount,
-                            totalGenerationDurationMs = totalDurationMs,
-                            tokensPerSecond = tokPerSec,
-                            generatedText = tokens.joinToString(""),
-                            errorMessage = if (result == LlamaGenerationResult.Failed) "Generation returned Failed" else null
-                        )
-                    )
-                } catch (e: LlamaExecutionException) {
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = false,
-                            totalGenerationDurationMs = totalDurationMs,
-                            errorMessage = "${e.category}: ${e.message}"
-                        )
-                    )
-                } catch (t: Throwable) {
-                    if (t is kotlinx.coroutines.CancellationException) throw t
-                    val totalDurationMs = (System.nanoTime() - promptStartNano) / 1_000_000L
-                    promptResults.add(
-                        GgufPromptDiagnosticResult(
-                            prompt = prompt,
-                            success = false,
-                            totalGenerationDurationMs = totalDurationMs,
-                            errorMessage = t.message ?: t.toString()
-                        )
-                    )
                 }
             }
-        }
 
-        // Capture actual runtime diagnostics BEFORE closing the engine
-        val backendUsed = engine.activeBackend.displayName
-        val activeBackend = engine.activeBackend
-        val anomalyReport = LlamaCppEngine.getLastError()?.takeIf { it.contains("[NUMERICAL_AUDIT]") }
+            // Capture actual runtime diagnostics BEFORE closing the engine
+            backendUsed = engine.activeBackend.displayName
+            activeBackend = engine.activeBackend
+            anomalyReport = LlamaCppEngine.getLastError()?.takeIf { it.contains("[NUMERICAL_AUDIT]") }
 
-        val validationResult = if (activeBackend == LlamaBackend.VULKAN) {
-            val cacheKey = GgufGpuValidator.buildCacheKey(modelSha256, threads, contextWindow, nBatch, nUbatch, prefillThreads, companionSummary = companionSummary)
-            GgufGpuValidator.getCachedResult(context, cacheKey)
-        } else {
-            GgufGpuValidator.ValidationResult.Pass
-        }
+            validationResult = if (activeBackend == LlamaBackend.VULKAN) {
+                val cacheKey = GgufGpuValidator.buildCacheKey(modelSha256, threads, contextWindow, nBatch, nUbatch, prefillThreads, companionSummary = companionSummary)
+                GgufGpuValidator.getCachedResult(context, cacheKey)
+            } else {
+                GgufGpuValidator.ValidationResult.Pass
+            }
 
-        val overallSuccess = initSuccess && promptResults.isNotEmpty() && promptResults.all { it.success }
-        val numericalValidationPassed = anomalyReport == null &&
-            (activeBackend != LlamaBackend.VULKAN || validationResult is GgufGpuValidator.ValidationResult.Pass)
-        val responseQualityVerified = overallSuccess &&
-            promptResults.all { it.generatedText.isNotBlank() } &&
-            numericalValidationPassed
-
-        // Phase 6: Cleanup
-        var closeSuccess = false
-        try {
-            engine.close()
-            closeSuccess = !engine.isInitialized
-        } catch (t: Throwable) {
-            try { Log.w(TAG, "Error closing diagnostic engine: ${t.message}") } catch (_: Throwable) {}
+            overallSuccess = initSuccess && promptResults.isNotEmpty() && promptResults.all { it.success }
+            numericalValidationPassed = anomalyReport == null &&
+                (activeBackend != LlamaBackend.VULKAN || validationResult is GgufGpuValidator.ValidationResult.Pass)
+            responseQualityVerified = overallSuccess &&
+                promptResults.all { it.generatedText.isNotBlank() } &&
+                numericalValidationPassed
+        } finally {
+            // Phase 6: Cleanup (always run even if cancelled or interrupted)
+            try {
+                engine.close()
+                closeSuccess = !engine.isInitialized
+            } catch (t: Throwable) {
+                try { Log.w(TAG, "Error closing diagnostic engine: ${t.message}") } catch (_: Throwable) {}
+            }
         }
 
         // Save report to disk if context is provided

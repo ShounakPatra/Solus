@@ -41,7 +41,13 @@ class LlamaCppEngineTest {
 
     private fun createDummyModelFile(name: String = "test_model.gguf"): File {
         return tempFolder.newFile(name).apply {
-            writeText("dummy gguf binary content")
+            val header = ByteArray(32)
+            header[0] = 'G'.code.toByte()
+            header[1] = 'G'.code.toByte()
+            header[2] = 'U'.code.toByte()
+            header[3] = 'F'.code.toByte()
+            header[4] = 3
+            writeBytes(header)
         }
     }
 

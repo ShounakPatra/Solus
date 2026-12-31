@@ -312,7 +312,39 @@ internal object ModelMemoryAssessment {
                 result
             }
         }.getOrNull()
-        headerCache[key] = bytes
+                headerCache[key] = bytes
         return bytes
+    }
+
+    enum class MemoryWarningLevel { Ok, Tight, Low }
+
+    /**
+     * Classifies a candidate downloadable model file against total device RAM using the
+     * same overhead assumptions as [check], powering inline "Memory tight" / "Low memory" badges.
+     */
+    fun assessFileForDeviceRam(
+        totalRamGiB: Double,
+        fileSizeBytes: Long,
+        format: ModelFormat?,
+        includeVisionOverhead: Boolean = false
+    ): MemoryWarningLevel {
+        if (!totalRamGiB.isFinite() || totalRamGiB <= 0.0 || fileSizeBytes <= 0L) {
+            return MemoryWarningLevel.Ok
+        }
+        val budget = (totalRamGiB - maxOf(1.0, totalRamGiB * 0.2)).coerceAtLeast(0.0)
+        if (budget <= 0.0) return MemoryWarningLevel.Low
+        val weightsGiB = (fileSizeBytes / GIB) * if (format == ModelFormat.Safetensors) 2.0 else 1.0
+        val factor = when (format) {
+            ModelFormat.GGUF -> 1.15
+            ModelFormat.TensorFlowLite, ModelFormat.Safetensors -> 1.25
+            else -> 1.5
+        }
+        val visionReserve = if (includeVisionOverhead) 0.5 else 0.0
+        val requiredGiB = weightsGiB * factor + 0.6 + visionReserve + 0.15
+        return when {
+            requiredGiB > budget -> MemoryWarningLevel.Low
+            requiredGiB > budget * 0.72 -> MemoryWarningLevel.Tight
+            else -> MemoryWarningLevel.Ok
+        }
     }
 }

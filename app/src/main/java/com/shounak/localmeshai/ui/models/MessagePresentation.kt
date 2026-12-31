@@ -226,7 +226,7 @@ object MessagePresentationCache {
         } else if (isUser) {
             listOf(ModelAnswerSegment.Text(rawDisplay))
         } else {
-            ModelAnswerFormatter.parseSafely(rawDisplay, isStreaming)
+            ModelAnswerFormatter.parseSafely(rawDisplay, isStreaming, preserveBoldMarkers = true)
         }
         val hasRich = segments.any { it !is ModelAnswerSegment.Text }
         val presentation = MessagePresentation(

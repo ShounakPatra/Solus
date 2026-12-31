@@ -161,6 +161,53 @@ class SessionRecoveryTest {
         val assistant = msgs[1]
         assertEquals(RequestTerminalStatus.Failed, assistant.terminalStatus)
         assertEquals(SessionCodec.INTERRUPTED_ERROR_MESSAGE, assistant.errorMessage)
+        assertEquals("Partial incomplete...", assistant.text)
+    }
+
+    @Test
+    fun testInFlightAndPersistedLoadingPlaceholder_ClearedOnRecovery() {
+        val userMsgId = UUID.randomUUID().toString()
+        val assistantMsgId = UUID.randomUUID().toString()
+        val rawPersistedJson = """
+            {
+              "version": 2,
+              "sessions": [
+                {
+                  "id": "sess-loading-stuck",
+                  "title": "formula of phosgene",
+                  "updatedAt": 1000,
+                  "messages": [
+                    { "id": "$userMsgId", "text": "formula of phosgene", "isUser": true },
+                    {
+                      "id": "$assistantMsgId",
+                      "text": "Loading model…",
+                      "isUser": false,
+                      "terminalStatus": "Failed",
+                      "errorMessage": "${SessionCodec.INTERRUPTED_ERROR_MESSAGE}",
+                      "userMessageId": "$userMsgId"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val decodedLegacy = SessionCodec.decodeChatSessions(rawPersistedJson)
+        assertEquals("", decodedLegacy.single().messages[1].text)
+        assertEquals(RequestTerminalStatus.Failed, decodedLegacy.single().messages[1].terminalStatus)
+        assertEquals(SessionCodec.INTERRUPTED_ERROR_MESSAGE, decodedLegacy.single().messages[1].errorMessage)
+
+        val inFlightSession = ChatSession(
+            id = "sess-loading-inflight",
+            title = "In flight load",
+            messages = listOf(
+                ChatMessage(id = userMsgId, text = "hello", isUser = true),
+                ChatMessage(id = assistantMsgId, text = "Loading model...", isUser = false, terminalStatus = null)
+            ),
+            updatedAt = 1000L
+        )
+        val decodedInFlight = SessionCodec.decodeChatSessions(SessionCodec.encodeChatSessions(listOf(inFlightSession)))
+        assertEquals("", decodedInFlight.single().messages[1].text)
+        assertEquals(RequestTerminalStatus.Failed, decodedInFlight.single().messages[1].terminalStatus)
     }
 
     @Test

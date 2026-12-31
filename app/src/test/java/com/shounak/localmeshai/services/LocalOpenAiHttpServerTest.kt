@@ -301,4 +301,102 @@ class LocalOpenAiHttpServerTest {
         assertTrue(legacy.startsWith("You are Solus."))
         assertTrue(legacy.endsWith("User: Status?\nAssistant:"))
     }
+
+    @Test
+    fun isAuthorizedFailsClosedOnBlankTokenAndStartRejectsBlankWhenAuthRequired() {
+        assertEquals(false, LocalOpenAiHttpServer.isAuthorized("Bearer anything", ""))
+        assertEquals(false, LocalOpenAiHttpServer.isAuthorized(null, "   "))
+        assertEquals(true, LocalOpenAiHttpServer.isAuthorized("Bearer solus-test", "solus-test"))
+
+        var failed = false
+        try {
+            startFakeServer(token = "   ")
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue("Expected start() to reject blank bearer token when requireAuth=true", failed)
+    }
+
+    @Test
+    fun hostAndCorsAllowlistRejectsRebindingAndArbitraryOrigins() {
+        val (port, _) = startFakeServer("tok")
+
+        // Disallowed Host header rejected with 403
+        java.net.Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 3000
+            socket.getOutputStream().write(
+                "GET /health HTTP/1.1\r\nHost: evil.example.com\r\nConnection: close\r\n\r\n".toByteArray()
+            )
+            socket.getOutputStream().flush()
+            val response = socket.getInputStream().bufferedReader().readText()
+            assertTrue("Expected 403 Forbidden, got: $response", response.startsWith("HTTP/1.1 403 "))
+        }
+
+        // Disallowed Origin receives no Access-Control-Allow-Origin
+        http.newCall(
+            Request.Builder()
+                .url("http://127.0.0.1:$port/health")
+                .header("Origin", "https://evil.example.com")
+                .get()
+                .build()
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals(null, resp.header("Access-Control-Allow-Origin"))
+        }
+
+        // Loopback Origin is echoed with Vary: Origin
+        http.newCall(
+            Request.Builder()
+                .url("http://127.0.0.1:$port/health")
+                .header("Origin", "http://127.0.0.1:5173")
+                .get()
+                .build()
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals("http://127.0.0.1:5173", resp.header("Access-Control-Allow-Origin"))
+            assertEquals("Origin", resp.header("Vary"))
+        }
+    }
+
+    @Test
+    fun admissionCapReturns429WhenQueueIsFull() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val delegate = object : LocalApiInferenceDelegate {
+            override fun listModels(context: Context?): List<LocalModelDescriptor> = emptyList()
+            override suspend fun completeChat(
+                request: ApiChatCompletionRequest,
+                onDelta: (String) -> Unit
+            ): ApiChatCompletionResult {
+                gate.await()
+                return ApiChatCompletionResult(modelId = "m", content = "ok", finishReason = "stop")
+            }
+            override suspend fun createEmbeddings(inputs: List<String>, requestedModel: String?) =
+                ApiEmbeddingResult(modelId = "e", error = "unsupported", errorStatusCode = 501)
+        }
+        val srv = LocalOpenAiHttpServer("127.0.0.1", 0, "tok", requireAuth = true, delegate = delegate)
+        val port = srv.start()
+        server = srv
+
+        val payload = JSONObject()
+            .put("model", "m")
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+            .toString()
+
+        val jobs = (1..8).map {
+            async(kotlinx.coroutines.Dispatchers.IO) {
+                http.newCall(
+                    Request.Builder()
+                        .url("http://127.0.0.1:$port/v1/chat/completions")
+                        .header("Authorization", "Bearer tok")
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { it.code }
+            }
+        }
+        delay(250)
+        gate.complete(Unit)
+        val codes = jobs.awaitAll()
+        assertTrue("Expected at least one 429 Too Many Requests, got: $codes", codes.any { it == 429 })
+        assertTrue("Expected some requests to succeed with 200, got: $codes", codes.any { it == 200 })
+    }
 }

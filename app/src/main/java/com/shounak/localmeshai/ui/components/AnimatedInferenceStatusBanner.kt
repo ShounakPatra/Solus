@@ -42,32 +42,64 @@ import java.util.Locale
 private val LOADING_MESSAGES = listOf(
     "The app may look frozen, but it's working hard behind the scenes…",
     "Mapping model weights into local memory…",
-    "Warming up on-device compute kernels…"
+    "Warming up on-device compute kernels…",
+    "Preparing your private offline engine…",
+    "Checking cached runtime shaders & graphs…",
+    "Setting up KV cache inside device RAM…",
+    "Tuning CPU/accelerator threads for this chip…",
+    "Loading tokenizer and chat template locally…",
+    "Almost ready — finalizing engine buffers…",
+    "Zero cloud servers involved — loading right on your phone…",
+    "Large quantized models take a moment on first load…",
+    "Subsequent loads are faster thanks to cached kernels…"
 )
 
 private val THINKING_FIRST_TOKEN_MESSAGES = listOf(
     "Working through your prompt for the first token…",
     "Running attention layers offline — zero cloud calls…",
-    "The app may look quiet, but your phone is crunching tokens…"
+    "The app may look quiet, but your phone is crunching tokens…",
+    "Reading your conversation context into the KV cache…",
+    "Processing system instructions and active tools…",
+    "Computing matrix multiplies on local hardware…",
+    "Weighing possible next tokens before speaking…",
+    "Prefilling prompt embeddings — first token coming up…",
+    "Still working locally — longer prompts take a few extra seconds…",
+    "Holding everything in RAM for private offline speed…",
+    "Warming the decoder path for smooth streaming…",
+    "Double-checking context before drafting a reply…",
+    "Turning your words into tokens and hidden states…",
+    "Almost there — first word takes the longest, then it flows…"
+)
+
+private val USING_TOOLS_MESSAGES = listOf(
+    "Running local tool call…",
+    "Gathering tool results before replying…",
+    "Checking tool output so the answer stays grounded…",
+    "Waiting for tool result to finish…",
+    "Combining tool data with local context…",
+    "Almost done fetching tool info…"
 )
 
 @Composable
 fun AnimatedInferenceStatusBanner(
     progress: RequestProgress,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    turnKey: Any = Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val reduceMotion = LocalWorkspaceVisuals.current.reduceMotion
 
-    var messageIdx by remember(progress::class) { mutableIntStateOf(0) }
-    var elapsedMs by remember(progress::class) { mutableLongStateOf(0L) }
+    // Key timer state on the message/turn (not progress::class) so the elapsed pill
+    // never resets back to 0s when phases or rotating status messages change.
+    var elapsedMs by remember(turnKey) { mutableLongStateOf(0L) }
+    var messageIdx by remember(turnKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(progress::class) {
-        val t0 = System.currentTimeMillis()
+    LaunchedEffect(turnKey) {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         while (true) {
             delay(500L)
-            elapsedMs = System.currentTimeMillis() - t0
-            val nextIdx = ((elapsedMs / 3500L).toInt())
+            elapsedMs = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
+            val nextIdx = (elapsedMs / 3500L).toInt()
             if (nextIdx != messageIdx) messageIdx = nextIdx
         }
     }
@@ -79,7 +111,7 @@ fun AnimatedInferenceStatusBanner(
         is RequestProgress.PreparingInput -> "Preparing prompt & attachments…"
         is RequestProgress.ValidatingBackend -> "Testing hardware accelerator compatibility…"
         is RequestProgress.RecoveringOnCpu -> "GPU initialization failed; falling back safely to CPU…"
-        is RequestProgress.UsingTools -> "Running local tool call…"
+        is RequestProgress.UsingTools -> USING_TOOLS_MESSAGES[messageIdx % USING_TOOLS_MESSAGES.size]
         is RequestProgress.RetryingWithoutTools -> "Retrying answer cleanly without tool calls…"
         is RequestProgress.StoppingAfterTimeout -> "Stopping model cleanly after timeout…"
     }
@@ -133,13 +165,19 @@ fun AnimatedInferenceStatusBanner(
         }
 
         if (elapsedMs >= 1500L) {
+            val totalSeconds = elapsedMs / 1000L
+            val formattedElapsed = if (totalSeconds >= 60L) {
+                String.format(Locale.US, "%dm %02ds", totalSeconds / 60L, totalSeconds % 60L)
+            } else {
+                String.format(Locale.US, "%ds", totalSeconds)
+            }
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = colors.primary.copy(alpha = 0.12f),
                 border = BorderStroke(0.6.dp, colors.primary.copy(alpha = 0.30f))
             ) {
                 Text(
-                    text = String.format(Locale.US, "%.0fs", elapsedMs / 1000.0),
+                    text = formattedElapsed,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = colors.primary,

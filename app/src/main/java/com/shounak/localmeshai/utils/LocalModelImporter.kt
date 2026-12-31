@@ -31,7 +31,8 @@ object LocalModelImporter {
         val newlyAcquiredGrants: List<Uri>,
         val stagedArtifactItem: StagedArtifactItem? = null,
         val draftStagingDir: File? = null,
-        val stagedArtifactItems: List<StagedArtifactItem> = emptyList()
+        val stagedArtifactItems: List<StagedArtifactItem> = emptyList(),
+        val securityReport: com.shounak.localmeshai.security.SecurityReport? = null
     )
 
     data class GgufMetadataHeader(
@@ -77,10 +78,18 @@ object LocalModelImporter {
             val names = PortableModelImporter.names(context, uris)
             names.firstNotNullOfOrNull(PortableCompanionFiles::unsupported)?.let { throw IllegalArgumentException(it) }
             if (uris.size == 1 && names.single().substringAfterLast('.').lowercase() in setOf("zip", "solusmodel")) {
-                return@withContext Result.success(PortableModelArchive.import(context, uris.single(), onProgress))
+                val imported = PortableModelArchive.import(context, uris.single(), onProgress)
+                val secReport = runCatching {
+                    com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, imported.bundle)
+                }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+                return@withContext Result.success(imported.copy(securityReport = secReport))
             }
             if (names.any { PortableModelBundle.format(it) != null }) {
-                return@withContext Result.success(PortableModelImporter.import(context, uris, names, onProgress))
+                val imported = PortableModelImporter.import(context, uris, names, onProgress)
+                val secReport = runCatching {
+                    com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, imported.bundle)
+                }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+                return@withContext Result.success(imported.copy(securityReport = secReport))
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
@@ -561,13 +570,185 @@ object LocalModelImporter {
                     rollbackPermissions(context, unusedGrants)
                 }
             }
-            Result.success(ImportResult(bundle = bundle, newlyAcquiredGrants = newlyAcquiredGrants.filter { it in referencedUris }))
+            val localBundleResult = ImportResult(bundle = bundle, newlyAcquiredGrants = newlyAcquiredGrants.filter { it in referencedUris })
+            val secReport = runCatching {
+                com.shounak.localmeshai.security.ModelSecurityPrecheck.runForLocalImport(context, bundle)
+            }.getOrElse { com.shounak.localmeshai.security.ModelSecurityPrecheck.unavailableReport() }
+            Result.success(localBundleResult.copy(securityReport = secReport))
         } catch (t: Throwable) {
             if (onGrantAcquired == null) {
                 withContext(NonCancellable) {
                     rollbackPermissions(context, newlyAcquiredGrants)
                 }
             }
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Result.failure(t)
+        }
+    }
+
+    data class ProjectorInspectionResult(
+        val artifact: ModelArtifact,
+        val supportsVision: Boolean,
+        val supportsAudio: Boolean,
+        val newlyAcquiredGrant: Uri?
+    )
+
+    /**
+     * Validates a single user-selected `mmproj*.gguf` file via native inspection without copying it.
+     * Takes a persistable read URI permission when available and rolls it back on failure.
+     */
+    suspend fun inspectProjectorUri(context: Context, uri: Uri): Result<ProjectorInspectionResult> = withContext(Dispatchers.IO) {
+        var acquiredGrant: Uri? = null
+        try {
+            val resolver = context.contentResolver
+            val alreadyGranted = resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+            if (!alreadyGranted) {
+                runCatching {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    acquiredGrant = uri
+                }
+            }
+
+            var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "mmproj.gguf"
+            var sizeBytes = 0L
+            var lastModified = 0L
+            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val modIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                    if (modIdx >= 0 && !cursor.isNull(modIdx)) lastModified = cursor.getLong(modIdx)
+                }
+            }
+
+            if (!displayName.lowercase(Locale.ROOT).endsWith(".gguf")) {
+                acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' is not a .gguf file. Please select an mmproj*.gguf vision projector.")
+                )
+            }
+
+            val pfd = resolver.openFileDescriptor(uri, "r") ?: run {
+                acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+                return@withContext Result.failure(IllegalStateException("Could not open '$displayName'."))
+            }
+
+            val inspection = try {
+                if (sizeBytes <= 0L) sizeBytes = runCatching { pfd.statSize }.getOrDefault(0L)
+                LlamaCppEngine.inspectModel("/proc/self/fd/${pfd.fd}")
+            } catch (t: Throwable) {
+                null
+            } finally {
+                runCatching { pfd.close() }
+            }
+
+            if (inspection == null || !inspection.valid) {
+                acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+                val detail = inspection?.error?.takeIf { it.isNotBlank() } ?: "Invalid or corrupted GGUF header."
+                return@withContext Result.failure(IllegalArgumentException("'$displayName' cannot be used as a projector: $detail"))
+            }
+
+            val lowerArch = inspection.architecture.lowercase(Locale.ROOT)
+            val isProj = inspection.isProjector || lowerArch == "clip" || lowerArch == "projector" ||
+                GgufBundleInspector.isLikelyMmprojFileName(displayName)
+            if (!isProj || inspection.isDiffusion) {
+                acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' appears to be a base model (arch: ${inspection.architecture}), not an mmproj vision projector.")
+                )
+            }
+
+            val hasVision = inspection.clipHasVisionEncoder
+            val hasAudio = inspection.clipHasAudioEncoder
+            if (!hasVision && !hasAudio) {
+                acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' does not advertise a vision or audio encoder in its GGUF metadata.")
+                )
+            }
+
+            val artifact = ModelArtifact(
+                role = ArtifactRole.Projector,
+                displayName = displayName,
+                source = ArtifactSource.PersistedUri(uri.toString()),
+                sizeBytes = sizeBytes.coerceAtLeast(0L),
+                lastModified = lastModified
+            )
+            Result.success(
+                ProjectorInspectionResult(
+                    artifact = artifact,
+                    supportsVision = hasVision,
+                    supportsAudio = hasAudio,
+                    newlyAcquiredGrant = acquiredGrant
+                )
+            )
+        } catch (t: Throwable) {
+            acquiredGrant?.let { rollbackPermissions(context, listOf(it)) }
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Validates an app-managed local `mmproj*.gguf` file (for example one downloaded into
+     * Repository Files) via native GGUF inspection and returns an AppManaged artifact so
+     * pairing persists permanently across app restarts without SAF URI grants.
+     */
+    suspend fun inspectProjectorFile(file: File): Result<ProjectorInspectionResult> = withContext(Dispatchers.IO) {
+        try {
+            val displayName = file.name.ifBlank { "mmproj.gguf" }
+            if (!file.isFile || !file.canRead()) {
+                return@withContext Result.failure(
+                    IllegalStateException("'$displayName' could not be found on disk.")
+                )
+            }
+            if (!displayName.lowercase(Locale.ROOT).endsWith(".gguf")) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' is not a .gguf file. Please select an mmproj*.gguf vision projector.")
+                )
+            }
+            val inspection = try {
+                LlamaCppEngine.inspectModel(file.absolutePath)
+            } catch (_: Throwable) {
+                null
+            }
+            if (inspection == null || !inspection.valid) {
+                val detail = inspection?.error?.takeIf { it.isNotBlank() } ?: "Invalid or corrupted GGUF header."
+                return@withContext Result.failure(IllegalArgumentException("'$displayName' cannot be used as a projector: $detail"))
+            }
+            val lowerArch = inspection.architecture.lowercase(Locale.ROOT)
+            val isProj = inspection.isProjector || lowerArch == "clip" || lowerArch == "projector" ||
+                GgufBundleInspector.isLikelyMmprojFileName(displayName)
+            if (!isProj || inspection.isDiffusion) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' appears to be a base model (arch: ${inspection.architecture}), not an mmproj vision projector.")
+                )
+            }
+            val hasVision = inspection.clipHasVisionEncoder
+            val hasAudio = inspection.clipHasAudioEncoder
+            if (!hasVision && !hasAudio) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("'$displayName' does not advertise a vision or audio encoder in its GGUF metadata.")
+                )
+            }
+            val artifact = ModelArtifact(
+                role = ArtifactRole.Projector,
+                displayName = displayName,
+                source = ArtifactSource.AppManaged(file.absolutePath),
+                sizeBytes = file.length().coerceAtLeast(0L),
+                lastModified = file.lastModified().coerceAtLeast(0L)
+            )
+            Result.success(
+                ProjectorInspectionResult(
+                    artifact = artifact,
+                    supportsVision = hasVision,
+                    supportsAudio = hasAudio,
+                    newlyAcquiredGrant = null
+                )
+            )
+        } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Result.failure(t)
         }

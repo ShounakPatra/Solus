@@ -28,7 +28,13 @@ class GgufGpuValidatorTest {
     fun setUp() {
         GgufGpuValidator.testMemoryCache.clear()
         dummyModelFile = tempFolder.newFile("test_validator_model.gguf").apply {
-            writeText("dummy content for validator test")
+            val payload = ByteArray(32)
+            payload[0] = 'G'.code.toByte()
+            payload[1] = 'G'.code.toByte()
+            payload[2] = 'U'.code.toByte()
+            payload[3] = 'F'.code.toByte()
+            payload[4] = 3
+            writeBytes(payload)
         }
     }
 

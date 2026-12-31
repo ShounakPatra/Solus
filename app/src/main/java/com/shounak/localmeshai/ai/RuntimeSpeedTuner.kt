@@ -33,7 +33,7 @@ internal object RuntimeSpeedTuner {
     } == true
 
     internal fun key(id: String, file: File, tokens: Int, threads: Int): String {
-        val identity = "speed-v1|$id|${file.canonicalPath}|${file.length()}|${file.lastModified()}|$tokens|$threads|${Build.FINGERPRINT}|${Build.HARDWARE}|${BuildConfig.LITERT_RUNTIME_VERSION}|${BuildConfig.NATIVE_BUILD_ID}"
+        val identity = "speed-v2|$id|${file.canonicalPath}|${file.length()}|${file.lastModified()}|$tokens|$threads|${Build.FINGERPRINT}|${Build.HARDWARE}|${BuildConfig.LITERT_RUNTIME_VERSION}"
         return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
@@ -43,7 +43,7 @@ internal object RuntimeSpeedTuner {
      * context, so a receipt-scoped flip can miss the receipt the next Auto load reads.
      */
     private fun gpuVetoKey(id: String, file: File): String {
-        val identity = "gpu-veto-v1|$id|${file.canonicalPath}|${file.length()}|${file.lastModified()}|${Build.FINGERPRINT}|${Build.HARDWARE}|${BuildConfig.LITERT_RUNTIME_VERSION}|${BuildConfig.NATIVE_BUILD_ID}"
+        val identity = "gpu-veto-v2|$id|${file.canonicalPath}|${file.length()}|${file.lastModified()}|${Build.FINGERPRINT}|${Build.HARDWARE}|${BuildConfig.LITERT_RUNTIME_VERSION}"
         return "litert_gpu_veto_" + MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 

@@ -79,7 +79,13 @@ internal fun HubBrowseDialog(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            HubBrowseState.Failed(e.message ?: "unknown error")
+            HubBrowseState.Failed(
+                com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    e,
+                    target = "Hugging Face",
+                    fallback = "Couldn't reach Hugging Face. Please try again."
+                )
+            )
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -104,10 +110,17 @@ internal fun HubBrowseDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text("Searching Hugging Face…", color = colors.onSurfaceVariant)
                     }
-                    is HubBrowseState.Failed -> Text(
-                        "Couldn't reach Hugging Face: ${current.reason}",
-                        color = colors.error
-                    )
+                    is HubBrowseState.Failed -> {
+                        val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            current.reason,
+                            target = "Hugging Face"
+                        )
+                        val displayText = if (
+                            friendly.contains("Hugging Face", ignoreCase = true) ||
+                            friendly.contains("No internet", ignoreCase = true)
+                        ) friendly else "Couldn't reach Hugging Face: $friendly"
+                        Text(displayText, color = colors.error)
+                    }
                     is HubBrowseState.Ready -> {
                         val shown = current.items
                             .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) || it.subtitle.contains(query, ignoreCase = true) }

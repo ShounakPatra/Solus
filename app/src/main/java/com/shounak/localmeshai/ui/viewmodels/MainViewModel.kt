@@ -151,11 +151,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _directSha256 = MutableStateFlow("")
     val directSha256 = _directSha256.asStateFlow()
 
+    private val _hfSearchResults = MutableStateFlow<List<com.shounak.localmeshai.utils.HfSearchResult>>(emptyList())
+    val hfSearchResults = _hfSearchResults.asStateFlow()
+
+    private val _isHfSearching = MutableStateFlow(false)
+    val isHfSearching = _isHfSearching.asStateFlow()
+
+    private val _hfSearchError = MutableStateFlow<String?>(null)
+    val hfSearchError = _hfSearchError.asStateFlow()
+
+    private val _hfSearchAuthor = MutableStateFlow("")
+    val hfSearchAuthor = _hfSearchAuthor.asStateFlow()
+
+    private val _hfSearchSort = MutableStateFlow(com.shounak.localmeshai.utils.HfSearchSort.Relevance)
+    val hfSearchSort = _hfSearchSort.asStateFlow()
+
+    private var hfSearchJob: Job? = null
+
     fun updateHfInputUrl(url: String) {
         if (_hfInputUrl.value != url) {
             _hfInputUrl.value = url
             resetHfResolution()
+            if (url.isBlank() && _hfSearchAuthor.value.isBlank()) {
+                hfSearchJob?.cancel()
+                _hfSearchResults.value = emptyList()
+                _hfSearchError.value = null
+                _isHfSearching.value = false
+            }
         }
+    }
+
+    fun updateHfSearchAuthor(author: String) {
+        _hfSearchAuthor.value = author.trim()
+        val query = if (isHuggingFaceSearchQuery(_hfInputUrl.value)) _hfInputUrl.value.trim() else ""
+        if (query.isNotBlank() || _hfSearchAuthor.value.isNotBlank()) {
+            searchHuggingFace(query)
+        } else {
+            _hfSearchResults.value = emptyList()
+            _hfSearchError.value = null
+        }
+    }
+
+    fun updateHfSearchSort(sort: com.shounak.localmeshai.utils.HfSearchSort) {
+        _hfSearchSort.value = sort
+        val query = if (isHuggingFaceSearchQuery(_hfInputUrl.value)) _hfInputUrl.value.trim() else ""
+        if (query.isNotBlank() || _hfSearchAuthor.value.isNotBlank()) {
+            searchHuggingFace(query)
+        }
+    }
+
+    fun isHuggingFaceSearchQuery(input: String): Boolean {
+        val clean = input.trim()
+        if (clean.isBlank()) return false
+        if (clean.contains("://")) return false
+        if (classifyModelInput(clean) != ModelInputClassification.Invalid) return false
+        return true
+    }
+
+    fun searchHuggingFace(query: String = _hfInputUrl.value) {
+        val cleanQuery = query.trim()
+        val cleanAuthor = _hfSearchAuthor.value.trim()
+        if (cleanQuery.isBlank() && cleanAuthor.isBlank()) {
+            hfSearchJob?.cancel()
+            _hfSearchResults.value = emptyList()
+            _hfSearchError.value = null
+            _isHfSearching.value = false
+            return
+        }
+        hfSearchJob?.cancel()
+        hfSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            _isHfSearching.value = true
+            _hfSearchError.value = null
+            val token = appSettingsData.value.huggingFaceToken.ifBlank { null }
+            val result = HuggingFaceModelResolver.searchRepositories(
+                query = cleanQuery,
+                author = cleanAuthor.ifBlank { null },
+                sort = _hfSearchSort.value,
+                limit = 25,
+                token = token
+            )
+            result.onSuccess { list ->
+                _hfSearchResults.value = list
+                _hfSearchError.value = null
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                _hfSearchError.value = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    err,
+                    target = "Hugging Face",
+                    fallback = "Search failed."
+                )
+            }
+            _isHfSearching.value = false
+        }
+    }
+
+    fun openHuggingFaceRepoFromSearch(repoId: String) {
+        val clean = repoId.trim()
+        if (clean.isBlank()) return
+        submitLinkImport(clean, "")
+    }
+
+    fun backToHfSearchResults() {
+        resetHfResolution()
     }
 
     fun updateDirectName(name: String) {
@@ -1016,6 +1113,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult?>(null)
     val updateState = _updateState.asStateFlow()
 
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog = _showUpdateDialog.asStateFlow()
+
     private val _updateDownloadStatus = MutableStateFlow<UpdateDownloadStatus>(UpdateDownloadStatus.Idle)
     val updateDownloadStatus = _updateDownloadStatus.asStateFlow()
 
@@ -1046,9 +1146,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DownloadStateStore.initialize(application)
         com.shounak.localmeshai.ai.SharedRequestCoordinator.initApplicationContext(application)
         viewModelScope.launch {
+            var lastSearchIndexSignature: List<List<String>>? = null
             androidx.compose.runtime.snapshotFlow { availableModels.toList() }.collect { models ->
                 com.shounak.localmeshai.ai.SharedRequestCoordinator.updateAvailableModels(models)
-                com.shounak.localmeshai.ui.screens.SettingsSearchIndex.syncAvailableModels(models)
+                val sig = models.map { listOf(it.id, it.name, it.fileName, it.type.name, it.localPath.orEmpty()) }
+                if (sig != lastSearchIndexSignature) {
+                    lastSearchIndexSignature = sig
+                    com.shounak.localmeshai.ui.screens.SettingsSearchIndex.syncAvailableModels(models)
+                }
             }
         }
         applySavedModelNamesToList()
@@ -1100,6 +1205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLocalCatalogReady.value = true
                 startupRecoveryDeferred.complete(Unit)
                 checkLocalModels()
+                restorePersistedMmprojPairs()
                 reconcilePersistedDownloads()
             } finally {
                 _isLocalCatalogReady.value = true
@@ -1170,7 +1276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var updateDownloadJob: kotlinx.coroutines.Job? = null
     private var updateCheckJob: kotlinx.coroutines.Job? = null
 
-    fun checkForUpdates(silent: Boolean = false) {
+    fun checkForUpdates(silent: Boolean = false, openDialog: Boolean = false) {
         if (_isCheckingForUpdates.value) return
         updateCheckJob?.cancel()
         updateCheckJob = viewModelScope.launch {
@@ -1185,15 +1291,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (result is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpToDate) {
-                com.shounak.localmeshai.utils.AppUpdateManager.deleteDownloadedApks(getApplication())
-                com.shounak.localmeshai.utils.AppUpdateManager.cancelUpdateNotification(getApplication())
+                com.shounak.localmeshai.utils.AppUpdateManager.onAppUpToDate(getApplication())
+                _showUpdateDialog.value = false
             } else if (result is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable) {
-                if (appSettingsData.value.autoCheckUpdates) {
-                    com.shounak.localmeshai.utils.AppUpdateManager.sendUpdateAvailableNotification(
-                        context = getApplication(),
-                        updateInfo = result.updateInfo
+                // Never fire notifications when opening the app; background JobScheduler handles 3-day reminders.
+                val shouldOpen = openDialog || !silent ||
+                    com.shounak.localmeshai.utils.AppUpdateManager.shouldAutoShowUpdateDialog(
+                        getApplication(),
+                        result.updateInfo.latestVersion
                     )
+                if (shouldOpen) {
+                    _showUpdateDialog.value = true
                 }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_updateState.value is com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable) {
+            _showUpdateDialog.value = true
+        }
+    }
+
+    fun dismissUpdateDialog(rememberForVersion: Boolean = true) {
+        _showUpdateDialog.value = false
+        if (rememberForVersion) {
+            val available = _updateState.value as? com.shounak.localmeshai.utils.AppUpdateManager.UpdateCheckResult.UpdateAvailable
+            if (available != null) {
+                com.shounak.localmeshai.utils.AppUpdateManager.markUpdateDialogDismissed(
+                    getApplication(),
+                    available.updateInfo.latestVersion
+                )
             }
         }
     }
@@ -1236,6 +1364,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdateState() {
         cancelUpdateDownload()
+        dismissUpdateDialog(rememberForVersion = true)
         _updateState.value = null
         _updateDownloadStatus.value = UpdateDownloadStatus.Idle
     }
@@ -1258,6 +1387,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearInitialSettingsSubMenu() {
         _initialSettingsSubMenu.value = null
+    }
+
+    private val _pendingWorkflowLaunch = MutableStateFlow<com.shounak.localmeshai.features.PendingWorkflowLaunch?>(null)
+    val pendingWorkflowLaunch = _pendingWorkflowLaunch.asStateFlow()
+
+    fun queueWorkflowLaunch(workflow: com.shounak.localmeshai.features.WorkflowTemplate) {
+        _pendingWorkflowLaunch.value = com.shounak.localmeshai.features.PendingWorkflowLaunch(
+            id = System.nanoTime(),
+            title = workflow.title,
+            prompt = workflow.buildChatPrompt()
+        )
+        dismissSettings()
+    }
+
+    fun consumePendingWorkflowLaunch(id: Long) {
+        if (_pendingWorkflowLaunch.value?.id == id) {
+            _pendingWorkflowLaunch.value = null
+        }
     }
 
     private val _pendingSharedChat = MutableStateFlow<com.shounak.localmeshai.data.SharedChatPayload?>(null)
@@ -2401,6 +2548,261 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return relinkModelBundle(existingModelId, LocalModelImporter.ImportResult(replacementBundle, emptyList()))
     }
 
+    private fun restorePersistedMmprojPairs() {
+        val app = getApplication<android.app.Application>()
+        val prefs = app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+        val entries = prefs.all
+        if (entries.isEmpty()) return
+        for ((modelId, rawValue) in entries) {
+            val jsonStr = rawValue as? String ?: continue
+            val existingModel = availableModels.firstOrNull { it.id == modelId } ?: continue
+            val primaryPath = existingModel.localPath ?: existingModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location ?: continue
+            val parsed = runCatching { org.json.JSONObject(jsonStr) }.getOrNull() ?: continue
+            val projJson = parsed.optJSONObject("projector") ?: continue
+            val projectorArtifact = runCatching { com.shounak.localmeshai.models.ModelArtifact.fromJson(projJson) }.getOrNull() ?: continue
+            val projSrc = projectorArtifact.source
+            if (projSrc is com.shounak.localmeshai.models.ArtifactSource.AppManaged && !java.io.File(projSrc.path).isFile) {
+                continue
+            }
+            val hasVision = parsed.optBoolean("supportsVision", false)
+            val hasAudio = parsed.optBoolean("supportsAudio", false)
+            val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
+                id = existingModel.id,
+                displayName = existingModel.name,
+                format = com.shounak.localmeshai.models.ModelFormat.GGUF,
+                mainArtifacts = listOf(
+                    com.shounak.localmeshai.models.ModelArtifact(
+                        role = com.shounak.localmeshai.models.ArtifactRole.Main,
+                        displayName = existingModel.fileName,
+                        source = com.shounak.localmeshai.models.ArtifactSource.AppManaged(primaryPath),
+                        sizeBytes = existingModel.totalBytes.coerceAtLeast(0L)
+                    )
+                ),
+                capabilities = com.shounak.localmeshai.models.ModelCapabilities(supportsText = true),
+                backend = existingModel.backend,
+                description = existingModel.description,
+                contextLength = existingModel.contextWindowTokens ?: 0
+            )
+            val updatedBundle = baseBundle.copy(
+                projectorArtifact = projectorArtifact,
+                capabilities = baseBundle.capabilities.copy(
+                    supportsText = true,
+                    supportsVision = hasVision,
+                    supportsAudio = hasAudio,
+                    visionProjectorMissing = false
+                )
+            )
+            val updatedType = if (updatedBundle.capabilities.isMediaModel) ModelType.Vision else existingModel.type
+            val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+            val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = updatedType,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = hasVision,
+                    supportsAudioInput = hasAudio
+                )
+            }
+        }
+    }
+
+    /**
+     * Attaches or replaces an external `mmproj*.gguf` vision projector on an already-imported
+     * or downloaded GGUF model, validates its GGUF header, unloads any active runtime for it,
+     * and persists the pairing.
+     */
+    suspend fun attachMmprojToModel(modelId: String, uri: android.net.Uri): Result<String> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val isGguf = existingModel.bundle?.isGguf ?: com.shounak.localmeshai.utils.ChatRuntimePolicy.isGgufModel(existingModel.fileName)
+        if (!isGguf) {
+            return@withContext Result.failure(IllegalArgumentException("mmproj pairing is only supported for GGUF models."))
+        }
+        val inspected = LocalModelImporter.inspectProjectorUri(app, uri).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        applyInspectedMmprojToModel(app, existingModel, inspected)
+    }
+
+    /**
+     * Attaches a locally saved `mmproj*.gguf` file (e.g. downloaded into Repository Files)
+     * directly to a GGUF model without SAF URI grants, persisting permanently across restarts.
+     */
+    suspend fun attachMmprojFileToModel(modelId: String, file: java.io.File): Result<String> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val isGguf = existingModel.bundle?.isGguf ?: com.shounak.localmeshai.utils.ChatRuntimePolicy.isGgufModel(existingModel.fileName)
+        if (!isGguf) {
+            return@withContext Result.failure(IllegalArgumentException("mmproj pairing is only supported for GGUF models."))
+        }
+        val inspected = LocalModelImporter.inspectProjectorFile(file).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        applyInspectedMmprojToModel(app, existingModel, inspected)
+    }
+
+    private suspend fun applyInspectedMmprojToModel(
+        app: android.app.Application,
+        existingModel: ModelInfo,
+        inspected: LocalModelImporter.ProjectorInspectionResult
+    ): Result<String> {
+        val modelId = existingModel.id
+        val primaryPath = existingModel.localPath ?: existingModel.bundle?.mainArtifacts?.firstOrNull()?.source?.location
+        if (primaryPath.isNullOrBlank()) {
+            inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
+            return Result.failure(IllegalStateException("Base GGUF model file path is missing."))
+        }
+
+        val oldProjectorUri = (existingModel.bundle?.projectorArtifact?.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val newProjectorUri = (inspected.artifact.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val baseBundle = existingModel.bundle ?: com.shounak.localmeshai.models.ModelBundle(
+            id = existingModel.id,
+            displayName = existingModel.name,
+            format = com.shounak.localmeshai.models.ModelFormat.GGUF,
+            mainArtifacts = listOf(
+                com.shounak.localmeshai.models.ModelArtifact(
+                    role = com.shounak.localmeshai.models.ArtifactRole.Main,
+                    displayName = existingModel.fileName,
+                    source = com.shounak.localmeshai.models.ArtifactSource.AppManaged(primaryPath),
+                    sizeBytes = existingModel.totalBytes.coerceAtLeast(0L)
+                )
+            ),
+            capabilities = com.shounak.localmeshai.models.ModelCapabilities(supportsText = true),
+            backend = existingModel.backend,
+            description = existingModel.description,
+            contextLength = existingModel.contextWindowTokens ?: 0
+        )
+
+        val updatedBundle = baseBundle.copy(
+            projectorArtifact = inspected.artifact,
+            capabilities = baseBundle.capabilities.copy(
+                supportsText = true,
+                supportsVision = inspected.supportsVision,
+                supportsAudio = inspected.supportsAudio,
+                visionProjectorMissing = false
+            )
+        )
+
+        val existingDef = customModelStore.getById(modelId)
+        if (existingDef != null) {
+            if (!customModelStore.updateBundle(modelId, updatedBundle)) {
+                inspected.newlyAcquiredGrant?.let { LocalModelImporter.rollbackPermissions(app, listOf(it)) }
+                return Result.failure(IllegalStateException("Failed to persist paired mmproj metadata."))
+            }
+        }
+        val prefs = app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+        val savedJson = org.json.JSONObject().apply {
+            put("projector", inspected.artifact.toJson())
+            put("supportsVision", inspected.supportsVision)
+            put("supportsAudio", inspected.supportsAudio)
+        }.toString()
+        prefs.edit().putString(modelId, savedJson).apply()
+
+        // Release old URI grant if replaced and unused elsewhere
+        if (!oldProjectorUri.isNullOrBlank() && oldProjectorUri != newProjectorUri) {
+            val otherUris = getActiveBundleUriStrings(excludeModelId = modelId)
+            if (!otherUris.contains(oldProjectorUri)) {
+                LocalModelImporter.rollbackPermissions(app, listOf(android.net.Uri.parse(oldProjectorUri)))
+            }
+        }
+
+        // Unload active runtime so the next turn/selection reloads with the new projector cleanly.
+        runCatching {
+            com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(
+                modelId,
+                listOfNotNull(primaryPath)
+            )
+        }
+
+        val updatedType = if (updatedBundle.capabilities.isMediaModel) ModelType.Vision else existingModel.type
+        val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+        val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+        withContext(Dispatchers.Main.immediate) {
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = updatedType,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = inspected.supportsVision,
+                    supportsAudioInput = inspected.supportsAudio
+                )
+            }
+            if (_selectedTextModelPath.value == modelId || _selectedTextModelPath.value == primaryPath) {
+                if (updatedType == ModelType.Vision) {
+                    _selectedVisionModelPath.value = primaryPath
+                }
+            }
+        }
+        return Result.success(inspected.artifact.displayName)
+    }
+
+    /**
+     * Detaches a paired `mmproj*.gguf` projector from a GGUF model, reverting it to text-only.
+     */
+    suspend fun detachMmprojFromModel(modelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val app = getApplication<android.app.Application>()
+        val existingModel = availableModels.firstOrNull { it.id == modelId }
+            ?: return@withContext Result.failure(IllegalArgumentException("Model not found."))
+        val existingBundle = existingModel.bundle
+            ?: return@withContext Result.success(Unit)
+        val oldProjectorUri = (existingBundle.projectorArtifact?.source as? com.shounak.localmeshai.models.ArtifactSource.PersistedUri)?.uriString
+        val primaryPath = existingModel.localPath ?: existingBundle.mainArtifacts.firstOrNull()?.source?.location
+
+        val updatedBundle = existingBundle.copy(
+            projectorArtifact = null,
+            capabilities = existingBundle.capabilities.copy(
+                supportsText = true,
+                supportsVision = false,
+                supportsAudio = false
+            )
+        )
+
+        val existingDef = customModelStore.getById(modelId)
+        if (existingDef != null) {
+            if (!customModelStore.updateBundle(modelId, updatedBundle)) {
+                return@withContext Result.failure(IllegalStateException("Failed to persist mmproj detachment."))
+            }
+        }
+        app.getSharedPreferences("solus_mmproj_pairs", android.content.Context.MODE_PRIVATE)
+            .edit().remove(modelId).apply()
+
+        if (!oldProjectorUri.isNullOrBlank()) {
+            val otherUris = getActiveBundleUriStrings(excludeModelId = modelId)
+            if (!otherUris.contains(oldProjectorUri)) {
+                LocalModelImporter.rollbackPermissions(app, listOf(android.net.Uri.parse(oldProjectorUri)))
+            }
+        }
+
+        runCatching {
+            com.shounak.localmeshai.utils.ModelRuntimeCoordinator.releaseMatchingModel(
+                modelId,
+                listOfNotNull(primaryPath)
+            )
+        }
+
+        val sizeMb = updatedBundle.totalSizeBytes / (1024 * 1024)
+        val sizeStr = if (sizeMb > 1024) String.format(java.util.Locale.US, "%.1f GiB", sizeMb / 1024f) else "$sizeMb MiB"
+        withContext(Dispatchers.Main.immediate) {
+            updateModel(modelId) { model ->
+                model.copy(
+                    bundle = updatedBundle,
+                    type = ModelType.Text,
+                    size = if (updatedBundle.totalSizeBytes > 0L) sizeStr else model.size,
+                    supportsVisionInput = false,
+                    supportsAudioInput = false
+                )
+            }
+            if (_selectedVisionModelPath.value == modelId || (_selectedVisionModelPath.value != null && _selectedVisionModelPath.value == primaryPath)) {
+                _selectedVisionModelPath.value = null
+                _selectedTextModelPath.value = primaryPath
+            }
+        }
+        Result.success(Unit)
+    }
+
     fun classifyModelInput(input: String): ModelInputClassification = Companion.classifyModelInput(input)
 
     fun submitLinkImport(input: String, sheetSessionId: String = "") {
@@ -2422,8 +2824,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val classification = classifyModelInput(clean)
         when (classification) {
             ModelInputClassification.Invalid -> {
+                if (isHuggingFaceSearchQuery(clean)) {
+                    resetHfResolution()
+                    searchHuggingFace(clean)
+                    return
+                }
                 _hfResolutionState.value = HfResolutionUiState.Error(
-                    "Please enter a valid Hugging Face repository or a direct model URL (.gguf, .task, .litertlm, .onnx, .tflite, .safetensors)."
+                    "Please enter a model name, a Hugging Face repository (owner/repo or URL), or a direct model URL (.gguf, .task, .litertlm, .onnx, .tflite, .safetensors)."
                 )
                 return
             }
@@ -2485,7 +2892,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        val msg = e.message ?: "Failed to resolve repository"
+                        val msg = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            e,
+                            target = "Hugging Face",
+                            fallback = "Failed to resolve repository."
+                        )
                         val isAuth = msg.contains("token", ignoreCase = true) || msg.contains("401") || msg.contains("403") || msg.contains("access denied", ignoreCase = true)
                         _hfResolutionState.value = HfResolutionUiState.Error(msg, isAuthError = isAuth)
                     }
@@ -2510,6 +2921,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var queuedModels = 0
             try {
                 val plan = com.shounak.localmeshai.utils.RepositoryFileSelection.plan(state.repoInfo, state.variants, selected)
+                for ((unsupportedFile, reason) in plan.unsupportedFiles) {
+                    failures += "${unsupportedFile.path}: $reason"
+                }
                 val modelImports = if (filesOnly) emptyList() else plan.models
                 val storedFiles = if (filesOnly) plan.downloadFiles else plan.extraFiles
                 for ((variant, projector) in modelImports) {
@@ -2520,22 +2934,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         queuedModels++
                         accepted += variant.downloadFiles.map { file -> file.path }
                         projector?.let { accepted += it.path }
-                    }.onFailure { failures += "${variant.name}: ${it.message ?: "Could not start download"}" }
+                    }.onFailure {
+                        val friendly = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            it,
+                            target = "Hugging Face",
+                            fallback = "Could not start download"
+                        )
+                        failures += "${variant.name}: $friendly"
+                    }
                 }
                 if (storedFiles.isNotEmpty()) {
                     try {
                         com.shounak.localmeshai.utils.RepositoryFileDownloads.enqueue(getApplication(), state.repoInfo, storedFiles)
                         accepted += storedFiles.map { it.path }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (failure: Exception) { failures += failure.message ?: "Could not start repository-file downloads" }
+                    catch (failure: Exception) {
+                        failures += com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                            failure,
+                            target = "Hugging Face",
+                            fallback = "Could not start repository-file downloads"
+                        )
+                    }
                 }
                 if (_hfResolutionState.value === state) {
+                    val queuedFilesCount = storedFiles.count { it.path in accepted }
                     _hfSelectedPaths.value = selected - accepted
-                    _hfSubmissionSummary.value = "Queued $queuedModels model bundle(s) and ${storedFiles.count { it.path in accepted }} separate file(s). Required companions are included automatically."
+                    _hfSubmissionSummary.value = if (queuedModels > 0 || queuedFilesCount > 0) {
+                        "Queued $queuedModels model bundle(s) and $queuedFilesCount separate file(s). Required companions are included automatically."
+                    } else {
+                        null
+                    }
                     _variantSubmissionError.value = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { _variantSubmissionError.value = failure.message ?: "Could not start downloads" }
+            catch (failure: Exception) {
+                _variantSubmissionError.value = com.shounak.localmeshai.utils.NetworkUtils.friendlyErrorMessage(
+                    failure,
+                    target = "Hugging Face",
+                    fallback = "Could not start downloads"
+                )
+            }
             finally { _isSubmittingVariantDownload.value = false }
         }
     }
@@ -2590,7 +3028,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext Result.failure(IllegalStateException("Store recovery required"))
         }
 
-        val effectiveType = if (selectedProjector != null) ModelType.Vision else ModelType.Text
+        val isAutoVision = !variant.isImageDiffusion && (
+            selectedProjector != null ||
+                (variant.format != ModelFormat.GGUF && repoInfo.isVision)
+            )
+        val effectiveType = if (isAutoVision) ModelType.Vision else ModelType.Text
         val mainPathsKey = variant.mainFiles.joinToString(";") { it.path }
         val projPathKey = selectedProjector?.path.orEmpty()
         val identityKey = "hf://${repoInfo.repoId}@${repoInfo.commitSha}/$mainPathsKey:$projPathKey"
@@ -3017,7 +3459,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 localPath = snapshot.localPath ?: current.localPath, bundle = bundle,
                                 backend = updatedBackend,
                                 downloadedBytes = snapshot.downloadedBytes, totalBytes = snapshot.totalBytes,
-                                downloadedAt = snapshot.downloadedAt, bytesPerSecond = 0L, errorMessage = null)
+                                downloadedAt = snapshot.downloadedAt, bytesPerSecond = 0L, etaSeconds = -1L, errorMessage = null)
                             val accepted = withContext(Dispatchers.Main.immediate) {
                                 if (latestSnapshotGenerations[current.id] != gen || availableModels.none { it.id == current.id }) false
                                 else {
@@ -3037,6 +3479,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             downloadStartedAt = snapshot.startedAt,
                             downloadedBytes = snapshot.downloadedBytes, totalBytes = snapshot.totalBytes,
                             bytesPerSecond = snapshot.bytesPerSecond,
+                            etaSeconds = snapshot.etaSeconds,
                             localPath = if (snapshot.status == ModelStatus.NotDownloaded) null else snapshot.localPath ?: model.localPath,
                             errorMessage = snapshot.errorMessage, loadRestriction = null,
                             downloadedAt = if (snapshot.status == ModelStatus.NotDownloaded) 0L else snapshot.downloadedAt.takeIf { it > 0 } ?: model.downloadedAt
@@ -3294,6 +3737,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         ModelRuntimeCoordinator.setReleasedCallback(ModelRuntimeOwner.Chat, null)
         ModelRuntimeCoordinator.setReleasedCallback(ModelRuntimeOwner.Vision, null)
+        DownloadController.getInstance(getApplication()).inferenceShutdownAwaiter = null
         val inspJob = importInspectionJob
         importInspectionJob = null
         val regJob = registrationJob

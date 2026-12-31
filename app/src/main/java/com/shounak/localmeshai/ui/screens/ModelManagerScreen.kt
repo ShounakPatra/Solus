@@ -48,6 +48,9 @@ import com.shounak.localmeshai.utils.ErrorClassifier
 import com.shounak.localmeshai.utils.CrashReportManager
 import com.shounak.localmeshai.utils.glassmorphic
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.compose.animation.togetherWith
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.StatusBarProgressiveBlur
@@ -400,8 +403,14 @@ fun ModelManagerScreen(
 ) {
     val context = LocalContext.current
     var advisorRefresh by remember { mutableIntStateOf(0) }
+    var isAdvisorMeasuring by remember { mutableStateOf(false) }
     val device by produceState<DeviceProfile?>(null, advisorRefresh) {
-        value = DeviceProfiler.profile(context, forceProbe = advisorRefresh > 0)
+        isAdvisorMeasuring = true
+        try {
+            value = DeviceProfiler.profile(context, forceProbe = advisorRefresh > 0)
+        } finally {
+            isAdvisorMeasuring = false
+        }
     }
     val modelUsedAt by com.shounak.localmeshai.utils.ModelUsageStore.get(context).usedAt.collectAsState()
     val selectedTextModel by mainViewModel.selectedTextModelPath.collectAsState()
@@ -592,7 +601,9 @@ fun ModelManagerScreen(
 
     val itemFadeInSpec = if (areAnimationsDisabled) null else tween<Float>(durationMillis = 220)
     val itemFadeOutSpec = if (areAnimationsDisabled) null else tween<Float>(durationMillis = 180)
-    val itemPlacementSpec = if (areAnimationsDisabled) null else tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 260)
+    // Keep fade specs for filter/delete transitions, but disable LazyColumn placement animation
+    // so ModelItem cards stay glued to their section headers when Model Advisor expands/collapses.
+    val itemPlacementSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>? = null
 
     var isAddModelExpanded by rememberSaveable {
         mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
@@ -707,7 +718,32 @@ fun ModelManagerScreen(
                             device = device,
                             models = visibleAvailableModels,
                             onRemeasure = { advisorRefresh++ },
+                            isMeasuring = isAdvisorMeasuring,
                             huggingFaceToken = huggingFaceToken,
+                            onModelAction = { target ->
+                                when {
+                                    target.status == ModelStatus.Available && (target.localPath != null || target.isStorageImport) -> {
+                                        val targetPath = target.localPath ?: target.id
+                                        if (target.isMultimodal) {
+                                            mainViewModel.selectVisionModel(targetPath)
+                                        } else {
+                                            mainViewModel.selectTextModel(targetPath)
+                                        }
+                                        onGoToChat?.invoke()
+                                    }
+                                    target.status == ModelStatus.Blocked && target.localPath != null -> {
+                                        mainViewModel.tryModelAnyway(target.id)
+                                        onGoToChat?.invoke()
+                                    }
+                                    target.status == ModelStatus.Paused || target.status == ModelStatus.Failed -> {
+                                        mainViewModel.resumeDownload(target.id)
+                                    }
+                                    else -> {
+                                        securityGate?.request(target) { mainViewModel.startDownload(target.id) }
+                                            ?: mainViewModel.startDownload(target.id)
+                                    }
+                                }
+                            },
                             onOpenHfRepo = { repoId ->
                                 // Same path as typing the repo into Add model: prefill the Hugging Face
                                 // input, resolve it, and open the sheet on that result.
@@ -758,6 +794,18 @@ fun ModelManagerScreen(
                             hazeState = hazeState
                         )
                     }
+                )
+            }
+
+            item(key = "repository_file_downloads") {
+                RepositoryFilesExpandableCard(
+                    hazeState = hazeState,
+                    onFindOnHf = { showAddModelSheet = true },
+                    ggufModels = mainViewModel.availableModels.filter {
+                        it.status == ModelStatus.Available &&
+                            (it.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(it.fileName))
+                    },
+                    onPairMmprojFile = { modelId, file -> mainViewModel.attachMmprojFileToModel(modelId, file) }
                 )
             }
 
@@ -838,6 +886,9 @@ fun ModelManagerScreen(
                             onGoToChat?.invoke()
                         },
                         onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                        onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
+                        onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                         isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                         onOpenSettings = { mainViewModel.openSettings(false) },
                         onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -914,6 +965,9 @@ fun ModelManagerScreen(
                         onGoToChat?.invoke()
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                    onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
+                    onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
                     onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -1235,6 +1289,9 @@ fun ModelManagerScreen(
                         onGoToChat?.invoke()
                     },
                     onRelinkBundle = { importResult -> mainViewModel.relinkModelBundle(model.id, importResult) },
+                    onAttachMmproj = { uri -> mainViewModel.attachMmprojToModel(model.id, uri) },
+                    onAttachMmprojFile = { file -> mainViewModel.attachMmprojFileToModel(model.id, file) },
+                    onDetachMmproj = { mainViewModel.detachMmprojFromModel(model.id) },
                     isHfTokenBlank = appSettingsData.huggingFaceToken.isBlank(),
                     onOpenSettings = { mainViewModel.openSettings(false) },
                     onOpenSettingsWithTarget = { target -> mainViewModel.openSettings(targetSubMenu = target) },
@@ -1367,13 +1424,20 @@ fun ModelManagerScreen(
                 scaleY = addFabScale
             }
             .clip(addFabShape)
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                addFabShape
+            )
             .hazeEffect(
                 state = hazeState,
                 style = HazeStyle(
-                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     blurRadius = 26.dp,
-                    tint = HazeTint(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                    noiseFactor = 0.08f
+                    tints = listOf(
+                        HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)),
+                        HazeTint(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                    ),
+                    noiseFactor = 0.06f
                 )
             )
             .border(
@@ -1383,7 +1447,16 @@ fun ModelManagerScreen(
             )
             .animateContentSize(
                 animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                else tween(durationMillis = animDuration)
+                else spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+            .liquidGlassTap(
+                interactionSource = addFabInteractionSource,
+                shape = addFabShape,
+                pressedScale = 0.92f,
+                sheenAlpha = 0.15f
             )
             .clickable(
                 interactionSource = addFabInteractionSource,
@@ -1423,14 +1496,20 @@ fun ModelManagerScreen(
                     else tween(durationMillis = animDuration)
                 ) + androidx.compose.animation.expandHorizontally(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                    else tween(durationMillis = animDuration)
+                    else spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 ),
                 exit = androidx.compose.animation.fadeOut(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
                     else tween(durationMillis = if (animDuration > 50) animDuration - 50 else 0)
                 ) + androidx.compose.animation.shrinkHorizontally(
                     animationSpec = if (areAnimationsDisabled) androidx.compose.animation.core.snap()
-                    else tween(durationMillis = if (animDuration > 50) animDuration - 50 else 0)
+                    else spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
                 )
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1446,8 +1525,9 @@ fun ModelManagerScreen(
         }
     }
 
+    val fallbackAddModelSessionId = rememberSaveable { java.util.UUID.randomUUID().toString() }
     if (showAddModelSheet) {
-        val currentSessionId = addModelSheetSessionId ?: rememberSaveable { java.util.UUID.randomUUID().toString() }.also { addModelSheetSessionId = it }
+        val currentSessionId = addModelSheetSessionId ?: fallbackAddModelSessionId.also { addModelSheetSessionId = it }
         AddModelSheet(
             onDismiss = {
                 if (addModelSheetSessionId == currentSessionId) {
@@ -1494,159 +1574,218 @@ private fun ModelManagerFloatingTopBar(
 
     val barShape = RoundedCornerShape(21.dp)
     val glassStyle = HazeStyle(
-        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.50f),
-        tint = HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.28f)),
+        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.84f),
+        tint = HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.54f)),
         blurRadius = 24.dp,
         noiseFactor = 0.05f
     )
     val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    val headerScrimColor = MaterialTheme.colorScheme.background
 
-    if (isSearchExpanded) {
-        Row(
-            modifier = modifier
+    val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+    var isSearchFocused by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onCloseSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = AppIcons.ArrowBack,
-                    contentDescription = "Close search",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                .height(statusBarTop + 74.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to headerScrimColor.copy(alpha = 0.94f),
+                        0.68f to headerScrimColor.copy(alpha = 0.80f),
+                        1f to Color.Transparent
+                    )
                 )
+        )
+    androidx.compose.animation.AnimatedContent(
+        targetState = isSearchExpanded,
+        transitionSpec = {
+            if (reduceMotion) {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.snap()) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.snap())
+            } else {
+                (androidx.compose.animation.fadeIn(tween(180)) +
+                    androidx.compose.animation.scaleIn(
+                        initialScale = 0.88f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
+                    )) togetherWith
+                    (androidx.compose.animation.fadeOut(tween(120)) +
+                        androidx.compose.animation.scaleOut(targetScale = 0.92f))
             }
-
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = "model_manager_search_bar"
+    ) { searchOpen ->
+        if (searchOpen) {
+            val closeInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .clip(barShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, barShape)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxWidth()
+                    .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = AppIcons.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
                 Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(closeInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = closeInteraction, indication = null, onClick = onCloseSearch),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search models",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { keyboardController?.hide() }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
+                    Icon(
+                        imageVector = AppIcons.ArrowBack,
+                        contentDescription = "Close search",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Close,
-                            contentDescription = "Clear search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .bouncyFocusPop(isSearchFocused, focusedScale = 1.022f)
+                        .clip(barShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(
+                            1.dp,
+                            if (isSearchFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else borderColor,
+                            barShape
                         )
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Search,
+                        contentDescription = null,
+                        tint = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search models",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { keyboardController?.hide() }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { isSearchFocused = it.isFocused }
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = androidx.compose.animation.fadeIn(tween(120)) +
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.5f,
+                                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
+                            ),
+                        exit = androidx.compose.animation.fadeOut(tween(100)) +
+                            androidx.compose.animation.scaleOut(targetScale = 0.5f)
+                    ) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
-    } else {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+        } else {
+            val backInteraction = remember { MutableInteractionSource() }
+            val searchInteraction = remember { MutableInteractionSource() }
+            Row(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(top = statusBarTop + 8.dp, start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = AppIcons.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(backInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = AppIcons.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .height(42.dp)
-                    .clip(barShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, barShape)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Model Manager",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clip(barShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, barShape)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Model Manager",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .hazeEffect(state = hazeState, style = glassStyle)
-                    .border(1.dp, borderColor, CircleShape)
-                    .clickable(onClick = onOpenSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = AppIcons.Search,
-                    contentDescription = "Search models",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .liquidGlassTap(searchInteraction, shape = CircleShape, pressedScale = 0.88f, sheenAlpha = 0.14f)
+                        .clip(CircleShape)
+                        .hazeEffect(state = hazeState, style = glassStyle)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable(interactionSource = searchInteraction, indication = null, onClick = onOpenSearch),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Search,
+                        contentDescription = "Search models",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
+    }
     }
 }
 
@@ -1721,7 +1860,19 @@ private fun SearchAndFilterRow(
                 hazeState = hazeState,
                 modifier = Modifier.weight(1f)
             )
-            AnimatedVisibility(visible = hasActiveFilters) {
+            AnimatedVisibility(
+                visible = hasActiveFilters,
+                enter = androidx.compose.animation.fadeIn(tween(150)) +
+                    androidx.compose.animation.scaleIn(
+                        initialScale = 0.7f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ),
+                exit = androidx.compose.animation.fadeOut(tween(120)) +
+                    androidx.compose.animation.scaleOut(targetScale = 0.7f)
+            ) {
                 LiquidGlassButton(
                     onClick = {
                         onCategoryFilterChange(ModelCategoryFilter.All)
@@ -1890,7 +2041,7 @@ private fun NoModelsMatchCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(onClick = onClear) {
+            com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = onClear) {
                 Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Clear filter")
@@ -2010,7 +2161,7 @@ private fun AccessCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onOpenTokenTutorial) {
+                com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = onOpenTokenTutorial) {
                     Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("How to create token")
@@ -2122,6 +2273,9 @@ fun ModelItem(
     onUnsafeDownload: (() -> Unit)? = null,
     onUnsafeTry: (() -> Unit)? = null,
     onRelinkBundle: ((LocalModelImporter.ImportResult) -> Result<Unit>)? = null,
+    onAttachMmproj: (suspend (Uri) -> Result<String>)? = null,
+    onAttachMmprojFile: (suspend (File) -> Result<String>)? = null,
+    onDetachMmproj: (suspend () -> Result<Unit>)? = null,
     isHfTokenBlank: Boolean = false,
     onOpenSettings: (() -> Unit)? = null,
     onOpenSettingsWithTarget: ((String) -> Unit)? = null,
@@ -2162,7 +2316,10 @@ fun ModelItem(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     // The RAM estimate can read model headers from disk; keep it off the main thread.
-    val fit = produceState<ModelFit?>(null, device, model) {
+    val fit = produceState<ModelFit?>(
+        initialValue = null,
+        keys = arrayOf(device, model.id, model.localPath, model.bundle, model.size, model.fileName, model.status)
+    ) {
         value = device?.let { profile -> withContext(Dispatchers.IO) { assessModelFit(model, profile) } }
     }.value
     var showFitDialog by remember { mutableStateOf(false) }
@@ -2189,9 +2346,28 @@ fun ModelItem(
                         relinkError = error.message ?: "Failed to inspect model files"
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Log.e("ModelItem", "Exception relinking bundle", e)
                     relinkError = e.message ?: "Failed to relink model files"
                 }
+            }
+        }
+    }
+    val mmprojPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && onAttachMmproj != null) {
+            coroutineScope.launch {
+                onAttachMmproj(uri)
+                    .onSuccess { projName ->
+                        relinkError = null
+                        android.widget.Toast.makeText(context, "Paired vision projector: $projName", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: "Failed to attach mmproj"
+                        relinkError = msg
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
             }
         }
     }
@@ -2519,6 +2695,12 @@ fun ModelItem(
                     label = model.contextLengthLabel,
                     accentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (model.hasPairedMmproj) {
+                    GlassLabelChip(
+                        label = "Vision (mmproj)",
+                        accentColor = Color(0xFF10B981)
+                    )
+                }
                 if (model.isMultimodal) {
                     GlassLabelChip(
                         label = "Multimodal",
@@ -2730,7 +2912,7 @@ fun ModelItem(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (classified?.isOpenSettingsAction == true && (onOpenSettingsWithTarget != null || onOpenSettings != null)) {
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
                                         if (onOpenSettingsWithTarget != null) {
                                             onOpenSettingsWithTarget.invoke("PROVIDERS")
@@ -2748,20 +2930,25 @@ fun ModelItem(
                                 }
                             }
                             if (classified?.isSendCrashReportAction == true) {
-                                OutlinedButton(
+                                com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                     onClick = {
-                                        val fullReport = CrashReportManager.recordModelCrash(
-                                            context = context,
-                                            modelId = model.id,
-                                            modelName = model.name,
-                                            errorMessage = error,
-                                            runtimeInfo = "Status: ${model.status} | File: ${model.fileName} | Size: ${model.size}"
-                                        )
-                                        CrashReportManager.sendToGitHub(
-                                            context = context,
-                                            reportText = fullReport.details,
-                                            titleHint = "[Model Crash] ${model.name}"
-                                        )
+                                        coroutineScope.launch {
+                                            val fullReport = withContext(Dispatchers.IO) {
+                                                CrashReportManager.recordModelCrash(
+                                                    context = context,
+                                                    modelId = model.id,
+                                                    modelName = model.name,
+                                                    errorMessage = error,
+                                                    runtimeInfo = "Status: ${model.status} | File: ${model.fileName} | Size: ${model.size}",
+                                                    promptUser = false
+                                                )
+                                            }
+                                            CrashReportManager.sendToGitHub(
+                                                context = context,
+                                                reportText = fullReport.details,
+                                                titleHint = "[Model Crash] ${model.name}"
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.height(34.dp),
                                     shape = RoundedCornerShape(10.dp),
@@ -2836,7 +3023,7 @@ fun ModelItem(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(hdState.label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { bonsaiGen.cancelHd512Download() }) {
+                                    com.shounak.localmeshai.utils.SolusGlassTextButton(onClick = { bonsaiGen.cancelHd512Download() }) {
                                         Text("Cancel", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
@@ -2849,12 +3036,17 @@ fun ModelItem(
                                     horizontalArrangement = Arrangement.End
                                 ) {
                                     if (is512Ready) {
-                                        OutlinedButton(onClick = { bonsaiGen.deleteHd512Graphs(bonsaiDir) }) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { bonsaiGen.deleteHd512Graphs(bonsaiDir) },
+                                            accentColor = MaterialTheme.colorScheme.error
+                                        ) {
                                             Text("Remove 512×512 HD", style = MaterialTheme.typography.labelSmall)
                                         }
                                     } else {
                                         val token = com.shounak.localmeshai.utils.AppSettings.getInstance(bonsaiContext).settings.collectAsState().value.huggingFaceToken
-                                        OutlinedButton(onClick = { bonsaiGen.startHd512AddonDownload(bonsaiDir, token) }) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { bonsaiGen.startHd512AddonDownload(bonsaiDir, token) }
+                                        ) {
                                             Text("Download 512×512 HD", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
@@ -2948,6 +3140,175 @@ fun ModelItem(
                     }
                 }
 
+                val isGgufForMmproj = model.bundle?.isGguf ?: ChatRuntimePolicy.isGgufModel(model.fileName)
+                if (model.status == ModelStatus.Available && isGgufForMmproj && (onAttachMmproj != null || onAttachMmprojFile != null || onDetachMmproj != null)) {
+                    val repoStatesForCard by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
+                    val savedMmprojFiles = remember(repoStatesForCard, model.fileName) {
+                        val basePrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(model.fileName)
+                        repoStatesForCard.values
+                            .filter { it.isCompleted && !it.localPath.isNullOrBlank() }
+                            .mapNotNull { st ->
+                                val f = File(st.localPath!!)
+                                if (f.isFile && com.shounak.localmeshai.utils.GgufBundleInspector.isLikelyMmprojFileName(f.name)) f to st.repoId else null
+                            }
+                            .distinctBy { it.first.absolutePath }
+                            .sortedByDescending { (f, _) ->
+                                val pPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(f.name)
+                                basePrefix.isNotEmpty() && pPrefix.isNotEmpty() &&
+                                    (pPrefix.startsWith(basePrefix) || basePrefix.startsWith(pPrefix))
+                            }
+                    }
+                    var showMmprojChooser by remember { mutableStateOf(false) }
+
+                    if (onAttachMmproj != null || onAttachMmprojFile != null) {
+                        LiquidGlassButton(
+                            onClick = {
+                                if (savedMmprojFiles.isNotEmpty() && onAttachMmprojFile != null) {
+                                    showMmprojChooser = true
+                                } else if (onAttachMmproj != null) {
+                                    mmprojPickerLauncher.launch(arrayOf("*/*"))
+                                }
+                            },
+                            hazeState = hazeState,
+                            modifier = Modifier.height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = if (model.hasPairedMmproj) Color(0xFF10B981).copy(alpha = 0.18f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(AppIcons.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (model.hasPairedMmproj) "Replace mmproj" else "Attach mmproj",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    if (showMmprojChooser && onAttachMmprojFile != null) {
+                        val basePrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(model.fileName)
+                        val dialogColors = MaterialTheme.colorScheme
+                        com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { showMmprojChooser = false }) {
+                            val cardShape = RoundedCornerShape(24.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .widthIn(max = 400.dp)
+                                    .clip(cardShape)
+                                    .background(dialogColors.surfaceContainerHigh.copy(alpha = 0.96f))
+                                    .border(1.dp, dialogColors.outlineVariant.copy(alpha = 0.45f), cardShape)
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Attach mmproj", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = dialogColors.onSurface)
+                                    Text("Pick a saved vision projector from Repository Files or browse device storage. Pairing persists across app restarts.", style = MaterialTheme.typography.bodySmall, color = dialogColors.onSurfaceVariant)
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    savedMmprojFiles.forEach { (projFile, repoId) ->
+                                        val projPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(projFile.name)
+                                        val isMatch = basePrefix.isNotEmpty() && projPrefix.isNotEmpty() &&
+                                            (projPrefix.startsWith(basePrefix) || basePrefix.startsWith(projPrefix))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (isMatch) dialogColors.primary.copy(alpha = 0.14f) else dialogColors.surfaceContainerLow.copy(alpha = 0.72f))
+                                                .border(0.8.dp, if (isMatch) dialogColors.primary.copy(alpha = 0.48f) else dialogColors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    showMmprojChooser = false
+                                                    coroutineScope.launch {
+                                                        onAttachMmprojFile(projFile)
+                                                            .onSuccess { projName ->
+                                                                relinkError = null
+                                                                android.widget.Toast.makeText(context, "Paired vision projector: $projName", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .onFailure { err ->
+                                                                val msg = err.message ?: "Failed to attach mmproj"
+                                                                relinkError = msg
+                                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                                            }
+                                                    }
+                                                }
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(AppIcons.Image, contentDescription = null, tint = if (isMatch) dialogColors.primary else dialogColors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(projFile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = dialogColors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    text = buildString {
+                                                        append(formatBytes(projFile.length()))
+                                                        if (repoId.isNotBlank()) append(" • $repoId")
+                                                        if (isMatch) append(" • Recommended")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isMatch) dialogColors.primary else dialogColors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { showMmprojChooser = false }) {
+                                        Text("Cancel", color = dialogColors.onSurfaceVariant)
+                                    }
+                                    if (onAttachMmproj != null) {
+                                        LiquidGlassButton(
+                                            onClick = {
+                                                showMmprojChooser = false
+                                                mmprojPickerLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            hazeState = hazeState,
+                                            shape = RoundedCornerShape(14.dp),
+                                            tintColor = dialogColors.primary.copy(alpha = 0.22f),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text("Browse files…", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (model.hasPairedMmproj && onDetachMmproj != null) {
+                        LiquidGlassButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    onDetachMmproj()
+                                        .onSuccess {
+                                            relinkError = null
+                                            android.widget.Toast.makeText(context, "Detached mmproj projector", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            val msg = err.message ?: "Failed to detach mmproj"
+                                            relinkError = msg
+                                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                }
+                            },
+                            hazeState = hazeState,
+                            modifier = Modifier.height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.25f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Detach mmproj", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
                 var showBenchDialog by remember { mutableStateOf(false) }
                 var benchAudioInput by remember { mutableStateOf(false) }
                 var benchmarkState by remember { mutableStateOf<com.shounak.localmeshai.models.state.ModelBenchmarkState>(com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle) }
@@ -3026,9 +3387,15 @@ fun ModelItem(
                                                 color = colors.onSurface
                                             )
                                             Text(
-                                                text = "${model.cleanDisplayName} • ${model.displayBackend}",
+                                                text = model.cleanDisplayName,
                                                 style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
                                                 color = colors.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = model.displayBackend,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.80f)
                                             )
                                         }
                                     }
@@ -3235,11 +3602,25 @@ fun ModelItem(
                                                 Text(if (isStoppingBench) "Stopping..." else "Cancel", style = MaterialTheme.typography.labelLarge)
                                             }
                                         } else {
+                                            LiquidGlassButton(
+                                                onClick = { showBenchDialog = false },
+                                                hazeState = hazeState,
+                                                shape = RoundedCornerShape(12.dp),
+                                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.40f),
+                                                modifier = Modifier
+                                                    .height(44.dp)
+                                                    .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Close", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                                            }
+
                                             if (benchResult != null) {
                                                 LiquidGlassButton(
                                                     onClick = {
                                                         benchResult = null
                                                         benchError = null
+                                                        benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
                                                     },
                                                     hazeState = hazeState,
                                                     shape = RoundedCornerShape(12.dp),
@@ -3300,19 +3681,20 @@ fun ModelItem(
                                                                     summary = res.summary
                                                                 )
                                                             } catch (t: Throwable) {
-                                                                if (t !is CancellationException) {
-                                                                    Log.e("ModelManagerScreen", "Benchmark failed", t)
-                                                                    benchError = t.message ?: "Benchmark failed: ${t.javaClass.simpleName}"
-                                                                    benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Failed(
-                                                                        modelId = model.id,
-                                                                        errorMessage = benchError ?: "Unknown error"
-                                                                    )
+                                                                if (t is CancellationException) {
+                                                                    benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
+                                                                    throw t
                                                                 }
+                                                                Log.e("ModelManagerScreen", "Benchmark failed", t)
+                                                                benchError = t.message ?: "Benchmark failed: ${t.javaClass.simpleName}"
+                                                                benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Failed(
+                                                                    modelId = model.id,
+                                                                    errorMessage = benchError ?: "Unknown error"
+                                                                )
                                                             } finally {
                                                                 isRunningBench = false
                                                                 isStoppingBench = false
                                                                 benchProgress = null
-                                                                benchmarkState = com.shounak.localmeshai.models.state.ModelBenchmarkState.Idle
                                                             }
                                                         }
                                                     },
@@ -3338,19 +3720,6 @@ fun ModelItem(
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                 }
-                                            }
-
-                                            LiquidGlassButton(
-                                                onClick = { showBenchDialog = false },
-                                                hazeState = hazeState,
-                                                shape = RoundedCornerShape(12.dp),
-                                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.40f),
-                                                modifier = Modifier
-                                                    .height(44.dp)
-                                                    .border(0.8.dp, colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
-                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
-                                            ) {
-                                                Text("Close", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                                             }
                                         }
                                     }
@@ -3500,19 +3869,20 @@ fun ModelItem(
                             ggufDiagError = null
                             ggufDiagJob = diagScope.launch {
                                 try {
-                                    val rep = if (model.bundle != null) {
-                                        GgufDiagnosticRunner.runDiagnostics(context, model.bundle)
-                                    } else {
-                                        GgufDiagnosticRunner.runDiagnostics(context, model.localPath!!)
+                                    val rep = com.shounak.localmeshai.ai.BenchmarkAdmission.run(model.id) {
+                                        if (model.bundle != null) {
+                                            GgufDiagnosticRunner.runDiagnostics(context, model.bundle)
+                                        } else {
+                                            GgufDiagnosticRunner.runDiagnostics(context, model.localPath!!)
+                                        }
                                     }
                                     ggufDiagReport = rep
+                                } catch (ce: CancellationException) {
+                                    ggufDiagError = "Diagnostics cancelled."
+                                    throw ce
                                 } catch (t: Throwable) {
-                                    if (t is CancellationException) {
-                                        ggufDiagError = "Diagnostics cancelled."
-                                    } else {
-                                        Log.e("ModelManagerScreen", "Diagnostics failed", t)
-                                        ggufDiagError = t.message ?: "Diagnostic failed: ${t.javaClass.simpleName}"
-                                    }
+                                    Log.e("ModelManagerScreen", "Diagnostics failed", t)
+                                    ggufDiagError = t.message ?: "Diagnostic failed: ${t.javaClass.simpleName}"
                                 } finally {
                                     isRunningGgufDiag = false
                                     isStoppingGgufDiag = false
@@ -4083,16 +4453,9 @@ private fun HfTokenRequiredDialog(
 
 private fun openUrl(context: android.content.Context, url: String) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            setPackage("com.brave.browser")
-        }
-        try {
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            // Fallback to default browser if Brave is not installed
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Throwable) {
+        android.widget.Toast.makeText(context, "No browser app found to open link", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -4116,3 +4479,554 @@ private fun formatBytes(bytes: Long): String {
 }
 
 private const val HF_TOKEN_TUTORIAL_URL = "https://youtu.be/il58zFv0tmU?si=5o_gE8p-JqwWkekY"
+
+@Composable
+private fun RepoFileActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    accentColor: Color = MaterialTheme.colorScheme.onSurface,
+    filled: Boolean = false,
+    onClick: () -> Unit
+) {
+    val bgColor = if (filled) {
+        accentColor.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+    }
+    val borderColor = if (filled) {
+        accentColor.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+    }
+    Surface(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(0.8.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepositoryFilesExpandableCard(
+    hazeState: HazeState,
+    onFindOnHf: () -> Unit,
+    ggufModels: List<ModelInfo> = emptyList(),
+    onPairMmprojFile: (suspend (String, File) -> Result<String>)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val repoScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            com.shounak.localmeshai.utils.RepositoryFileDownloads.hydrate(context)
+        }
+    }
+    val repoStates by com.shounak.localmeshai.utils.RepositoryFileDownloads.states.collectAsState()
+    var previewTarget by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
+    var confirmDeleteKey by remember { mutableStateOf<String?>(null) }
+    var pairTargetFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    val visibleRepoDownloads = remember(repoStates) {
+        repoStates.entries
+            .filter { (_, st) -> st.isActive || st.isCompleted || st.isFailed || st.isInterrupted }
+            .sortedWith(
+                compareByDescending<Map.Entry<String, com.shounak.localmeshai.utils.RepositoryFileDownloadState>> { it.value.isActive }
+                    .thenByDescending { it.value.isFailed || it.value.isInterrupted }
+                    .thenByDescending { it.value.updatedAtMs }
+            )
+    }
+
+    if (visibleRepoDownloads.isNotEmpty()) {
+        val activeCount = visibleRepoDownloads.count { it.value.isActive }
+        val savedCount = visibleRepoDownloads.count { it.value.isCompleted }
+        val totalSavedBytes = visibleRepoDownloads.filter { it.value.isCompleted }.sumOf { it.value.bytesDownloaded.coerceAtLeast(0L) }
+        var isExpanded by rememberSaveable { mutableStateOf(activeCount > 0) }
+        LaunchedEffect(activeCount) {
+            if (activeCount > 0) isExpanded = true
+        }
+
+        val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
+        val arrowRotation = com.shounak.localmeshai.ui.components.SolusExpandMotion.chevronRotation(
+            expanded = isExpanded,
+            reduceMotion = reduceMotion,
+            label = "repo_files_chevron_rotation"
+        )
+        val headerInteraction = remember { MutableInteractionSource() }
+
+        val subtitle = when {
+            activeCount > 0 -> {
+                val firstActive = visibleRepoDownloads.firstOrNull { it.value.isActive }?.value
+                val eta = firstActive?.let { com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(it.etaSeconds) }.orEmpty()
+                if (eta.isNotBlank()) "Downloading $activeCount file(s) • ~$eta left"
+                else "Downloading $activeCount file(s)…"
+            }
+            savedCount > 0 -> {
+                val sizeLabel = if (totalSavedBytes > 0L) " • ${formatBytes(totalSavedBytes)}" else ""
+                "$savedCount saved file(s)$sizeLabel • Tap to view or manage"
+            }
+            else -> "Tap to review failed or interrupted downloads"
+        }
+
+        Card(
+            modifier = modifier
+                .fillMaxWidth()
+                .glassEffect(
+                    hazeState = hazeState,
+                    shape = RoundedCornerShape(16.dp),
+                    blurRadius = 18.dp,
+                    tintColor = colors.surfaceContainer.copy(alpha = 0.65f),
+                    borderAlpha = 0.35f
+                ),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Clickable header matching Model Advisor and Specialized AI Models
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassTap(
+                            interactionSource = headerInteraction,
+                            shape = RoundedCornerShape(16.dp),
+                            pressedScale = 0.98f,
+                            sheenAlpha = 0.08f
+                        )
+                        .clickable(
+                            interactionSource = headerInteraction,
+                            indication = null,
+                            onClick = { isExpanded = !isExpanded }
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Folder,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Repository Files",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (activeCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.primary.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "$activeCount active",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            } else if (savedCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceContainerHighest.copy(alpha = 0.7f)
+                                ) {
+                                    Text(
+                                        text = "$savedCount saved",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = AppIcons.ExpandMore,
+                        contentDescription = if (isExpanded) "Collapse" else "Expand",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = arrowRotation }
+                    )
+                }
+
+                com.shounak.localmeshai.ui.components.SolusExpandableSection(
+                    expanded = isExpanded,
+                    reduceMotion = reduceMotion
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (activeCount > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                RepoFileActionPill(
+                                    label = "Cancel all",
+                                    icon = AppIcons.Close,
+                                    accentColor = colors.error,
+                                    filled = true,
+                                    onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancel(context) }
+                                )
+                            }
+                        }
+
+                        visibleRepoDownloads.forEach { (key, st) ->
+                            val progressFraction = if (st.totalBytes > 0L) {
+                                (st.bytesDownloaded.toFloat() / st.totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else -1f
+                            val displayName = st.filePath.ifBlank { "Repository file" }
+                            val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                            val fileIcon = when {
+                                ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp") -> AppIcons.Image
+                                ext in setOf("json", "jsonl", "jinja", "j2", "yaml", "yml", "toml", "py", "js", "ts", "kt", "java", "c", "cpp", "rs", "sh", "xml", "html") -> AppIcons.Code
+                                else -> AppIcons.File
+                            }
+                            val hfUrl = com.shounak.localmeshai.utils.RepositoryFileDownloads.huggingFaceRepoUrl(st.repoId)
+                            val badgeSize = when {
+                                st.isCompleted && st.bytesDownloaded > 0L -> formatBytes(st.bytesDownloaded)
+                                st.totalBytes > 0L -> formatBytes(st.totalBytes)
+                                else -> ""
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceContainerHighest.copy(alpha = 0.28f))
+                                    .border(0.7.dp, colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (st.isFailed) colors.error.copy(alpha = 0.14f)
+                                                else colors.primary.copy(alpha = 0.14f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = fileIcon,
+                                            contentDescription = null,
+                                            tint = if (st.isFailed) colors.error else colors.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (hfUrl != null) {
+                                            Text(
+                                                text = st.repoId,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary.copy(alpha = 0.9f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.clickable {
+                                                    com.shounak.localmeshai.utils.RepositoryFileDownloads.openHuggingFaceRepo(context, st.repoId)
+                                                }
+                                            )
+                                        } else if (st.repoId.isNotBlank() && st.repoId != "Repository file") {
+                                            Text(
+                                                text = st.repoId,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (badgeSize.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.surfaceContainerHigh.copy(alpha = 0.72f)
+                                        ) {
+                                            Text(
+                                                text = badgeSize,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (st.isActive && progressFraction >= 0f) {
+                                    LiquidProgressBar(progress = progressFraction)
+                                }
+
+                                val speedPart = if (st.isActive && st.bytesPerSecond > 0L) " • ${formatBytes(st.bytesPerSecond)}/s" else ""
+                                val etaAlreadyShown = st.description.contains("ETA", ignoreCase = true)
+                                val etaText = if (st.isActive && !etaAlreadyShown) com.shounak.localmeshai.utils.DownloadSpeedSmoother.formatEta(st.etaSeconds) else ""
+                                val etaPart = if (etaText.isNotEmpty()) " • ~$etaText left" else ""
+                                val progressPart = if (st.isActive && st.totalBytes > 0L && st.bytesDownloaded > 0L) {
+                                    " • ${formatBytes(st.bytesDownloaded)} / ${formatBytes(st.totalBytes)}"
+                                } else ""
+                                Text(
+                                    text = "${st.description}$progressPart$speedPart$etaPart",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (st.isFailed) colors.error else colors.onSurfaceVariant
+                                )
+
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    when {
+                                        st.isActive -> {
+                                            RepoFileActionPill(
+                                                label = "Cancel",
+                                                icon = AppIcons.Close,
+                                                accentColor = colors.error,
+                                                filled = true,
+                                                onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.cancelOne(context, key) }
+                                            )
+                                        }
+                                        st.isCompleted -> {
+                                            val localFile = java.io.File(st.localPath!!)
+                                            val isMmprojFile = com.shounak.localmeshai.utils.GgufBundleInspector.isLikelyMmprojFileName(displayName) &&
+                                                localFile.isFile
+                                            if (isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()) {
+                                                RepoFileActionPill(
+                                                    label = "Pair with model",
+                                                    icon = AppIcons.Image,
+                                                    accentColor = Color(0xFF10B981),
+                                                    filled = true,
+                                                    onClick = { pairTargetFile = localFile }
+                                                )
+                                            }
+                                            RepoFileActionPill(
+                                                label = "Open",
+                                                icon = AppIcons.Description,
+                                                accentColor = colors.primary,
+                                                filled = !(isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()),
+                                                onClick = {
+                                                    com.shounak.localmeshai.ui.components.InAppFileViewer.openOrLaunchExternal(
+                                                        context = context,
+                                                        file = localFile,
+                                                        onShowInApp = { previewTarget = it to st.repoId }
+                                                    )
+                                                }
+                                            )
+                                            RepoFileActionPill(
+                                                label = "Delete",
+                                                icon = AppIcons.Delete,
+                                                accentColor = colors.error,
+                                                onClick = { confirmDeleteKey = key }
+                                            )
+                                        }
+                                        else -> {
+                                            RepoFileActionPill(
+                                                label = "Dismiss",
+                                                icon = AppIcons.Close,
+                                                onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.dismiss(key, context) }
+                                            )
+                                        }
+                                    }
+                                    if (hfUrl != null) {
+                                        RepoFileActionPill(
+                                            label = "Open HF repo",
+                                            icon = AppIcons.Link,
+                                            accentColor = colors.primary,
+                                            onClick = { com.shounak.localmeshai.utils.RepositoryFileDownloads.openHuggingFaceRepo(context, st.repoId) }
+                                        )
+                                    } else if (st.isCompleted) {
+                                        RepoFileActionPill(
+                                            label = "Find on HF",
+                                            icon = AppIcons.Search,
+                                            onClick = onFindOnHf
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pairTargetFile?.let { projFile ->
+        if (onPairMmprojFile != null) {
+            val projPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(projFile.name)
+            val sortedModels = remember(ggufModels, projPrefix) {
+                ggufModels.sortedByDescending { m ->
+                    val mPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(m.fileName)
+                    projPrefix.isNotEmpty() && mPrefix.isNotEmpty() &&
+                        (projPrefix.startsWith(mPrefix) || mPrefix.startsWith(projPrefix))
+                }
+            }
+            com.shounak.localmeshai.ui.components.SolusDialog(onDismissRequest = { pairTargetFile = null }) {
+                val cardShape = RoundedCornerShape(24.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 400.dp)
+                        .clip(cardShape)
+                        .background(colors.surfaceContainerHigh.copy(alpha = 0.96f))
+                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), cardShape)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Pair vision projector", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                        Text("Attach ${projFile.name} to a downloaded GGUF model. Pairing stays saved across app restarts.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sortedModels.forEach { targetModel ->
+                            val mPrefix = com.shounak.localmeshai.utils.GgufBundleInspector.normalizeModelBasePrefix(targetModel.fileName)
+                            val isMatch = projPrefix.isNotEmpty() && mPrefix.isNotEmpty() &&
+                                (projPrefix.startsWith(mPrefix) || mPrefix.startsWith(projPrefix))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isMatch) Color(0xFF10B981).copy(alpha = 0.14f) else colors.surfaceContainerLow.copy(alpha = 0.72f))
+                                    .border(0.8.dp, if (isMatch) Color(0xFF10B981).copy(alpha = 0.48f) else colors.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        pairTargetFile = null
+                                        repoScope.launch {
+                                            onPairMmprojFile(targetModel.id, projFile)
+                                                .onSuccess { projName ->
+                                                    android.widget.Toast.makeText(context, "Paired $projName with ${targetModel.cleanDisplayName}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { err ->
+                                                    android.widget.Toast.makeText(context, err.message ?: "Failed to pair mmproj", android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                        }
+                                    }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(AppIcons.Memory, contentDescription = null, tint = if (isMatch) Color(0xFF10B981) else colors.primary, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(targetModel.cleanDisplayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = buildString {
+                                            append(targetModel.size)
+                                            if (targetModel.hasPairedMmproj) append(" • replaces current mmproj")
+                                            if (isMatch) append(" • Recommended")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMatch) Color(0xFF10B981) else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pairTargetFile = null }) {
+                            Text("Cancel", color = colors.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    previewTarget?.let { (fileToView, repoForView) ->
+        com.shounak.localmeshai.ui.components.InAppFileViewerDialog(
+            file = fileToView,
+            hazeState = hazeState,
+            repoId = repoForView,
+            onDismiss = { previewTarget = null }
+        )
+    }
+
+    confirmDeleteKey?.let { keyToDelete ->
+        val targetState = repoStates[keyToDelete]
+        val label = targetState?.filePath?.ifBlank { "this file" } ?: "this file"
+        com.shounak.localmeshai.features.GlassActionDialog(
+            hazeState = hazeState,
+            onDismiss = { confirmDeleteKey = null },
+            title = "Delete downloaded file?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                confirmDeleteKey = null
+                repoScope.launch(Dispatchers.IO) {
+                    com.shounak.localmeshai.utils.RepositoryFileDownloads.deleteFile(context, keyToDelete)
+                }
+            }
+        ) {
+            Text("Remove \"$label\" from Solus repository storage?")
+        }
+    }
+}

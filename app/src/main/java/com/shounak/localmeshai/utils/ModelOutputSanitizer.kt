@@ -36,6 +36,12 @@ object ModelOutputSanitizer {
         pattern = """\bi(?:'m| am)\s+your[.,!]\s*""",
         option = RegexOption.IGNORE_CASE
     )
+    private val dateTimePlaceholderSentenceRegex = Regex(
+        pattern = """(?i)[ \t]*(?:it(?:'s| is)\s+(?:currently\s+)?|the\s+current\s+(?:date\s+and\s+time|time\s+and\s+date|date|time)\s+is\s+)\[(?:current|insert)\s+(?:date\s+and\s+time|time\s+and\s+date|date|time)\][.!]?"""
+    )
+    private val incompleteDateTimePlaceholderTailRegex = Regex(
+        pattern = """(?i)[ \t]*(?:it(?:'s| is)\s+(?:currently\s+)?|the\s+current\s+(?:date\s+and\s+time|time\s+and\s+date|date|time)\s+is\s+)\[[^\]]{0,40}$"""
+    )
 
     fun clean(text: String): String {
         if (text.isEmpty()) return ""
@@ -44,7 +50,24 @@ object ModelOutputSanitizer {
         val decoded = decodeByteLevelArtifacts(withoutSpecialTokens)
         val withoutReplacementChars = decoded.replace("\uFFFD", "")
         val stripped = stripDanglingArtifacts(withoutReplacementChars).trimEnd()
-        return sanitizeImYourArtifact(stripped)
+        val withoutPlaceholder = stripDateTimePlaceholderArtifact(stripped)
+        return sanitizeImYourArtifact(withoutPlaceholder)
+    }
+
+    internal fun stripDateTimePlaceholderArtifact(text: String): String {
+        if (!text.contains('[')) return text
+        val cleaned = dateTimePlaceholderSentenceRegex.replace(text, "")
+        return if (cleaned == text) text else cleaned.replace(Regex(""" {2,}"""), " ").trim()
+    }
+
+    /**
+     * Holds back an incomplete trailing "It is currently [..." placeholder while streaming so it
+     * never flashes on screen before the closing bracket arrives and gets stripped.
+     */
+    fun holdIncompleteDateTimePlaceholder(text: String): String {
+        if (!text.contains('[')) return text
+        val match = incompleteDateTimePlaceholderTailRegex.find(text) ?: return text
+        return text.substring(0, match.range.first).trimEnd()
     }
 
     /**

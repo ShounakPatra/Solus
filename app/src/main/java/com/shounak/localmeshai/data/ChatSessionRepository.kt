@@ -51,6 +51,8 @@ class ChatSessionRepository(
     // Old ViewModel snapshots must not erase chats added by a concurrent restore.
     private val restoredTextIds = mutableSetOf<String>()
     private val restoredVisionIds = mutableSetOf<String>()
+    private var chatStoreVerifiedHealthy = false
+    private var visionStoreVerifiedHealthy = false
     private val _externalChanges = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val externalChanges = _externalChanges.asSharedFlow()
 
@@ -134,15 +136,18 @@ class ChatSessionRepository(
                 is AtomicReadResult.Success -> {
                     isChatUnsupportedVersion = false
                     isChatCorrupt = false
+                    chatStoreVerifiedHealthy = true
                     val filtered = res.data.filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
                     AtomicReadResult.Success(filtered)
                 }
                 is AtomicReadResult.UnsupportedVersion -> {
                     isChatUnsupportedVersion = true
+                    chatStoreVerifiedHealthy = false
                     res
                 }
                 is AtomicReadResult.Corrupt -> {
                     isChatCorrupt = true
+                    chatStoreVerifiedHealthy = false
                     res
                 }
                 is AtomicReadResult.Missing -> {
@@ -153,6 +158,7 @@ class ChatSessionRepository(
                         }
                         if (decodeTry.isFailure) {
                             isChatCorrupt = true
+                            chatStoreVerifiedHealthy = false
                             AtomicReadResult.Corrupt(
                                 file = chatFile,
                                 cause = decodeTry.exceptionOrNull() ?: IllegalStateException("Corrupt legacy chat data")
@@ -162,6 +168,7 @@ class ChatSessionRepository(
                                 .filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
                             isChatUnsupportedVersion = false
                             isChatCorrupt = false
+                            chatStoreVerifiedHealthy = true
                             if (migrated.isNotEmpty()) {
                                 val saved = saveChatSessionsInternal(migrated)
                                 if (saved) {
@@ -175,6 +182,7 @@ class ChatSessionRepository(
                     } else {
                         isChatUnsupportedVersion = false
                         isChatCorrupt = false
+                        chatStoreVerifiedHealthy = true
                         AtomicReadResult.Success(emptyList())
                     }
                 }
@@ -188,14 +196,17 @@ class ChatSessionRepository(
             is AtomicReadResult.Success -> {
                 isChatUnsupportedVersion = false
                 isChatCorrupt = false
+                chatStoreVerifiedHealthy = true
                 res.data.filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
             }
             is AtomicReadResult.UnsupportedVersion -> {
                 isChatUnsupportedVersion = true
+                chatStoreVerifiedHealthy = false
                 emptyList()
             }
             is AtomicReadResult.Corrupt -> {
                 isChatCorrupt = true
+                chatStoreVerifiedHealthy = false
                 emptyList()
             }
             is AtomicReadResult.Missing -> {
@@ -206,6 +217,7 @@ class ChatSessionRepository(
                             .filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
                         isChatUnsupportedVersion = false
                         isChatCorrupt = false
+                        chatStoreVerifiedHealthy = true
                         if (migrated.isNotEmpty()) {
                             val saved = saveChatSessionsInternal(migrated)
                             if (saved) {
@@ -213,10 +225,11 @@ class ChatSessionRepository(
                             }
                         }
                         migrated
-                    }.onFailure { isChatCorrupt = true }.getOrDefault(emptyList())
+                    }.onFailure { isChatCorrupt = true; chatStoreVerifiedHealthy = false }.getOrDefault(emptyList())
                 } else {
                     isChatUnsupportedVersion = false
                     isChatCorrupt = false
+                    chatStoreVerifiedHealthy = true
                     emptyList()
                 }
             }
@@ -236,12 +249,26 @@ class ChatSessionRepository(
     private fun saveChatSessionsInternal(sessions: List<ChatSession>): Boolean {
         if (deletionRecoveryError() != null) return false
         if (!isChatStoreHealthy()) return false
+        val incomingIds = sessions.mapTo(HashSet(sessions.size)) { it.id }
+        if (restoredTextIds.isNotEmpty()) {
+            restoredTextIds.removeAll(incomingIds)
+        }
         var restored = emptyList<ChatSession>()
-        when (val current = chatAtomicFile.read { SessionCodec.decodeChatSessions(it) }) {
-            is AtomicReadResult.Corrupt -> { isChatCorrupt = true; return false }
-            is AtomicReadResult.UnsupportedVersion -> { isChatUnsupportedVersion = true; return false }
-            is AtomicReadResult.Success -> restored = current.data.filter { it.id in restoredTextIds && sessions.none { incoming -> incoming.id == it.id } }
-            else -> Unit
+        if (!chatStoreVerifiedHealthy || restoredTextIds.isNotEmpty()) {
+            when (val current = chatAtomicFile.read { SessionCodec.decodeChatSessions(it) }) {
+                is AtomicReadResult.Corrupt -> { isChatCorrupt = true; chatStoreVerifiedHealthy = false; return false }
+                is AtomicReadResult.UnsupportedVersion -> { isChatUnsupportedVersion = true; chatStoreVerifiedHealthy = false; return false }
+                is AtomicReadResult.Success -> {
+                    chatStoreVerifiedHealthy = true
+                    if (restoredTextIds.isNotEmpty()) {
+                        restored = current.data.filter { it.id in restoredTextIds && it.id !in incomingIds }
+                    }
+                }
+                is AtomicReadResult.Missing -> {
+                    chatStoreVerifiedHealthy = true
+                    restoredTextIds.clear()
+                }
+            }
         }
         val sanitized = (sessions + restored).filterNot { deletionJournal.isTombstoned(ChatKind.Text, it.id) }
         return chatAtomicFile.write(sanitized) { SessionCodec.encodeChatSessions(it) }.isSuccess
@@ -255,15 +282,18 @@ class ChatSessionRepository(
                 is AtomicReadResult.Success -> {
                     isVisionUnsupportedVersion = false
                     isVisionCorrupt = false
+                    visionStoreVerifiedHealthy = true
                     val filtered = res.data.filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
                     AtomicReadResult.Success(filtered)
                 }
                 is AtomicReadResult.UnsupportedVersion -> {
                     isVisionUnsupportedVersion = true
+                    visionStoreVerifiedHealthy = false
                     res
                 }
                 is AtomicReadResult.Corrupt -> {
                     isVisionCorrupt = true
+                    visionStoreVerifiedHealthy = false
                     res
                 }
                 is AtomicReadResult.Missing -> {
@@ -274,6 +304,7 @@ class ChatSessionRepository(
                         }
                         if (decodeTry.isFailure) {
                             isVisionCorrupt = true
+                            visionStoreVerifiedHealthy = false
                             AtomicReadResult.Corrupt(
                                 file = visionFile,
                                 cause = decodeTry.exceptionOrNull() ?: IllegalStateException("Corrupt legacy vision data")
@@ -283,6 +314,7 @@ class ChatSessionRepository(
                                 .filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
                             isVisionUnsupportedVersion = false
                             isVisionCorrupt = false
+                            visionStoreVerifiedHealthy = true
                             if (migrated.isNotEmpty()) {
                                 val saved = saveVisionSessionsInternal(migrated)
                                 if (saved) {
@@ -296,6 +328,7 @@ class ChatSessionRepository(
                     } else {
                         isVisionUnsupportedVersion = false
                         isVisionCorrupt = false
+                        visionStoreVerifiedHealthy = true
                         AtomicReadResult.Success(emptyList())
                     }
                 }
@@ -309,14 +342,17 @@ class ChatSessionRepository(
             is AtomicReadResult.Success -> {
                 isVisionUnsupportedVersion = false
                 isVisionCorrupt = false
+                visionStoreVerifiedHealthy = true
                 res.data.filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
             }
             is AtomicReadResult.UnsupportedVersion -> {
                 isVisionUnsupportedVersion = true
+                visionStoreVerifiedHealthy = false
                 emptyList()
             }
             is AtomicReadResult.Corrupt -> {
                 isVisionCorrupt = true
+                visionStoreVerifiedHealthy = false
                 emptyList()
             }
             is AtomicReadResult.Missing -> {
@@ -327,6 +363,7 @@ class ChatSessionRepository(
                             .filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
                         isVisionUnsupportedVersion = false
                         isVisionCorrupt = false
+                        visionStoreVerifiedHealthy = true
                         if (migrated.isNotEmpty()) {
                             val saved = saveVisionSessionsInternal(migrated)
                             if (saved) {
@@ -334,10 +371,11 @@ class ChatSessionRepository(
                             }
                         }
                         migrated
-                    }.onFailure { isVisionCorrupt = true }.getOrDefault(emptyList())
+                    }.onFailure { isVisionCorrupt = true; visionStoreVerifiedHealthy = false }.getOrDefault(emptyList())
                 } else {
                     isVisionUnsupportedVersion = false
                     isVisionCorrupt = false
+                    visionStoreVerifiedHealthy = true
                     emptyList()
                 }
             }
@@ -357,12 +395,26 @@ class ChatSessionRepository(
     private fun saveVisionSessionsInternal(sessions: List<VisionChatSession>): Boolean {
         if (deletionRecoveryError() != null) return false
         if (!isVisionStoreHealthy()) return false
+        val incomingIds = sessions.mapTo(HashSet(sessions.size)) { it.id }
+        if (restoredVisionIds.isNotEmpty()) {
+            restoredVisionIds.removeAll(incomingIds)
+        }
         var restored = emptyList<VisionChatSession>()
-        when (val current = visionAtomicFile.read { SessionCodec.decodeVisionSessions(it) }) {
-            is AtomicReadResult.Corrupt -> { isVisionCorrupt = true; return false }
-            is AtomicReadResult.UnsupportedVersion -> { isVisionUnsupportedVersion = true; return false }
-            is AtomicReadResult.Success -> restored = current.data.filter { it.id in restoredVisionIds && sessions.none { incoming -> incoming.id == it.id } }
-            else -> Unit
+        if (!visionStoreVerifiedHealthy || restoredVisionIds.isNotEmpty()) {
+            when (val current = visionAtomicFile.read { SessionCodec.decodeVisionSessions(it) }) {
+                is AtomicReadResult.Corrupt -> { isVisionCorrupt = true; visionStoreVerifiedHealthy = false; return false }
+                is AtomicReadResult.UnsupportedVersion -> { isVisionUnsupportedVersion = true; visionStoreVerifiedHealthy = false; return false }
+                is AtomicReadResult.Success -> {
+                    visionStoreVerifiedHealthy = true
+                    if (restoredVisionIds.isNotEmpty()) {
+                        restored = current.data.filter { it.id in restoredVisionIds && it.id !in incomingIds }
+                    }
+                }
+                is AtomicReadResult.Missing -> {
+                    visionStoreVerifiedHealthy = true
+                    restoredVisionIds.clear()
+                }
+            }
         }
         val sanitized = (sessions + restored).filterNot { deletionJournal.isTombstoned(ChatKind.Vision, it.id) }
         return visionAtomicFile.write(sanitized) { SessionCodec.encodeVisionSessions(it) }.isSuccess
@@ -466,12 +518,14 @@ class ChatSessionRepository(
      * Reconciles any interrupted or failed deletions from the journal.
      */
     suspend fun reconcileDeletionsAsync(): Boolean = withContext(ioDispatcher) {
-        deletionJournal.reconcilePendingDeletions { path ->
-            val f = File(path)
-            if (f.exists()) {
-                if (f.isDirectory) f.deleteRecursively() else f.delete()
-            } else {
-                true
+        lock.withLock {
+            deletionJournal.reconcilePendingDeletions { path ->
+                val f = File(path)
+                if (f.exists()) {
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                } else {
+                    true
+                }
             }
         }
     }

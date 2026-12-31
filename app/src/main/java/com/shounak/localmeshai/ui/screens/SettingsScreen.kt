@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +88,10 @@ import com.shounak.localmeshai.utils.DeviceUtils
 import com.shounak.localmeshai.utils.GlassDispersionCard
 import com.shounak.localmeshai.utils.LiquidGlassButton
 import com.shounak.localmeshai.utils.glassEffect
+import com.shounak.localmeshai.utils.liquidGlassTap
+import com.shounak.localmeshai.utils.bouncyFocusPop
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,8 +106,8 @@ enum class SettingsSubMenu(val title: String, val subtitle: String) {
     PERSONAS("Personas", "System prompt persona presets"),
     MEMORY("Persistent Memory", "Long-term memories and facts across chats"),
     ACCESSIBILITY("Accessibility", "Motion reduction and touch targets"),
-    AGENT_TOOLS("Agent & Tools", "Experimental tool calling and skills"),
-    WORKFLOWS("Workflows (Upcoming)", "Automated multi-step pipelines and autonomous agent tasks"),
+    AGENT_TOOLS("Agent & Tools", "Tool calling and skills for compatible models"),
+    WORKFLOWS("Workflows", "Multi-step prompt pipelines & one-tap automations"),
     RAG("Knowledge Base (RAG)", "Offline document search and neural embeddings"),
     TELEMETRY("Telemetry & Thermal Guard", "Generation speed, battery temp and RAM free"),
     ENGINE("On-Device Engine", "Hardware backend, GPU acceleration and speed tuning"),
@@ -323,11 +328,26 @@ fun SettingsDialog(
             ) {
                 // Top Bar
                 if (isSearchActive) {
+                    var settingsSearchFocused by remember { mutableStateOf(false) }
+                    var searchRowVisible by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { searchRowVisible = true }
+                    val searchRowScale by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (searchRowVisible) 1f else 0.90f,
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.60f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                        ),
+                        label = "settings_search_row_scale"
+                    )
                     // Search Active Top Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 14.dp),
+                            .padding(bottom = 14.dp)
+                            .graphicsLayer {
+                                scaleX = searchRowScale
+                                scaleY = searchRowScale
+                            },
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -358,7 +378,17 @@ fun SettingsDialog(
                                 Icon(AppIcons.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
                             },
                             trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
+                                AnimatedVisibility(
+                                    visible = searchQuery.isNotEmpty(),
+                                    enter = fadeIn(tween(120)) + scaleIn(
+                                        initialScale = 0.5f,
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = 0.55f,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                        )
+                                    ),
+                                    exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.5f)
+                                ) {
                                     IconButton(onClick = { searchQuery = "" }) {
                                         Icon(AppIcons.Close, contentDescription = "Clear search", tint = colors.onSurfaceVariant)
                                     }
@@ -368,7 +398,9 @@ fun SettingsDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp)
-                                .focusRequester(searchFocusRequester),
+                                .bouncyFocusPop(settingsSearchFocused, focusedScale = 1.022f)
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { settingsSearchFocused = it.isFocused },
                             shape = RoundedCornerShape(16.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = colors.surfaceContainerLow.copy(alpha = 0.65f),
@@ -606,20 +638,33 @@ fun SettingsDialog(
                             }
                         }
                     } else {
+                        val settingsReduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
                         AnimatedContent(
                             targetState = currentSubMenu,
                             modifier = Modifier.fillMaxSize(),
                             transitionSpec = {
-                                if (targetState != null && initialState == null) {
-                                    // Opening a submenu: slide in from right, fade in
-                                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(280)) + fadeIn(tween(220)))
-                                        .togetherWith(slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = tween(280)) + fadeOut(tween(160)))
+                                if (settingsReduceMotion) {
+                                    fadeIn(androidx.compose.animation.core.snap()).togetherWith(fadeOut(androidx.compose.animation.core.snap()))
+                                } else if (targetState != null && initialState == null) {
+                                    (slideInHorizontally(
+                                        initialOffsetX = { it },
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                        )
+                                    ) + fadeIn(tween(200)))
+                                        .togetherWith(slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = tween(220)) + fadeOut(tween(140)))
                                 } else if (targetState == null && initialState != null) {
-                                    // Closing submenu / returning to main menu: slide in from left, fade in
-                                    (slideInHorizontally(initialOffsetX = { -it / 4 }, animationSpec = tween(280)) + fadeIn(tween(220)))
-                                        .togetherWith(slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(280)) + fadeOut(tween(160)))
+                                    (slideInHorizontally(
+                                        initialOffsetX = { -it / 4 },
+                                        animationSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                                        )
+                                    ) + fadeIn(tween(200)))
+                                        .togetherWith(slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(220)) + fadeOut(tween(140)))
                                 } else {
-                                    fadeIn(tween(180)).togetherWith(fadeOut(tween(180)))
+                                    fadeIn(tween(160)).togetherWith(fadeOut(tween(140)))
                                 }
                             },
                             label = "settings_menu_navigation_anim"
@@ -771,10 +816,13 @@ fun SettingsDialog(
                                     onClick = { currentSubMenu = SettingsSubMenu.RAG }
                                 )
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
+                                val workflowCount by remember(context) {
+                                    com.shounak.localmeshai.features.WorkflowStore.getInstance(context).workflows
+                                }.collectAsState()
                                 SettingsNavRow(
                                     title = "Workflows",
-                                    subtitle = "Multi-step autonomous agent pipelines",
-                                    trailingValue = "Upcoming",
+                                    subtitle = "One-tap multi-step prompt pipelines",
+                                    trailingValue = "${workflowCount.size} ready",
                                     icon = AppIcons.AccountTree,
                                     iconTint = Color(0xFFAB47BC),
                                     onClick = { currentSubMenu = SettingsSubMenu.WORKFLOWS }
@@ -1134,10 +1182,15 @@ fun SettingsDialog(
                                 SettingsSubMenu.AGENT_TOOLS -> {
                                     SettingsCategory(title = "Agent & Tool Execution", hazeState = hazeState) {
                                         SettingsSwitchRow(
-                                            title = "Tool calling (experimental)",
-                                            subtitle = "Calculator, local date/time and enabled document search for compatible LiteRT-LM and GGUF models. Changes apply to your next message.",
+                                            title = "Tool calling",
+                                            subtitle = "Off by default for faster loading and replies. Turn on to let compatible LiteRT-LM and GGUF models use selected skills. Turning this off disables all skills.",
                                             checked = settingsData.enableToolCalling,
-                                            onCheckedChange = { enabled -> appSettings.updateSettings { it.copy(enableToolCalling = enabled) } }
+                                            onCheckedChange = { enabled ->
+                                                appSettings.updateSettings {
+                                                    if (enabled) it.copy(enableToolCalling = true)
+                                                    else it.copy(enableToolCalling = false, enabledToolSkills = emptySet())
+                                                }
+                                            }
                                         )
                                         SettingsSwitchRow(
                                             title = "Ask before sensitive tools",
@@ -1145,7 +1198,10 @@ fun SettingsDialog(
                                             checked = settingsData.askBeforeSensitiveTools,
                                             onCheckedChange = { enabled -> appSettings.updateSettings { it.copy(askBeforeSensitiveTools = enabled) } }
                                         )
-                                        OutlinedButton(onClick = { showToolSkills = true }, modifier = Modifier.fillMaxWidth()) {
+                                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                                            onClick = { showToolSkills = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
                                             Text("Manage tool skills")
                                         }
                                     }
@@ -1155,172 +1211,12 @@ fun SettingsDialog(
                                 }
 
                                 SettingsSubMenu.WORKFLOWS -> {
-                                    val workflowPurple = Color(0xFFAB47BC)
-                                    val lightPurple = Color(0xFFE1BEE7)
-                                    SettingsCategory(title = "Workflows & Automations", hazeState = hazeState) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .glassEffect(
-                                                    hazeState = hazeState,
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    blurRadius = 24.dp,
-                                                    tintColor = colors.surfaceContainerHigh.copy(alpha = 0.55f),
-                                                    borderAlpha = 0.35f
-                                                )
-                                                .padding(18.dp)
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(46.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(workflowPurple.copy(alpha = 0.16f))
-                                                            .border(
-                                                                1.dp,
-                                                                workflowPurple.copy(alpha = 0.40f),
-                                                                RoundedCornerShape(14.dp)
-                                                            ),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = AppIcons.AccountTree,
-                                                            contentDescription = null,
-                                                            tint = Color(0xFFCE93D8),
-                                                            modifier = Modifier.size(24.dp)
-                                                        )
-                                                    }
-
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = "Workflows",
-                                                                style = MaterialTheme.typography.titleMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = colors.onSurface,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f, fill = false)
-                                                            )
-                                                            Spacer(modifier = Modifier.width(8.dp))
-                                                            Surface(
-                                                                shape = RoundedCornerShape(6.dp),
-                                                                color = workflowPurple.copy(alpha = 0.22f),
-                                                                border = BorderStroke(0.8.dp, workflowPurple.copy(alpha = 0.50f))
-                                                            ) {
-                                                                Text(
-                                                                    text = "UPCOMING",
-                                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                                        fontSize = 10.sp,
-                                                                        letterSpacing = 0.8.sp
-                                                                    ),
-                                                                    color = lightPurple,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    softWrap = false,
-                                                                    maxLines = 1
-                                                                )
-                                                            }
-                                                        }
-                                                        Text(
-                                                            text = "Chain models, prompts, documents, and tools into automated multi-step pipelines.",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = colors.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-
-                                                HorizontalDivider(
-                                                    color = colors.outlineVariant.copy(alpha = 0.25f),
-                                                    thickness = 0.8.dp
-                                                )
-
-                                                Text(
-                                                    text = "What's in Development:",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.onSurface
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.LinearScale,
-                                                    title = "Chained Model Execution",
-                                                    description = "Pipe inputs and outputs across multiple on-device models — such as extracting structured data with Gemma 4, then elaborating with a deep reasoning model.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.FolderOpen,
-                                                    title = "Batch Document Automations",
-                                                    description = "Ingest entire directories of PDFs or notes to summarize, classify, cross-reference, and index into your local Knowledge Base.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.AutoMode,
-                                                    title = "Multi-Tool Agent Pipelines",
-                                                    description = "Orchestrate multi-step tasks with Python/JSON recipes, automatic web research validation, calculator routines, and persistent memory updates.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                AboutFeatureItem(
-                                                    icon = AppIcons.Schedule,
-                                                    title = "Scheduled & Conditional Triggers",
-                                                    description = "Run maintenance, memory consolidation, or news aggregation workflows automatically on schedule or when charging.",
-                                                    accentColor = workflowPurple
-                                                )
-
-                                                HorizontalDivider(
-                                                    color = colors.outlineVariant.copy(alpha = 0.25f),
-                                                    thickness = 0.8.dp
-                                                )
-
-                                                LiquidGlassButton(
-                                                    onClick = {
-                                                        CrashReportManager.openNewIssue(
-                                                            context,
-                                                            title = "[Feature Request] Workflows Pipeline Proposal",
-                                                            body = "### Proposed Workflow Use-Case\n(Describe the multi-step workflow or automation you would love to see in Solus)\n\n### Pipeline Steps\n1. \n2. \n3. "
-                                                        )
-                                                    },
-                                                    hazeState = hazeState,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(44.dp)
-                                                        .border(0.9.dp, workflowPurple.copy(alpha = 0.50f), RoundedCornerShape(12.dp)),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    tintColor = workflowPurple.copy(alpha = 0.20f)
-                                                ) {
-                                                    Icon(
-                                                        AppIcons.AddComment,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp),
-                                                        tint = lightPurple
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        "Suggest a Workflow / Automation",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = lightPurple
-                                                    )
-                                                }
-                                            }
+                                    com.shounak.localmeshai.features.WorkflowsSubmenuContent(
+                                        hazeState = hazeState,
+                                        onRunWorkflow = { workflow ->
+                                            mainViewModel.queueWorkflowLaunch(workflow)
                                         }
-                                        Spacer(modifier = Modifier.height(36.dp))
-                                    }
+                                    )
                                 }
 
                                 SettingsSubMenu.RAG -> {
@@ -1732,7 +1628,7 @@ fun SettingsDialog(
                                         ) {
                                             listOf(
                                                 "AUTO" to "Auto (NPU/GPU/CPU)",
-                                                "NPU" to (npuSnapshot?.primaryBadgeLabel ?: "Hardware NPU"),
+                                                "NPU" to (npuSnapshot?.takeIf { it.vendor != com.shounak.localmeshai.ai.NpuVendor.NONE }?.primaryBadgeLabel ?: "NPU"),
                                                 "VULKAN" to "GPU (Vulkan / LiteRT)",
                                                 "CPU" to "CPU (Safe)"
                                             ).forEach { (backendPref, label) ->
@@ -1787,6 +1683,352 @@ fun SettingsDialog(
                                                 color = colors.onSurfaceVariant.copy(alpha = 0.72f)
                                             )
                                         }
+                                    }
+
+                                    SettingsCategory(title = "Background Execution", hazeState = hazeState) {
+                                        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                                        var hasNotifPermission by remember {
+                                            mutableStateOf(
+                                                android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                                                    androidx.core.content.ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        android.Manifest.permission.POST_NOTIFICATIONS
+                                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            )
+                                        }
+                                        var isBatteryUnrestricted by remember {
+                                            mutableStateOf(
+                                                runCatching {
+                                                    val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                                                    pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                                }.getOrDefault(false)
+                                            )
+                                        }
+                                        val checkPromotedAllowed: () -> Boolean = {
+                                            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                runCatching {
+                                                    val nm = context.getSystemService(android.app.NotificationManager::class.java)
+                                                    nm?.canPostPromotedNotifications() == true
+                                                }.getOrDefault(false)
+                                            } else {
+                                                hasNotifPermission
+                                            }
+                                        }
+                                        var canPostPromoted by remember { mutableStateOf(checkPromotedAllowed()) }
+                                        val notifPermissionLauncher = rememberLauncherForActivityResult(
+                                            contract = ActivityResultContracts.RequestPermission()
+                                        ) { granted ->
+                                            hasNotifPermission = granted
+                                            canPostPromoted = checkPromotedAllowed()
+                                        }
+                                        DisposableEffect(lifecycleOwner, context) {
+                                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                                    hasNotifPermission = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                                                        androidx.core.content.ContextCompat.checkSelfPermission(
+                                                            context,
+                                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                                    isBatteryUnrestricted = runCatching {
+                                                        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                                                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                                    }.getOrDefault(false)
+                                                    canPostPromoted = checkPromotedAllowed()
+                                                }
+                                            }
+                                            lifecycleOwner.lifecycle.addObserver(observer)
+                                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                        }
+                                        val openLiveUpdatesSettings: () -> Unit = {
+                                            val openedPromo = if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS").apply {
+                                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }.isSuccess
+                                            } else {
+                                                false
+                                            }
+                                            if (!openedPromo) {
+                                                val openedNotif = runCatching {
+                                                    context.startActivity(
+                                                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }.isSuccess
+                                                if (!openedNotif) {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                                data = Uri.fromParts("package", context.packageName, null)
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val openBatterySettings: () -> Unit = {
+                                            val opened = runCatching {
+                                                context.startActivity(
+                                                    Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }.isSuccess
+                                            if (!opened) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                            data = Uri.fromParts("package", context.packageName, null)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        SettingsSwitchRow(
+                                            title = "Run models in background",
+                                            subtitle = "Keep loading, preparing, and generating answers running when you exit or switch apps (text, vision, and image models)",
+                                            checked = settingsData.runModelsInBackground,
+                                            onCheckedChange = { enabled ->
+                                                appSettings.updateSettings { it.copy(runModelsInBackground = enabled) }
+                                                if (enabled) {
+                                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                                        notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                    } else if (!isBatteryUnrestricted) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Tip: Set Solus battery to Unrestricted so Android doesn't pause background generation.",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                } else {
+                                                    com.shounak.localmeshai.services.ModelExecutionController.stopAll(context)
+                                                }
+                                            }
+                                        )
+
+                                        if (settingsData.runModelsInBackground) {
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = !hasNotifPermission) {
+                                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                                        }
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Notifications",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (hasNotifPermission) "Allowed — live progress & Stop button enabled" else "Required to show background status — tap to allow",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (hasNotifPermission) "Allowed" else "Allow",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (hasNotifPermission) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openLiveUpdatesSettings() }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Live Updates / Dynamic Island",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (android.os.Build.VERSION.SDK_INT >= 36) {
+                                                            if (canPostPromoted) {
+                                                                "Promoted pill active on supported Android 16+ & OEM shells (ColorOS, XOS, HyperOS, One UI)"
+                                                            } else {
+                                                                "Tap to allow Live Updates / promoted ongoing pills in system settings"
+                                                            }
+                                                        } else {
+                                                            "Sends silent live progress pills — tap to manage Live Alerts / Dynamic Bar in system settings"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (android.os.Build.VERSION.SDK_INT >= 36 && canPostPromoted) "On" else "Open",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (android.os.Build.VERSION.SDK_INT >= 36 && canPostPromoted) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+
+                                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { openBatterySettings() }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Battery usage",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (isBatteryUnrestricted) "Unrestricted — best for background AI" else "Optimized — tap to set Solus to Unrestricted in system settings",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.8f)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (isBatteryUnrestricted) "OK" else "Open",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isBatteryUnrestricted) Color(0xFF4ADE80) else colors.primary
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "Uses a lightweight ongoing notification while a model is loading, preparing, or generating. Uses Play Store safe foreground execution (no special restricted permissions).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                        )
+                                    }
+
+                                    SettingsCategory(title = "CPU Threads", hazeState = hazeState) {
+                                        val maxCores = remember { maxOf(1, Runtime.getRuntime().availableProcessors()) }
+                                        val perfCores = remember {
+                                            com.shounak.localmeshai.ai.RuntimeExecutionPolicy.detectPerformanceCoreCount()
+                                        }
+                                        val resolvedAutoThreads = remember(context, settingsData.cpuThreadsOverride) {
+                                            com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(context).cpuThreads
+                                        }
+                                        val configuredOverride = settingsData.cpuThreadsOverride
+                                        val configuredBatch = settingsData.cpuBatchThreadsOverride
+                                        val isAutoMode = configuredOverride <= 0 && configuredBatch <= 0
+                                        val displayedThreads = (if (configuredOverride <= 0) resolvedAutoThreads else configuredOverride).coerceIn(1, maxCores)
+                                        val displayedBatch = (if (configuredBatch <= 0) displayedThreads else configuredBatch).coerceIn(1, maxCores)
+                                        val modeLabel = when {
+                                            isAutoMode -> "${displayedThreads}T (Auto · $perfCores perf)"
+                                            displayedBatch != displayedThreads -> "${displayedThreads}C/${displayedBatch}T"
+                                            else -> "$displayedThreads thread${if (displayedThreads == 1) "" else "s"}"
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Active thread target",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = modeLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary
+                                            )
+                                        }
+
+                                        if (maxCores > 1) {
+                                            AuroraGlassSlider(
+                                                value = displayedThreads.toFloat(),
+                                                onValueChange = { raw ->
+                                                    val snapped = kotlin.math.round(raw).toInt().coerceIn(1, maxCores)
+                                                    if (snapped != settingsData.cpuThreadsOverride) {
+                                                        appSettings.updateSettings { it.copy(cpuThreadsOverride = snapped) }
+                                                    }
+                                                },
+                                                valueRange = 1f..maxCores.toFloat(),
+                                                hazeState = hazeState,
+                                                contentDescription = "CPU Threads",
+                                                stateText = modeLabel
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text("1", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                                Text("$maxCores cores", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            val activeBatch = settingsData.cpuBatchThreadsOverride
+                                            val chips = buildList {
+                                                add(Triple("Auto (Default)", 0, 0))
+                                                if (maxCores >= 4) add(Triple("4C/4T", 4, 4))
+                                                if (maxCores >= 8) add(Triple("4C/8T", 4, 8))
+                                                if (maxCores >= 6) add(Triple("6C/6T", 6, 6))
+                                                if (maxCores >= 8) add(Triple("8C/8T", 8, 8))
+                                            }
+                                            chips.forEach { (label, dec, bat) ->
+                                                FilterChip(
+                                                    selected = configuredOverride == dec && activeBatch == bat,
+                                                    onClick = {
+                                                        appSettings.updateSettings {
+                                                            it.copy(
+                                                                cpuThreadsOverride = dec,
+                                                                cpuBatchThreadsOverride = bat
+                                                            )
+                                                        }
+                                                    },
+                                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = colors.primary.copy(alpha = 0.28f),
+                                                        selectedLabelColor = Color.White,
+                                                        containerColor = colors.surfaceContainerLow,
+                                                        labelColor = colors.onSurfaceVariant
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "Auto uses Solus's default dynamic core/thread policy. Switch presets (like 4C/4T, 4C/8T, or 8C/8T) right here or from the top telemetry bar to tune decode vs. prompt speed on your SoC.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.85f)
+                                        )
                                     }
 
                                     SettingsCategory(title = "Runtime Speed Tuner", hazeState = hazeState) {
@@ -1873,8 +2115,11 @@ fun SettingsDialog(
                                         ) {
                                             LiquidGlassButton(
                                                 onClick = {
-                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(HF_TOKEN_TUTORIAL_URL))
-                                                    context.startActivity(intent)
+                                                    try {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HF_TOKEN_TUTORIAL_URL)))
+                                                    } catch (_: Throwable) {
+                                                        Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 },
                                                 hazeState = hazeState,
                                                 modifier = Modifier.weight(1.2f).height(42.dp).border(0.8.dp, colors.outlineVariant.copy(alpha = 0.50f), RoundedCornerShape(12.dp)),
@@ -2071,28 +2316,32 @@ fun SettingsDialog(
                                                     thickness = 0.8.dp
                                                 )
 
+                                                val latestReportableCrash = crashReports.firstOrNull { report ->
+                                                    com.shounak.localmeshai.utils.ErrorClassifier.explainCrashReport(report.title, report.details).isReportableBug
+                                                }
                                                 if (crashReports.isNotEmpty()) {
-                                                    LiquidGlassButton(
-                                                        onClick = {
-                                                            val latest = crashReports.first()
-                                                            CrashReportManager.sendToGitHub(context, latest.details, latest.title)
-                                                        },
-                                                        hazeState = hazeState,
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(44.dp)
-                                                            .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        tintColor = colors.error.copy(alpha = 0.22f)
-                                                    ) {
-                                                        Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            "Send Latest Crash to Repo",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = colors.error
-                                                        )
+                                                    if (latestReportableCrash != null) {
+                                                        LiquidGlassButton(
+                                                            onClick = {
+                                                                CrashReportManager.sendToGitHub(context, latestReportableCrash.details, latestReportableCrash.title)
+                                                            },
+                                                            hazeState = hazeState,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(44.dp)
+                                                                .border(1.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            tintColor = colors.error.copy(alpha = 0.22f)
+                                                        ) {
+                                                            Icon(AppIcons.Bug, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.error)
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                "Send Latest Crash to Repo",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = colors.error
+                                                            )
+                                                        }
                                                     }
 
                                                     LiquidGlassButton(
@@ -2275,11 +2524,8 @@ fun SettingsDialog(
                                                     title = "What is new",
                                                     onClick = {
                                                         activeAboutDialog = Triple(
-                                                            "What is New in Solus v7.0.9",
-                                                            "• Custom App Text Color & Animated Backgrounds (#94): Under Settings → Appearance, customize every app text color via an Aurora Glass Edit colors picker (2D HSV spectrum, Brightness bar, Hex, RGB, Basic colors & saved Custom colors), or set Aurora / Custom Image / Custom GIF backgrounds with Aurora Glass Dim & Blur sliders (with Reset buttons) and Pause animation when typing or generating.\n\n" +
-                                                            "• Major TinyVoca Voice Pronunciation Upgrade: Ported upstream Dizione v4 text normalization and morphology—correctly speaking currencies (\$12.50), decimals, dates, times, units (24kHz, 50km), ordinals, contractions, voicings/plurals, past-tense -ed endings, vowel liaison (the apple / to eat), context-aware homographs (read, live, wind, present), and custom word overrides.\n\n" +
-                                                            "• Sample-Locked Word Highlighting (Zero Mid-Sentence Drift): Rebuilt the AudioTrack playback clock tracker to hold through startup HAL pre-roll and mid-sentence getTimestamp gaps, added Double-precision cumulative duration sums anchored to true PCM output length, and mapped expanded tokens back to their exact UI word spans.\n\n" +
-                                                            "• Smart TinyVoca Auto-Pause & ANR Diagnostics Fix (#92): Switching chats, backgrounding, or exiting Solus stops active TinyVoca playback cleanly; Android ANR exits now parse the main thread cleanly without mislabeling LiteRT OpenCL libraries as native crashes or prompting on background ANRs.",
+                                                            "What is New in Solus v7.26.1",
+                                                            "• Flux 2 and other multi-graph ONNX image models are no longer mistaken for MiniT2I; they now show a clear unsupported-architecture message instead of an ONNX text-loader error (Issue #103).\n\n• MiniT2I image generation now detects corrupt or flat output from NPU/NNAPI accelerators and retries once on XNNPACK/CPU (Issue #103/#104).\n\n• Custom GGUF diffusion models (such as Flux/Krea-class) now explain which VAE and text-encoder companion files are needed when loading fails, and state that stable-diffusion.cpp runs on CPU/Vulkan, not NPU (Issue #104).",
                                                             null
                                                         )
                                                     }
@@ -2309,8 +2555,11 @@ fun SettingsDialog(
                                                     title = "Website",
                                                     subtitle = "Opens github.com/ShounakPatra/Solus in your browser",
                                                     onClick = {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL))
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL)))
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
@@ -2319,8 +2568,11 @@ fun SettingsDialog(
                                                     title = "Source code",
                                                     subtitle = "Opens github.com in your browser",
                                                     onClick = {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL))
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateManager.GITHUB_REPO_URL)))
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                             }
@@ -2358,11 +2610,16 @@ fun SettingsDialog(
                                                     title = "Llama-3.1-8B-Refined-Codex-5.5",
                                                     subtitle = "Fine-tuned coding & reasoning LLM on Hugging Face",
                                                     onClick = {
-                                                        val intent = Intent(
-                                                            Intent.ACTION_VIEW,
-                                                            Uri.parse("https://huggingface.co/shounakpatra/Llama-3.1-8B-Refined-Codex-5.5")
-                                                        )
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse("https://huggingface.co/shounakpatra/Llama-3.1-8B-Refined-Codex-5.5")
+                                                                )
+                                                            )
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
@@ -2371,11 +2628,16 @@ fun SettingsDialog(
                                                     title = "Hugging Face Profile",
                                                     subtitle = "Explore models & datasets at huggingface.co/shounakpatra",
                                                     onClick = {
-                                                        val intent = Intent(
-                                                            Intent.ACTION_VIEW,
-                                                            Uri.parse("https://huggingface.co/shounakpatra")
-                                                        )
-                                                        context.startActivity(intent)
+                                                        try {
+                                                            context.startActivity(
+                                                                Intent(
+                                                                    Intent.ACTION_VIEW,
+                                                                    Uri.parse("https://huggingface.co/shounakpatra")
+                                                                )
+                                                            )
+                                                        } catch (_: Throwable) {
+                                                            Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 )
                                             }
@@ -2408,36 +2670,187 @@ fun SettingsDialog(
                                             colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                                         ) {
                                             Column(modifier = Modifier.fillMaxWidth()) {
-                                                AboutRowAction(
-                                                    icon = AppIcons.Email,
-                                                    title = "Contact support",
-                                                    subtitle = "shounakpatra68@gmail.com",
-                                                    showChevron = true,
-                                                    onClick = {
-                                                        try {
-                                                            val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                                                data = Uri.parse("mailto:shounakpatra68@gmail.com")
-                                                                putExtra(Intent.EXTRA_SUBJECT, "[Solus App Support] v${BuildConfig.VERSION_NAME}")
+                                                run {
+                                                    val xInteraction = remember { MutableInteractionSource() }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .liquidGlassTap(
+                                                                interactionSource = xInteraction,
+                                                                shape = RoundedCornerShape(14.dp),
+                                                                pressedScale = 0.97f,
+                                                                sheenAlpha = 0.09f
+                                                            )
+                                                            .clickable(
+                                                                interactionSource = xInteraction,
+                                                                indication = null,
+                                                                onClick = {
+                                                                    try {
+                                                                        context.startActivity(
+                                                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/shounakpatra"))
+                                                                        )
+                                                                    } catch (_: Exception) {
+                                                                        Toast.makeText(context, "No app found to open X", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            )
+                                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(40.dp)
+                                                                .clip(CircleShape)
+                                                                .background(colors.onSurface.copy(alpha = 0.08f))
+                                                                .border(
+                                                                    0.9.dp,
+                                                                    colors.outlineVariant.copy(alpha = 0.45f),
+                                                                    CircleShape
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Canvas(modifier = Modifier.size(19.dp)) {
+                                                                val sx = size.width / 24f
+                                                                val sy = size.height / 24f
+                                                                val xPath = androidx.compose.ui.graphics.Path().apply {
+                                                                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                                                                    // Outer silhouette
+                                                                    moveTo(18.244f * sx, 2.25f * sy)
+                                                                    lineTo(21.552f * sx, 2.25f * sy)
+                                                                    lineTo(14.325f * sx, 10.51f * sy)
+                                                                    lineTo(22.827f * sx, 21.75f * sy)
+                                                                    lineTo(16.170f * sx, 21.75f * sy)
+                                                                    lineTo(10.956f * sx, 14.933f * sy)
+                                                                    lineTo(4.990f * sx, 21.75f * sy)
+                                                                    lineTo(1.680f * sx, 21.75f * sy)
+                                                                    lineTo(9.410f * sx, 12.915f * sy)
+                                                                    lineTo(1.254f * sx, 2.25f * sy)
+                                                                    lineTo(8.080f * sx, 2.25f * sy)
+                                                                    lineTo(12.793f * sx, 8.481f * sy)
+                                                                    close()
+                                                                    // Inner hollow bar cutout
+                                                                    moveTo(17.083f * sx, 19.77f * sy)
+                                                                    lineTo(18.916f * sx, 19.77f * sy)
+                                                                    lineTo(7.084f * sx, 4.126f * sy)
+                                                                    lineTo(5.117f * sx, 4.126f * sy)
+                                                                    close()
+                                                                }
+                                                                drawPath(path = xPath, color = colors.onSurface)
                                                             }
-                                                            context.startActivity(intent)
-                                                        } catch (e: Exception) {
-                                                            Toast.makeText(context, "No email app found: shounakpatra68@gmail.com", Toast.LENGTH_LONG).show()
                                                         }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Made by Shounak Patra",
+                                                                style = MaterialTheme.typography.bodyLarge,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = colors.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "@shounakpatra on X",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = AppIcons.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
-                                                )
+                                                }
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
-                                                AboutRowAction(
-                                                    icon = AppIcons.Copy,
-                                                    title = "Copy address",
-                                                    subtitle = "For any mail app or messenger",
-                                                    showChevron = false,
-                                                    onClick = {
-                                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                        val clip = ClipData.newPlainText("Support Email", "shounakpatra68@gmail.com")
-                                                        clipboard?.setPrimaryClip(clip)
-                                                        Toast.makeText(context, "Support email copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                                val telegramInteraction = remember { MutableInteractionSource() }
+                                                Surface(
+                                                    color = Color.Transparent,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .defaultMinSize(minHeight = 64.dp)
+                                                            .liquidGlassTap(
+                                                                interactionSource = telegramInteraction,
+                                                                shape = RoundedCornerShape(14.dp),
+                                                                pressedScale = 0.97f,
+                                                                sheenAlpha = 0.09f
+                                                            )
+                                                            .clickable(
+                                                                interactionSource = telegramInteraction,
+                                                                indication = null,
+                                                                onClick = {
+                                                                    try {
+                                                                        context.startActivity(
+                                                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/shounakpatra"))
+                                                                        )
+                                                                    } catch (_: Exception) {
+                                                                        Toast.makeText(context, "No app found to open Telegram", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            )
+                                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(40.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(0xFF29B6F6).copy(alpha = 0.16f))
+                                                                .border(
+                                                                    0.9.dp,
+                                                                    Color(0xFF29B6F6).copy(alpha = 0.42f),
+                                                                    CircleShape
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Canvas(modifier = Modifier.size(21.dp)) {
+                                                                val sx = size.width / 24f
+                                                                val sy = size.height / 24f
+                                                                val tgPath = androidx.compose.ui.graphics.Path().apply {
+                                                                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                                                                    moveTo(21.93f * sx, 4.18f * sy)
+                                                                    cubicTo(22.15f * sx, 3.24f * sy, 21.25f * sx, 2.52f * sy, 20.36f * sx, 2.86f * sy)
+                                                                    lineTo(2.42f * sx, 9.77f * sy)
+                                                                    cubicTo(1.50f * sx, 10.12f * sy, 1.54f * sx, 11.44f * sy, 2.48f * sx, 11.73f * sy)
+                                                                    lineTo(7.10f * sx, 13.17f * sy)
+                                                                    lineTo(17.75f * sx, 6.46f * sy)
+                                                                    cubicTo(18.25f * sx, 6.14f * sy, 18.71f * sx, 6.31f * sy, 18.33f * sx, 6.65f * sy)
+                                                                    lineTo(9.71f * sx, 14.43f * sy)
+                                                                    lineTo(9.39f * sx, 19.11f * sy)
+                                                                    cubicTo(9.86f * sx, 19.11f * sy, 10.07f * sx, 18.90f * sy, 10.33f * sx, 18.64f * sy)
+                                                                    lineTo(12.58f * sx, 16.45f * sy)
+                                                                    lineTo(17.27f * sx, 19.91f * sy)
+                                                                    cubicTo(18.14f * sx, 20.39f * sy, 18.76f * sx, 20.14f * sy, 18.97f * sx, 19.11f * sy)
+                                                                    lineTo(21.93f * sx, 4.18f * sy)
+                                                                    close()
+                                                                }
+                                                                drawPath(path = tgPath, color = Color(0xFF29B6F6))
+                                                            }
+                                                        }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Telegram",
+                                                                style = MaterialTheme.typography.bodyLarge,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = colors.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "t.me/shounakpatra",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = AppIcons.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
-                                                )
+                                                }
                                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
                                                 AboutRowAction(
                                                     icon = AppIcons.Shield,
@@ -2507,7 +2920,7 @@ fun SettingsDialog(
                                             ) {
                                                 SettingsSwitchRow(
                                                     title = "Automatic Check for Updates",
-                                                    subtitle = "Periodically check for newer GitHub releases in background and send notifications",
+                                                    subtitle = "Check for newer GitHub releases in background and remind once every 3 days if not updated",
                                                     checked = settingsData.autoCheckUpdates,
                                                     onCheckedChange = { isEnabled ->
                                                         appSettings.updateSettings { it.copy(autoCheckUpdates = isEnabled) }
@@ -2522,7 +2935,7 @@ fun SettingsDialog(
                                                 )
 
                                                 LiquidGlassButton(
-                                                    onClick = { mainViewModel.checkForUpdates(silent = false) },
+                                                    onClick = { mainViewModel.checkForUpdates(silent = false, openDialog = true) },
                                                     enabled = !isCheckingForUpdates,
                                                     hazeState = hazeState,
                                                     modifier = Modifier
@@ -2561,7 +2974,7 @@ fun SettingsDialog(
                                                                     Box(
                                                                         modifier = Modifier
                                                                             .fillMaxWidth()
-                                                                            .heightIn(min = 60.dp, max = 220.dp)
+                                                                            .heightIn(min = 48.dp, max = 140.dp)
                                                                             .verticalScroll(rememberScrollState())
                                                                     ) {
                                                                         Text(
@@ -2571,6 +2984,18 @@ fun SettingsDialog(
                                                                         )
                                                                     }
                                                                 }
+                                                                LiquidGlassButton(
+                                                                    onClick = { mainViewModel.openUpdateDialog() },
+                                                                    hazeState = hazeState,
+                                                                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 42.dp),
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    tintColor = colors.primary.copy(alpha = 0.24f),
+                                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                                                ) {
+                                                                    Icon(AppIcons.Article, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                                    Text("View Release Notes", color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                }
                                                                 Row(
                                                                     modifier = Modifier.fillMaxWidth(),
                                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2578,8 +3003,11 @@ fun SettingsDialog(
                                                                     LiquidGlassButton(
                                                                         onClick = {
                                                                             val url = result.updateInfo.downloadUrl ?: result.updateInfo.htmlUrl
-                                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                                            context.startActivity(intent)
+                                                                            try {
+                                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                                            } catch (_: Throwable) {
+                                                                                Toast.makeText(context, "No browser found to open link", Toast.LENGTH_SHORT).show()
+                                                                            }
                                                                         },
                                                                         hazeState = hazeState,
                                                                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp),
@@ -2624,6 +3052,27 @@ fun SettingsDialog(
                     }
                 }
             }
+        }
+    }
+    val showUpdateDialogInSettings by mainViewModel.showUpdateDialog.collectAsState()
+    val updateStateInSettings by mainViewModel.updateState.collectAsState()
+    val updateDownloadStatusInSettings by mainViewModel.updateDownloadStatus.collectAsState()
+    if (showUpdateDialogInSettings) {
+        val available = updateStateInSettings as? AppUpdateManager.UpdateCheckResult.UpdateAvailable
+        available?.updateInfo?.let { info ->
+            com.shounak.localmeshai.ui.components.UpdateAvailableDialog(
+                updateInfo = info,
+                downloadStatus = updateDownloadStatusInSettings,
+                hazeState = hazeState,
+                onDownloadAndInstall = {
+                    val url = info.downloadUrl
+                    if (!url.isNullOrBlank()) {
+                        mainViewModel.downloadAndInstallUpdate(info.latestVersion, url)
+                    }
+                },
+                onCancelDownload = { mainViewModel.cancelUpdateDownload() },
+                onLater = { mainViewModel.dismissUpdateDialog(rememberForVersion = true) }
+            )
         }
     }
 }
@@ -2686,10 +3135,21 @@ fun SettingsNavRow(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(14.dp),
+                pressedScale = 0.97f,
+                sheenAlpha = 0.08f
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2819,8 +3279,22 @@ internal fun SettingsSwitchRow(
     enabled: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(12.dp),
+                pressedScale = 0.98f,
+                sheenAlpha = 0.06f
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null
+            ) { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3192,10 +3666,21 @@ private fun AboutRowAction(
     accentColor: Color? = null
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .liquidGlassTap(
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(14.dp),
+                pressedScale = 0.97f,
+                sheenAlpha = 0.09f
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -3387,11 +3872,33 @@ private fun AboutInfoDialog(
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.20f), thickness = 0.6.dp)
 
                     // Action Buttons (Pinned)
+                    val hasOnlineUrl = !onlineUrl.isNullOrBlank()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (!onlineUrl.isNullOrBlank()) {
+                        LiquidGlassButton(
+                            onClick = onDismiss,
+                            hazeState = hazeState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            tintColor = if (hasOnlineUrl) {
+                                colors.surfaceContainerHighest.copy(alpha = 0.45f)
+                            } else {
+                                colors.primary.copy(alpha = 0.25f)
+                            }
+                        ) {
+                            Text(
+                                "Close",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasOnlineUrl) colors.onSurface else colors.primary
+                            )
+                        }
+
+                        if (hasOnlineUrl) {
                             LiquidGlassButton(
                                 onClick = {
                                     try {
@@ -3404,32 +3911,15 @@ private fun AboutInfoDialog(
                                     .weight(1f)
                                     .height(44.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                tintColor = colors.surfaceContainerHighest.copy(alpha = 0.45f)
+                                tintColor = colors.primary.copy(alpha = 0.25f)
                             ) {
                                 Text(
                                     "Open Online",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.onSurface
+                                    color = colors.primary
                                 )
                             }
-                        }
-
-                        LiquidGlassButton(
-                            onClick = onDismiss,
-                            hazeState = hazeState,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            tintColor = colors.primary.copy(alpha = 0.25f)
-                        ) {
-                            Text(
-                                "Close",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary
-                            )
                         }
                     }
                 }
@@ -3578,12 +4068,19 @@ private fun ChatBackgroundAppearanceCategory(
         isImporting = true
         statusMessage = null
         scope.launch {
-            val result = ChatBackgroundStorage.importFromUri(
-                context = context,
-                uri = uri,
-                requestedMode = pendingPickMode
-            )
-            isImporting = false
+            val result = try {
+                ChatBackgroundStorage.importFromUri(
+                    context = context,
+                    uri = uri,
+                    requestedMode = pendingPickMode
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                isImporting = false
+            }
             result.onSuccess { imported ->
                 appSettings.updateSettings {
                     it.copy(

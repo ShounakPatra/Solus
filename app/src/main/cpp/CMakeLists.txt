@@ -25,7 +25,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # Upstream llama.cpp pin definition
-set(SOLUS_LLAMA_UPSTREAM_COMMIT "5cdadfc326163ed1fa66cf609fb1761f7928900c")
+set(SOLUS_LLAMA_UPSTREAM_COMMIT "1a8720b6acdd0732bf045d5b1b31db6cb079a7d9")
 add_compile_definitions(LLAMA_UPSTREAM_REVISION="${SOLUS_LLAMA_UPSTREAM_COMMIT}")
 # The vendored library's identity must not depend on Solus's clone depth.
 set(LLAMA_BUILD_NUMBER 0)
@@ -54,15 +54,15 @@ set(GGML_NATIVE OFF CACHE BOOL "Disable host-probed flags during cross-compilati
 # Accelerator & CPU optimization options
 option(SOLUS_ENABLE_QNN_NPU "Enable Qualcomm Hexagon/QNN NPU backend in llama.cpp when Hexagon SDK is configured" OFF)
 option(SOLUS_SD_ENABLE_VULKAN "Enable Vulkan backend in stable-diffusion.cpp (CPU is default for stability)" OFF)
-option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build ARMv8 CPU backend variants with runtime hardware feature dispatch" ON)
-set(SOLUS_ARM_MINIMAL_CPU_VARIANTS ON CACHE BOOL "Build only baseline armv8.0_1 and armv8.2_2 dotprod+fp16 variants on Android" FORCE)
+option(SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS "Build ARMv8/v9 CPU backend variants with runtime hardware feature dispatch" ON)
+set(SOLUS_ARM_MINIMAL_CPU_VARIANTS OFF CACHE BOOL "Build all Android ARM64 variants (armv8.0 through armv9.2 i8mm/SVE/SVE2/SME) for full speed across modern SoCs" FORCE)
 set(SOLUS_KLEIDIAI_SOURCE_DIR "" CACHE PATH "Optional offline KleidiAI source path to avoid network fetches")
 
 if (ANDROID_ABI STREQUAL "arm64-v8a")
     if (SOLUS_ENABLE_ARM_CPU_ALL_VARIANTS)
-        # Dynamic backend loading ships baseline armv8.0_1 + dotprod/fp16 armv8.2_2 variants
-        # selected at runtime via getauxval(AT_HWCAP) so ARMv8.0/8.1 devices never hit SIGILL
-        # while modern SoCs keep full dotprod + fp16 throughput without 7-variant bloat.
+        # Dynamic backend loading ships baseline armv8.0_1 through armv8.6_1 (+i8mm) and
+        # armv9.0/9.2 (+SVE2/+SME) selected at runtime via getauxval(AT_HWCAP) so older
+        # arm64-v8a phones never hit SIGILL while modern SoCs get full i8mm/SVE2/SME speed.
         set(GGML_CPU_ARM_ARCH "" CACHE STRING "Disabled when GGML_CPU_ALL_VARIANTS is ON" FORCE)
         set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared libs for dynamic ggml backends" FORCE)
         set(GGML_BACKEND_DL ON CACHE BOOL "Enable dynamic backend loading for CPU feature dispatch" FORCE)
@@ -129,11 +129,15 @@ set(Vulkan_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include" CAC
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/vulkan-headers/include")
 include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/spirv-headers/include")
 
-# Add optimizations and section dead-stripping for Release / RelWithDebInfo; keep assertions enabled in RelWithDebInfo (Debug)
+# Add optimizations and section dead-stripping for Release / RelWithDebInfo.
+# Default to -DNDEBUG in RelWithDebInfo so debug APKs do not run GGML/LLAMA assertions inside hot tensor loops;
+# pass -DSOLUS_ENABLE_NATIVE_ASSERTS=ON when debugging native invariants.
+option(SOLUS_ENABLE_NATIVE_ASSERTS "Enable C/C++ assertions in RelWithDebInfo native builds" OFF)
 add_compile_options(
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
     $<$<CONFIG:Release>:-DNDEBUG>
-    $<$<CONFIG:RelWithDebInfo>:-UNDEBUG>
+    $<$<AND:$<CONFIG:RelWithDebInfo>,$<NOT:$<BOOL:${SOLUS_ENABLE_NATIVE_ASSERTS}>>>:-DNDEBUG>
+    $<$<AND:$<CONFIG:RelWithDebInfo>,$<BOOL:${SOLUS_ENABLE_NATIVE_ASSERTS}>>:-UNDEBUG>
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-ffunction-sections>
     $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-fdata-sections>
 )
@@ -144,10 +148,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebI
     list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
     set(CMAKE_C_COMPILE_OPTIONS_IPO "-flto=thin")
     set(CMAKE_CXX_COMPILE_OPTIONS_IPO "-flto=thin")
-    set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld")
-    set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld")
-    set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld" CACHE STRING "" FORCE)
-    set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld" CACHE STRING "" FORCE)
+    set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3")
+    set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3")
+    set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3" CACHE STRING "" FORCE)
+    set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3" CACHE STRING "" FORCE)
 
     include(CheckIPOSupported)
     check_ipo_supported(RESULT ipo_supported LANGUAGES C CXX)
@@ -155,10 +159,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebI
         set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
         set(CMAKE_C_COMPILE_OPTIONS_IPO "-flto=thin")
         set(CMAKE_CXX_COMPILE_OPTIONS_IPO "-flto=thin")
-        set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld")
-        set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld")
-        set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld" CACHE STRING "" FORCE)
-        set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld" CACHE STRING "" FORCE)
+        set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3")
+        set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3")
+        set(CMAKE_C_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3" CACHE STRING "" FORCE)
+        set(CMAKE_CXX_LINK_OPTIONS_IPO "-flto=thin;-fuse-ld=lld;-Wl,--lto-O3" CACHE STRING "" FORCE)
         set(GGML_LTO ON CACHE BOOL "Enable LTO in ggml" FORCE)
     else()
         message(FATAL_ERROR "Interprocedural Optimization (IPO/LTO) is not supported by the toolchain for C/CXX in ${CMAKE_BUILD_TYPE} configuration.")
@@ -183,6 +187,7 @@ target_link_options(
     "-Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/solus-llama.map"
     "-Wl,--no-undefined-version"
     "-Wl,--gc-sections"
+    "-Wl,--icf=safe"
 )
 
 set_target_properties(

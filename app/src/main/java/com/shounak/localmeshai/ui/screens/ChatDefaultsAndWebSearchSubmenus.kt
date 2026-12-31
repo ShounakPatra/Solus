@@ -169,11 +169,11 @@ fun ChatDefaultsSubmenu(
                 ) {
                     Text(
                         text = "Auto-Unload Timer",
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
@@ -496,8 +496,8 @@ fun VoiceSettingsSection(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.onSurface,
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!isDownloaded) {
@@ -803,11 +803,11 @@ private fun ChatDefaultSliderRow(
             ) {
                 Text(
                     text = title,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1139,6 +1139,8 @@ fun WebSearchSubmenu(
                         } else {
                             testResultDialog = result
                         }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         Toast.makeText(context, "Search failed: ${e.message}", Toast.LENGTH_LONG).show()
                     } finally {
@@ -1343,6 +1345,7 @@ private fun ApiKeyEntryBlock(
                     .padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                var showKey by remember { mutableStateOf(false) }
                 TextField(
                     value = value,
                     onValueChange = onValueChange,
@@ -1352,6 +1355,8 @@ private fun ApiKeyEntryBlock(
                     placeholder = {
                         Text("Paste key here", color = colors.onSurfaceVariant.copy(alpha = 0.6f))
                     },
+                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None
+                        else androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(
                         onDone = {
@@ -1370,10 +1375,22 @@ private fun ApiKeyEntryBlock(
                     singleLine = true
                 )
 
+                IconButton(onClick = { showKey = !showKey }) {
+                    Icon(
+                        imageVector = if (showKey) AppIcons.VisibilityOff else AppIcons.Visibility,
+                        contentDescription = if (showKey) "Hide key" else "Show key",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 IconButton(
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clip = clipboard?.primaryClip?.getItemAt(0)?.text?.toString()
+                        val primaryClip = clipboard?.primaryClip
+                        val clip = if (primaryClip != null && primaryClip.itemCount > 0) {
+                            primaryClip.getItemAt(0)?.text?.toString()
+                        } else null
                         if (!clip.isNullOrBlank()) {
                             onValueChange(clip.trim())
                             Toast.makeText(context, "Pasted from clipboard", Toast.LENGTH_SHORT).show()
@@ -1390,9 +1407,9 @@ private fun ApiKeyEntryBlock(
             }
 
             val trimmed = value.trim()
-            val hasUnsaved = trimmed.isNotEmpty() && trimmed != savedValue
+            val hasUnsaved = trimmed != savedValue
             val isSaved = trimmed.isNotEmpty() && trimmed == savedValue
-            val canSave = trimmed.isNotEmpty() && hasUnsaved
+            val canSave = hasUnsaved && (trimmed.isNotEmpty() || savedValue.isNotEmpty())
             LiquidGlassButton(
                 onClick = onSave,
                 enabled = canSave,
@@ -1402,7 +1419,11 @@ private fun ApiKeyEntryBlock(
                 modifier = Modifier.fillMaxWidth(0.42f).height(40.dp)
             ) {
                 Text(
-                    text = if (isSaved) "Saved" else "Save key",
+                    text = when {
+                        isSaved -> "Saved"
+                        canSave && trimmed.isEmpty() -> "Clear key"
+                        else -> "Save key"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = when {

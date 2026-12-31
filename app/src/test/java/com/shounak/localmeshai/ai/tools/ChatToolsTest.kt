@@ -92,4 +92,77 @@ class ChatToolsTest {
         assertEquals("4", copy.single().result)
         assertTrue(recorder.snapshot().isEmpty())
     }
+    @Test fun searchResultJsonBoundsLongSnippetsAndTotalPayload() {
+        val items = (1..10).map { idx ->
+            SearchItem(
+                title = "Result $idx " + "T".repeat(300),
+                snippet = "Snippet $idx " + "S".repeat(600),
+                url = "https://example.com/$idx/" + "p".repeat(400)
+            )
+        }
+        val json = SearchResult(
+            query = "weather in kolkata",
+            provider = "DuckDuckGo",
+            items = items,
+            note = "N".repeat(400)
+        ).toJsonString()
+        val parsed = JSONObject(json)
+        val results = parsed.getJSONArray("results")
+        assertTrue(results.length() >= 1)
+        assertTrue(results.length() < items.size)
+        val first = results.getJSONObject(0)
+        assertTrue(first.getString("title").length <= 160)
+        assertTrue(first.getString("snippet").length <= 320)
+        assertTrue(first.getString("url").length <= 300)
+        assertTrue(parsed.getString("note").length <= 240)
+    }
+    @Test fun toolSynthesisPromptIncludesRequestAndBoundsResults() {
+        val uses = listOf(
+            ToolUse("web_search", """{"query":"weather in kolkata"}""", "X".repeat(3_000))
+        )
+        val prompt = buildToolSynthesisPrompt("search weather in kolkata", uses, maxTotalChars = 500)
+        assertTrue(prompt.contains("Do not call any tools."))
+        assertTrue(prompt.contains("search weather in kolkata"))
+        assertTrue(prompt.contains("[web_search]"))
+        assertTrue(prompt.length < 700)
+    }
+    @Test fun formatToolResultFallbackHandlesWebSearchEmptyAndErrors() {
+        val webJson = SearchResult(
+            query = "weather in kolkata",
+            provider = "DuckDuckGo",
+            items = listOf(
+                SearchItem(
+                    title = "Kolkata Weather Forecast",
+                    snippet = "29°C, partly cloudy",
+                    url = "https://weather.example/kolkata"
+                ),
+                SearchItem(
+                    title = "No Safe Link",
+                    snippet = "Humidity 65%",
+                    url = "javascript:alert(1)"
+                )
+            )
+        ).toJsonString()
+        val formatted = formatToolResultFallback(
+            listOf(ToolUse("web_search", """{"query":"weather in kolkata"}""", webJson))
+        )
+        assertTrue(formatted.contains("weather in kolkata"))
+        assertTrue(formatted.contains("[Kolkata Weather Forecast](https://weather.example/kolkata)"))
+        assertTrue(formatted.contains("29°C, partly cloudy"))
+        assertTrue(formatted.contains("**No Safe Link**"))
+        assertFalse(formatted.contains("javascript:"))
+
+        val emptyJson = SearchResult("obscure query", "DuckDuckGo", emptyList()).toJsonString()
+        assertEquals(
+            "No web search results found for \"obscure query\".",
+            formatToolResultFallback(listOf(ToolUse("web_search", "{}", emptyJson)))
+        )
+
+        val errFormatted = formatToolResultFallback(
+            listOf(ToolUse("web_search", "{}", "Error: Web search failed: timeout"))
+        )
+        assertTrue(errFormatted.contains("timeout"))
+        assertEquals("", formatToolResultFallback(listOf(ToolUse("web_search", "{}", "Error: cancelled"))))
+        assertEquals("", formatToolResultFallback(listOf(ToolUse("web_search", "{}", ToolUseRecorder.CALL_LIMIT_RESULT))))
+    }
 }

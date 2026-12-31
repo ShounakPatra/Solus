@@ -179,7 +179,18 @@ class RuntimeLeaseSafetyTest {
         failCleanup: Boolean,
         replacingClosedEngine: Boolean = false
     ) {
-        val model = files.newFile().apply { writeText("model protected while native handle exists") }
+        val model = files.newFile().apply {
+            val payload = "model protected while native handle exists".toByteArray()
+            payload[0] = 'G'.code.toByte()
+            payload[1] = 'G'.code.toByte()
+            payload[2] = 'U'.code.toByte()
+            payload[3] = 'F'.code.toByte()
+            payload[4] = 3
+            payload[5] = 0
+            payload[6] = 0
+            payload[7] = 0
+            writeBytes(payload)
+        }
         val lease = ModelArtifactStorage.leaseArtifact(model)
         set(manager, "activeModelLease", lease)
         if (replacingClosedEngine) {

@@ -15,6 +15,29 @@ object SessionCodec {
     const val CURRENT_VERSION = 2
     const val INTERRUPTED_ERROR_MESSAGE = "Generation was interrupted; retry available."
 
+    private val TRANSIENT_ASSISTANT_PLACEHOLDERS = setOf(
+        "Loading model…",
+        "Loading model...",
+        "Preparing input…",
+        "Preparing input...",
+        "Reading input…",
+        "Reading input...",
+        "Generating…",
+        "Generating...",
+        "Validating backend…",
+        "Validating backend...",
+        "Processing prompt…",
+        "Processing prompt...",
+        "Unloading chat model…",
+        "Generating 512×512 image…",
+        "…"
+    )
+
+    private fun stripTransientPlaceholder(text: String): String {
+        val cleaned = ModelOutputSanitizer.clean(text)
+        return if (cleaned.trim() in TRANSIENT_ASSISTANT_PLACEHOLDERS) "" else cleaned
+    }
+
     fun encodeChatSessions(sessions: List<ChatSession>, version: Int = CURRENT_VERSION): String {
         val root = JSONObject()
         root.put("version", version)
@@ -36,7 +59,7 @@ object SessionCodec {
             session.messages.forEach { msg ->
                 val mObj = JSONObject()
                 mObj.put("id", msg.id)
-                mObj.put("text", if (msg.isUser) msg.text else ModelOutputSanitizer.clean(msg.text))
+                mObj.put("text", if (msg.isUser) msg.text else stripTransientPlaceholder(msg.text))
                 mObj.put("isUser", msg.isUser)
                 if (msg.toolUses.isNotEmpty()) mObj.put("toolUses", com.shounak.localmeshai.ai.tools.ToolUseCodec.encode(msg.toolUses))
                 if (msg.ragPassages.isNotEmpty()) mObj.put("ragPassages", com.shounak.localmeshai.features.RagPassage.encode(msg.ragPassages))
@@ -191,7 +214,7 @@ object SessionCodec {
                 val id = mObj.optString("id").ifBlank { UUID.randomUUID().toString() }
                 val isUser = mObj.optBoolean("isUser", false)
                 val text = mObj.optString("text").orEmpty()
-                val cleanText = if (isUser) text else ModelOutputSanitizer.clean(text)
+                val cleanText = if (isUser) text else stripTransientPlaceholder(text)
 
                 val userMessageId = mObj.optString("userMessageId").takeIf { it.isNotBlank() }
                     ?: if (!isUser) lastUserMsgId else null
@@ -351,7 +374,7 @@ object SessionCodec {
             sObj.put("id", session.id)
             sObj.put("title", session.title)
             sObj.put("question", session.question)
-            sObj.put("answer", ModelOutputSanitizer.clean(session.answer))
+            sObj.put("answer", stripTransientPlaceholder(session.answer))
             sObj.put("updatedAt", session.updatedAt)
             sObj.put("imagePath", session.imagePath ?: "")
             sObj.put("audioPath", session.audioPath ?: "")
@@ -369,7 +392,7 @@ object SessionCodec {
             session.messages.forEach { msg ->
                 val mObj = JSONObject()
                 mObj.put("id", msg.id)
-                mObj.put("text", if (msg.isUser) msg.text else ModelOutputSanitizer.clean(msg.text))
+                mObj.put("text", if (msg.isUser) msg.text else stripTransientPlaceholder(msg.text))
                 mObj.put("isUser", msg.isUser)
                 if (msg.ragPassages.isNotEmpty()) mObj.put("ragPassages", com.shounak.localmeshai.features.RagPassage.encode(msg.ragPassages))
                 if (!msg.userMessageId.isNullOrBlank()) mObj.put("userMessageId", msg.userMessageId)
@@ -419,7 +442,7 @@ object SessionCodec {
             val item = array.getJSONObject(i)
             val sessionId = item.optString("id").ifBlank { UUID.randomUUID().toString() }
             val question = item.optString("question").orEmpty()
-            val answer = ModelOutputSanitizer.clean(item.optString("answer").orEmpty())
+            val answer = stripTransientPlaceholder(item.optString("answer").orEmpty())
             val title = item.optString("title").ifBlank { question.ifBlank { "Vision chat" } }
             val rawUpdatedAt = when {
                 item.has("updatedAt") -> item.optLong("updatedAt", 0L)
@@ -445,7 +468,7 @@ object SessionCodec {
                     val id = mObj.optString("id").ifBlank { UUID.randomUUID().toString() }
                     val isUser = mObj.optBoolean("isUser", false)
                     val text = mObj.optString("text").orEmpty()
-                    val cleanText = if (isUser) text else ModelOutputSanitizer.clean(text)
+                    val cleanText = if (isUser) text else stripTransientPlaceholder(text)
 
                     val userMessageId = mObj.optString("userMessageId").takeIf { it.isNotBlank() }
                         ?: if (!isUser) lastUserMsgId else null

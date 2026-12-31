@@ -27,9 +27,12 @@ data class AppSettingsData(
     val huggingFaceToken: String = "",
     val autoCheckUpdates: Boolean = true,
     val llamaBackendPreference: String = "AUTO",
+    val cpuThreadsOverride: Int = 0, // 0 = Auto (previous default)
+    val cpuBatchThreadsOverride: Int = 0, // 0 = Match decode / Auto
     val enableToolCalling: Boolean = false,
-    val warmupAfterLoading: Boolean = true,
-    val enabledToolSkills: Set<String> = setOf("calculator", "get_current_datetime", "search_documents", "use_skill"),
+    val warmupAfterLoading: Boolean = false,
+    val runModelsInBackground: Boolean = false,
+    val enabledToolSkills: Set<String> = emptySet(),
     val customToolSkills: String = "[]",
     val enableRag: Boolean = false,
     val enableVlmEnhancedRag: Boolean = true,
@@ -57,8 +60,6 @@ data class AppSettingsData(
     val ttsVoice: String = "F2", // "F2" (Female) or "M2" (Male)
     val ttsSpeed: Float = 1.0f, // 1.0x, 1.25x, 1.5x
     val enableVoiceLiveHighlight: Boolean = true,
-    // Automatic Chat Backup
-    val enableAutoChatBackup: Boolean = true,
     // Local OpenAI-Compatible API Server
     val localApiEnabled: Boolean = false,
     val localApiAllowLan: Boolean = false,
@@ -83,6 +84,11 @@ class AppSettings internal constructor(
     private val tokenStore: HuggingFaceTokenStore = HuggingFaceTokenStore(prefs)
 ) {
     constructor(context: Context) : this(context.applicationContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE))
+
+    private val braveKeyStore = EncryptedPrefStore(prefs, KEY_BRAVE_API_KEY_ENC, KEY_BRAVE_API_KEY, tokenStore.cipher)
+    private val tavilyKeyStore = EncryptedPrefStore(prefs, KEY_TAVILY_API_KEY_ENC, KEY_TAVILY_API_KEY, tokenStore.cipher)
+    private val localApiTokenStore = EncryptedPrefStore(prefs, KEY_LOCAL_API_BEARER_TOKEN_ENC, KEY_LOCAL_API_BEARER_TOKEN, tokenStore.cipher)
+    private val mcpEndpointsStore = EncryptedPrefStore(prefs, KEY_MCP_ENDPOINTS_JSON_ENC, KEY_MCP_ENDPOINTS_JSON, tokenStore.cipher)
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettingsData> = _settings.asStateFlow()
@@ -115,9 +121,18 @@ class AppSettings internal constructor(
             llamaBackendPreference = prefs.getString(KEY_LLAMA_BACKEND_PREF, "AUTO")?.let {
                 if (it.uppercase() in listOf("AUTO", "NPU", "CPU", "VULKAN")) it.uppercase() else "AUTO"
             } ?: "AUTO",
+            cpuThreadsOverride = prefs.getInt(KEY_CPU_THREADS_OVERRIDE, 0).let {
+                val maxCores = maxOf(1, Runtime.getRuntime().availableProcessors())
+                if (it <= 0) 0 else it.coerceIn(1, maxCores)
+            },
+            cpuBatchThreadsOverride = prefs.getInt(KEY_CPU_BATCH_THREADS_OVERRIDE, 0).let {
+                val maxCores = maxOf(1, Runtime.getRuntime().availableProcessors())
+                if (it <= 0) 0 else it.coerceIn(1, maxCores)
+            },
             enableToolCalling = prefs.getBoolean(KEY_ENABLE_TOOL_CALLING, false),
-            warmupAfterLoading = prefs.getBoolean("warmup_after_loading", true),
-            enabledToolSkills = prefs.getStringSet(KEY_TOOL_SKILLS, setOf("calculator", "get_current_datetime", "search_documents", "use_skill"))?.toSet().orEmpty(),
+            warmupAfterLoading = prefs.getBoolean("warmup_after_loading", false),
+            runModelsInBackground = prefs.getBoolean(KEY_RUN_MODELS_IN_BACKGROUND, false),
+            enabledToolSkills = prefs.getStringSet(KEY_TOOL_SKILLS, emptySet())?.toSet().orEmpty(),
             customToolSkills = prefs.getString(KEY_CUSTOM_SKILLS, "[]")?.takeIf {
                 runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it) }.isSuccess
             } ?: "[]",
@@ -134,8 +149,8 @@ class AppSettings internal constructor(
             selectedPersonaId = prefs.getString(KEY_SELECTED_PERSONA, "default") ?: "default",
             enableWebSearch = prefs.getBoolean(KEY_ENABLE_WEB_SEARCH, false),
             webSearchProvider = prefs.getString(KEY_WEB_SEARCH_PROVIDER, "DuckDuckGo") ?: "DuckDuckGo",
-            braveApiKey = prefs.getString(KEY_BRAVE_API_KEY, "") ?: "",
-            tavilyApiKey = prefs.getString(KEY_TAVILY_API_KEY, "") ?: "",
+            braveApiKey = braveKeyStore.read(),
+            tavilyApiKey = tavilyKeyStore.read(),
             defaultTemperature = prefs.getFloat(KEY_DEFAULT_TEMPERATURE, 0.7f),
             defaultTopP = prefs.getFloat(KEY_DEFAULT_TOP_P, 0.90f),
             defaultTopK = prefs.getInt(KEY_DEFAULT_TOP_K, 40),
@@ -145,7 +160,6 @@ class AppSettings internal constructor(
             ttsVoice = prefs.getString(KEY_TTS_VOICE, "F2") ?: "F2",
             ttsSpeed = prefs.getFloat(KEY_TTS_SPEED, 1.0f),
             enableVoiceLiveHighlight = prefs.getBoolean(KEY_ENABLE_VOICE_LIVE_HIGHLIGHT, true),
-            enableAutoChatBackup = prefs.getBoolean(KEY_ENABLE_AUTO_CHAT_BACKUP, true),
             localApiEnabled = prefs.getBoolean(KEY_LOCAL_API_ENABLED, false),
             localApiAllowLan = prefs.getBoolean(KEY_LOCAL_API_ALLOW_LAN, false),
             localApiPort = prefs.getInt(
@@ -155,13 +169,13 @@ class AppSettings internal constructor(
                 com.shounak.localmeshai.models.state.MIN_LOCAL_API_PORT,
                 com.shounak.localmeshai.models.state.MAX_LOCAL_API_PORT
             ),
-            localApiBearerToken = (prefs.getString(KEY_LOCAL_API_BEARER_TOKEN, "") ?: "").ifBlank {
+            localApiBearerToken = localApiTokenStore.read().ifBlank {
                 com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken().also { generated ->
-                    prefs.edit().putString(KEY_LOCAL_API_BEARER_TOKEN, generated).apply()
+                    runCatching { localApiTokenStore.write(generated) }
                 }
             },
             mcpEnabled = prefs.getBoolean(KEY_MCP_ENABLED, false),
-            mcpEndpointsJson = prefs.getString(KEY_MCP_ENDPOINTS_JSON, "[]")?.takeIf {
+            mcpEndpointsJson = mcpEndpointsStore.read("[]").takeIf {
                 runCatching { com.shounak.localmeshai.models.state.McpConfigCodec.decode(it) }.isSuccess
             } ?: "[]",
             approvedMcpTools = prefs.getStringSet(KEY_APPROVED_MCP_TOOLS, emptySet())?.toSet().orEmpty(),
@@ -174,7 +188,34 @@ class AppSettings internal constructor(
     }
 
     @Synchronized fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
-        val updated = transform(_settings.value).let {
+        val previous = _settings.value
+        val updated = transform(previous).let {
+            val normalizedSkills = if (it.enabledToolSkills == previous.enabledToolSkills) {
+                previous.enabledToolSkills
+            } else {
+                it.enabledToolSkills.toSet().takeIf { skills ->
+                    skills.size <= 64 && skills.all { id -> SKILL_ID_REGEX.matches(id) }
+                } ?: run {
+                    runCatching { android.util.Log.w("AppSettings", "Rejected invalid enabledToolSkills; preserving previous value") }
+                    previous.enabledToolSkills
+                }
+            }
+            val normalizedCustomSkills = if (it.customToolSkills == previous.customToolSkills) {
+                previous.customToolSkills
+            } else if (runCatching { com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(it.customToolSkills) }.isSuccess) {
+                it.customToolSkills
+            } else {
+                runCatching { android.util.Log.w("AppSettings", "Rejected malformed customToolSkills; preserving previous value") }
+                previous.customToolSkills
+            }
+            val normalizedMcp = if (it.mcpEndpointsJson == previous.mcpEndpointsJson) {
+                previous.mcpEndpointsJson
+            } else if (runCatching { com.shounak.localmeshai.models.state.McpConfigCodec.decode(it.mcpEndpointsJson) }.isSuccess) {
+                it.mcpEndpointsJson
+            } else {
+                runCatching { android.util.Log.w("AppSettings", "Rejected malformed mcpEndpointsJson; preserving previous value") }
+                previous.mcpEndpointsJson
+            }
             it.copy(
                 customTextColorArgb = it.customTextColorArgb?.let { argb -> argb or OPAQUE_ALPHA_MASK },
                 customColorSwatches = it.customColorSwatches
@@ -186,7 +227,9 @@ class AppSettings internal constructor(
                 chatBackgroundDim = normalizeChatBackgroundDim(it.chatBackgroundDim),
                 chatBackgroundBlurDp = normalizeChatBackgroundBlurDp(it.chatBackgroundBlurDp),
                 huggingFaceToken = it.huggingFaceToken.trim(),
-                enabledToolSkills = it.enabledToolSkills.toSet(),
+                enabledToolSkills = normalizedSkills,
+                customToolSkills = normalizedCustomSkills,
+                mcpEndpointsJson = normalizedMcp,
                 localApiPort = it.localApiPort.coerceIn(
                     com.shounak.localmeshai.models.state.MIN_LOCAL_API_PORT,
                     com.shounak.localmeshai.models.state.MAX_LOCAL_API_PORT
@@ -194,76 +237,79 @@ class AppSettings internal constructor(
                 localApiBearerToken = it.localApiBearerToken.trim().ifBlank {
                     com.shounak.localmeshai.models.state.LocalApiTokenGenerator.generateBearerToken()
                 },
-                approvedMcpTools = it.approvedMcpTools.toSet()
+                approvedMcpTools = it.approvedMcpTools.toSet(),
+                cpuThreadsOverride = if (it.cpuThreadsOverride <= 0) 0 else it.cpuThreadsOverride.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors())),
+                cpuBatchThreadsOverride = if (it.cpuBatchThreadsOverride <= 0) 0 else it.cpuBatchThreadsOverride.coerceIn(1, maxOf(1, Runtime.getRuntime().availableProcessors()))
             )
         }
-        require(updated.enabledToolSkills.size <= 64 && updated.enabledToolSkills.all { it.matches(Regex("[a-z][a-z0-9_]{0,63}")) }) { "Invalid skill IDs" }
-        com.shounak.localmeshai.ai.tools.CustomSkillCodec.decode(updated.customToolSkills)
-        com.shounak.localmeshai.models.state.McpConfigCodec.decode(updated.mcpEndpointsJson)
-        if (updated.huggingFaceToken != _settings.value.huggingFaceToken) tokenStore.write(updated.huggingFaceToken)
+        if (updated == previous) return
+        if (updated.huggingFaceToken != previous.huggingFaceToken) tokenStore.write(updated.huggingFaceToken)
+        if (updated.braveApiKey != previous.braveApiKey) runCatching { braveKeyStore.write(updated.braveApiKey) }
+        if (updated.tavilyApiKey != previous.tavilyApiKey) runCatching { tavilyKeyStore.write(updated.tavilyApiKey) }
+        if (updated.localApiBearerToken != previous.localApiBearerToken) runCatching { localApiTokenStore.write(updated.localApiBearerToken) }
+        if (updated.mcpEndpointsJson != previous.mcpEndpointsJson) runCatching { mcpEndpointsStore.write(updated.mcpEndpointsJson) }
         val editor = prefs.edit()
-            .putBoolean(KEY_DARK_MODE, updated.enableDarkMode)
-            .putBoolean(KEY_DYNAMIC_THEMES, updated.enableDynamicThemes)
-            .putString(KEY_CUSTOM_COLOR_SWATCHES, encodeColorSwatches(updated.customColorSwatches))
-            .putString(KEY_CHAT_BG_MODE, updated.chatBackgroundMode)
-            .putString(KEY_CHAT_BG_PATH, updated.chatBackgroundPath)
-            .putFloat(KEY_CHAT_BG_DIM, updated.chatBackgroundDim)
-            .putFloat(KEY_CHAT_BG_BLUR_DP, updated.chatBackgroundBlurDp)
-            .putBoolean(KEY_PAUSE_BG_ON_TYPING, updated.pauseBackgroundWhenTypingOrBusy)
-            .putBoolean(KEY_TELEMETRY_BAR, updated.enableTelemetryBar)
-            .putBoolean(KEY_THERMAL_GUARD, updated.showThermalGuard)
-            .putBoolean(KEY_RAM_GUARD, updated.showRamGuard)
-            .putBoolean(KEY_SUGGESTION_PILLS, updated.enableSuggestionPills)
-            .putBoolean(KEY_PERSONA_PRESETS, updated.enablePersonaPresets)
-            .putBoolean(KEY_SOLUS_BENCH, updated.enableSolusBench)
-            .putBoolean(KEY_AUTO_HIDE_BOTTOM_BAR, updated.enableAutoHideBottomBar)
-            .putInt(KEY_AUTO_UNLOAD_MINS, updated.autoUnloadMinutes)
-            .putBoolean(KEY_AUTO_CHECK_UPDATES, updated.autoCheckUpdates)
-            .putString(KEY_LLAMA_BACKEND_PREF, updated.llamaBackendPreference)
-            .putBoolean(KEY_ENABLE_TOOL_CALLING, updated.enableToolCalling)
-            .putBoolean("warmup_after_loading", updated.warmupAfterLoading)
-            .putStringSet(KEY_TOOL_SKILLS, updated.enabledToolSkills.toSet())
-            .putString(KEY_CUSTOM_SKILLS, updated.customToolSkills)
-            .putString(KEY_ENABLED_SKILL_PACKAGES, updated.enabledSkillPackages)
-            .putBoolean(KEY_ENABLE_RAG, updated.enableRag)
-            .putBoolean(KEY_ENABLE_VLM_ENHANCED_RAG, updated.enableVlmEnhancedRag)
-            .putInt(KEY_RAG_TOP_K, updated.ragTopK)
-            .putFloat(KEY_RAG_MIN_SIMILARITY, updated.ragMinSimilarity)
-            .putString(KEY_RAG_EMBEDDING_MODEL, updated.ragEmbeddingModel)
-            .putBoolean(KEY_EMBEDDING_PROMPT_SKIPPED, updated.embeddingModelPromptSkipped)
-            .putBoolean(KEY_ENABLE_PERSISTENT_MEMORY, updated.enablePersistentMemory)
-            .putBoolean(KEY_AUTO_EXTRACT_MEMORIES, updated.autoExtractMemories)
-            .putString(KEY_SELECTED_PERSONA, updated.selectedPersonaId)
-            .putBoolean(KEY_ENABLE_WEB_SEARCH, updated.enableWebSearch)
-            .putString(KEY_WEB_SEARCH_PROVIDER, updated.webSearchProvider)
-            .putString(KEY_BRAVE_API_KEY, updated.braveApiKey)
-            .putString(KEY_TAVILY_API_KEY, updated.tavilyApiKey)
-            .putFloat(KEY_DEFAULT_TEMPERATURE, updated.defaultTemperature)
-            .putFloat(KEY_DEFAULT_TOP_P, updated.defaultTopP)
-            .putInt(KEY_DEFAULT_TOP_K, updated.defaultTopK)
-            .putInt(KEY_DEFAULT_MAX_LENGTH, updated.defaultMaxLength)
-            .putInt(KEY_COMPACT_AUTOMATICALLY_AT, updated.compactAutomaticallyAt)
-            .putBoolean(KEY_READ_EVERY_ANSWER_ALOUD, updated.readEveryAnswerAloud)
-            .putString(KEY_TTS_VOICE, updated.ttsVoice)
-            .putFloat(KEY_TTS_SPEED, updated.ttsSpeed)
-            .putBoolean(KEY_ENABLE_VOICE_LIVE_HIGHLIGHT, updated.enableVoiceLiveHighlight)
-            .putBoolean(KEY_ENABLE_AUTO_CHAT_BACKUP, updated.enableAutoChatBackup)
-            .putBoolean(KEY_LOCAL_API_ENABLED, updated.localApiEnabled)
-            .putBoolean(KEY_LOCAL_API_ALLOW_LAN, updated.localApiAllowLan)
-            .putInt(KEY_LOCAL_API_PORT, updated.localApiPort)
-            .putString(KEY_LOCAL_API_BEARER_TOKEN, updated.localApiBearerToken)
-            .putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
-            .putString(KEY_MCP_ENDPOINTS_JSON, updated.mcpEndpointsJson)
-            .putStringSet(KEY_APPROVED_MCP_TOOLS, updated.approvedMcpTools.toSet())
-            .putBoolean(KEY_ASK_BEFORE_SENSITIVE_TOOLS, updated.askBeforeSensitiveTools)
-            .putBoolean(KEY_ENABLE_HARDWARE_TOOLS, updated.enableHardwareTools)
-            .putString(KEY_STARTER_PROFILE_ID, updated.starterProfileId.take(32))
-        if (updated.customTextColorArgb != null) {
-            editor.putInt(KEY_CUSTOM_TEXT_COLOR_ARGB, updated.customTextColorArgb)
-        } else {
-            editor.remove(KEY_CUSTOM_TEXT_COLOR_ARGB)
+        var dirty = false
+        if (updated.enableDarkMode != previous.enableDarkMode) { editor.putBoolean(KEY_DARK_MODE, updated.enableDarkMode); dirty = true }
+        if (updated.enableDynamicThemes != previous.enableDynamicThemes) { editor.putBoolean(KEY_DYNAMIC_THEMES, updated.enableDynamicThemes); dirty = true }
+        if (updated.customColorSwatches != previous.customColorSwatches) { editor.putString(KEY_CUSTOM_COLOR_SWATCHES, encodeColorSwatches(updated.customColorSwatches)); dirty = true }
+        if (updated.chatBackgroundMode != previous.chatBackgroundMode) { editor.putString(KEY_CHAT_BG_MODE, updated.chatBackgroundMode); dirty = true }
+        if (updated.chatBackgroundPath != previous.chatBackgroundPath) { editor.putString(KEY_CHAT_BG_PATH, updated.chatBackgroundPath); dirty = true }
+        if (updated.chatBackgroundDim != previous.chatBackgroundDim) { editor.putFloat(KEY_CHAT_BG_DIM, updated.chatBackgroundDim); dirty = true }
+        if (updated.chatBackgroundBlurDp != previous.chatBackgroundBlurDp) { editor.putFloat(KEY_CHAT_BG_BLUR_DP, updated.chatBackgroundBlurDp); dirty = true }
+        if (updated.pauseBackgroundWhenTypingOrBusy != previous.pauseBackgroundWhenTypingOrBusy) { editor.putBoolean(KEY_PAUSE_BG_ON_TYPING, updated.pauseBackgroundWhenTypingOrBusy); dirty = true }
+        if (updated.enableTelemetryBar != previous.enableTelemetryBar) { editor.putBoolean(KEY_TELEMETRY_BAR, updated.enableTelemetryBar); dirty = true }
+        if (updated.showThermalGuard != previous.showThermalGuard) { editor.putBoolean(KEY_THERMAL_GUARD, updated.showThermalGuard); dirty = true }
+        if (updated.showRamGuard != previous.showRamGuard) { editor.putBoolean(KEY_RAM_GUARD, updated.showRamGuard); dirty = true }
+        if (updated.enableSuggestionPills != previous.enableSuggestionPills) { editor.putBoolean(KEY_SUGGESTION_PILLS, updated.enableSuggestionPills); dirty = true }
+        if (updated.enablePersonaPresets != previous.enablePersonaPresets) { editor.putBoolean(KEY_PERSONA_PRESETS, updated.enablePersonaPresets); dirty = true }
+        if (updated.enableSolusBench != previous.enableSolusBench) { editor.putBoolean(KEY_SOLUS_BENCH, updated.enableSolusBench); dirty = true }
+        if (updated.enableAutoHideBottomBar != previous.enableAutoHideBottomBar) { editor.putBoolean(KEY_AUTO_HIDE_BOTTOM_BAR, updated.enableAutoHideBottomBar); dirty = true }
+        if (updated.autoUnloadMinutes != previous.autoUnloadMinutes) { editor.putInt(KEY_AUTO_UNLOAD_MINS, updated.autoUnloadMinutes); dirty = true }
+        if (updated.autoCheckUpdates != previous.autoCheckUpdates) { editor.putBoolean(KEY_AUTO_CHECK_UPDATES, updated.autoCheckUpdates); dirty = true }
+        if (updated.llamaBackendPreference != previous.llamaBackendPreference) { editor.putString(KEY_LLAMA_BACKEND_PREF, updated.llamaBackendPreference); dirty = true }
+        if (updated.cpuThreadsOverride != previous.cpuThreadsOverride) { editor.putInt(KEY_CPU_THREADS_OVERRIDE, updated.cpuThreadsOverride); dirty = true }
+        if (updated.cpuBatchThreadsOverride != previous.cpuBatchThreadsOverride) { editor.putInt(KEY_CPU_BATCH_THREADS_OVERRIDE, updated.cpuBatchThreadsOverride); dirty = true }
+        if (updated.enableToolCalling != previous.enableToolCalling) { editor.putBoolean(KEY_ENABLE_TOOL_CALLING, updated.enableToolCalling); dirty = true }
+        if (updated.warmupAfterLoading != previous.warmupAfterLoading) { editor.putBoolean("warmup_after_loading", updated.warmupAfterLoading); dirty = true }
+        if (updated.runModelsInBackground != previous.runModelsInBackground) { editor.putBoolean(KEY_RUN_MODELS_IN_BACKGROUND, updated.runModelsInBackground); dirty = true }
+        if (updated.enabledToolSkills != previous.enabledToolSkills) { editor.putStringSet(KEY_TOOL_SKILLS, updated.enabledToolSkills.toSet()); dirty = true }
+        if (updated.customToolSkills != previous.customToolSkills) { editor.putString(KEY_CUSTOM_SKILLS, updated.customToolSkills); dirty = true }
+        if (updated.enabledSkillPackages != previous.enabledSkillPackages) { editor.putString(KEY_ENABLED_SKILL_PACKAGES, updated.enabledSkillPackages); dirty = true }
+        if (updated.askBeforeSensitiveTools != previous.askBeforeSensitiveTools) { editor.putBoolean(KEY_ASK_BEFORE_SENSITIVE_TOOLS, updated.askBeforeSensitiveTools); dirty = true }
+        if (updated.enableHardwareTools != previous.enableHardwareTools) { editor.putBoolean(KEY_ENABLE_HARDWARE_TOOLS, updated.enableHardwareTools); dirty = true }
+        if (updated.starterProfileId != previous.starterProfileId) { editor.putString(KEY_STARTER_PROFILE_ID, updated.starterProfileId.take(32)); dirty = true }
+        if (updated.enableRag != previous.enableRag) { editor.putBoolean(KEY_ENABLE_RAG, updated.enableRag); dirty = true }
+        if (updated.enableVlmEnhancedRag != previous.enableVlmEnhancedRag) { editor.putBoolean(KEY_ENABLE_VLM_ENHANCED_RAG, updated.enableVlmEnhancedRag); dirty = true }
+        if (updated.ragTopK != previous.ragTopK) { editor.putInt(KEY_RAG_TOP_K, updated.ragTopK); dirty = true }
+        if (updated.ragMinSimilarity != previous.ragMinSimilarity) { editor.putFloat(KEY_RAG_MIN_SIMILARITY, updated.ragMinSimilarity); dirty = true }
+        if (updated.ragEmbeddingModel != previous.ragEmbeddingModel) { editor.putString(KEY_RAG_EMBEDDING_MODEL, updated.ragEmbeddingModel); dirty = true }
+        if (updated.embeddingModelPromptSkipped != previous.embeddingModelPromptSkipped) { editor.putBoolean(KEY_EMBEDDING_PROMPT_SKIPPED, updated.embeddingModelPromptSkipped); dirty = true }
+        if (updated.enablePersistentMemory != previous.enablePersistentMemory) { editor.putBoolean(KEY_ENABLE_PERSISTENT_MEMORY, updated.enablePersistentMemory); dirty = true }
+        if (updated.autoExtractMemories != previous.autoExtractMemories) { editor.putBoolean(KEY_AUTO_EXTRACT_MEMORIES, updated.autoExtractMemories); dirty = true }
+        if (updated.selectedPersonaId != previous.selectedPersonaId) { editor.putString(KEY_SELECTED_PERSONA, updated.selectedPersonaId); dirty = true }
+        if (updated.enableWebSearch != previous.enableWebSearch) { editor.putBoolean(KEY_ENABLE_WEB_SEARCH, updated.enableWebSearch); dirty = true }
+        if (updated.webSearchProvider != previous.webSearchProvider) { editor.putString(KEY_WEB_SEARCH_PROVIDER, updated.webSearchProvider); dirty = true }
+        if (updated.defaultTemperature != previous.defaultTemperature) { editor.putFloat(KEY_DEFAULT_TEMPERATURE, updated.defaultTemperature); dirty = true }
+        if (updated.defaultTopP != previous.defaultTopP) { editor.putFloat(KEY_DEFAULT_TOP_P, updated.defaultTopP); dirty = true }
+        if (updated.defaultTopK != previous.defaultTopK) { editor.putInt(KEY_DEFAULT_TOP_K, updated.defaultTopK); dirty = true }
+        if (updated.defaultMaxLength != previous.defaultMaxLength) { editor.putInt(KEY_DEFAULT_MAX_LENGTH, updated.defaultMaxLength); dirty = true }
+        if (updated.compactAutomaticallyAt != previous.compactAutomaticallyAt) { editor.putInt(KEY_COMPACT_AUTOMATICALLY_AT, updated.compactAutomaticallyAt); dirty = true }
+        if (updated.readEveryAnswerAloud != previous.readEveryAnswerAloud) { editor.putBoolean(KEY_READ_EVERY_ANSWER_ALOUD, updated.readEveryAnswerAloud); dirty = true }
+        if (updated.ttsVoice != previous.ttsVoice) { editor.putString(KEY_TTS_VOICE, updated.ttsVoice); dirty = true }
+        if (updated.ttsSpeed != previous.ttsSpeed) { editor.putFloat(KEY_TTS_SPEED, updated.ttsSpeed); dirty = true }
+        if (updated.enableVoiceLiveHighlight != previous.enableVoiceLiveHighlight) { editor.putBoolean(KEY_ENABLE_VOICE_LIVE_HIGHLIGHT, updated.enableVoiceLiveHighlight); dirty = true }
+        if (updated.localApiEnabled != previous.localApiEnabled) { editor.putBoolean(KEY_LOCAL_API_ENABLED, updated.localApiEnabled); dirty = true }
+        if (updated.localApiAllowLan != previous.localApiAllowLan) { editor.putBoolean(KEY_LOCAL_API_ALLOW_LAN, updated.localApiAllowLan); dirty = true }
+        if (updated.localApiPort != previous.localApiPort) { editor.putInt(KEY_LOCAL_API_PORT, updated.localApiPort); dirty = true }
+        if (updated.mcpEnabled != previous.mcpEnabled) { editor.putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled); dirty = true }
+        if (updated.approvedMcpTools != previous.approvedMcpTools) { editor.putStringSet(KEY_APPROVED_MCP_TOOLS, updated.approvedMcpTools.toSet()); dirty = true }
+        if (updated.customTextColorArgb != previous.customTextColorArgb) {
+            if (updated.customTextColorArgb != null) editor.putInt(KEY_CUSTOM_TEXT_COLOR_ARGB, updated.customTextColorArgb)
+            else editor.remove(KEY_CUSTOM_TEXT_COLOR_ARGB)
+            dirty = true
         }
-        editor.apply()
+        if (dirty) editor.apply()
         _settings.value = updated
     }
 
@@ -371,7 +417,10 @@ class AppSettings internal constructor(
         internal const val KEY_AUTO_UNLOAD_MINS = "auto_unload_minutes"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LLAMA_BACKEND_PREF = "llama_backend_pref"
+        internal const val KEY_CPU_THREADS_OVERRIDE = "cpu_threads_override"
+        internal const val KEY_CPU_BATCH_THREADS_OVERRIDE = "cpu_batch_threads_override"
         private const val KEY_ENABLE_TOOL_CALLING = "enable_tool_calling"
+        private const val KEY_RUN_MODELS_IN_BACKGROUND = "run_models_in_background"
         private const val KEY_TOOL_SKILLS = "enabled_tool_skills"
         private const val KEY_CUSTOM_SKILLS = "custom_tool_skills"
         private const val KEY_ENABLED_SKILL_PACKAGES = "enabled_skill_packages"
@@ -397,13 +446,16 @@ class AppSettings internal constructor(
         private const val KEY_TTS_VOICE = "tts_voice"
         private const val KEY_TTS_SPEED = "tts_speed"
         private const val KEY_ENABLE_VOICE_LIVE_HIGHLIGHT = "enable_voice_live_highlight"
-        private const val KEY_ENABLE_AUTO_CHAT_BACKUP = "enable_auto_chat_backup"
         private const val KEY_LOCAL_API_ENABLED = "local_api_enabled"
         private const val KEY_LOCAL_API_ALLOW_LAN = "local_api_allow_lan"
         private const val KEY_LOCAL_API_PORT = "local_api_port"
         private const val KEY_LOCAL_API_BEARER_TOKEN = "local_api_bearer_token"
+        private const val KEY_LOCAL_API_BEARER_TOKEN_ENC = "local_api_bearer_token_encrypted_v1"
+        private const val KEY_BRAVE_API_KEY_ENC = "brave_api_key_encrypted_v1"
+        private const val KEY_TAVILY_API_KEY_ENC = "tavily_api_key_encrypted_v1"
         private const val KEY_MCP_ENABLED = "mcp_enabled"
         private const val KEY_MCP_ENDPOINTS_JSON = "mcp_endpoints_json"
+        private const val KEY_MCP_ENDPOINTS_JSON_ENC = "mcp_endpoints_json_encrypted_v1"
         private const val KEY_APPROVED_MCP_TOOLS = "approved_mcp_tools"
         private const val KEY_ASK_BEFORE_SENSITIVE_TOOLS = "ask_before_sensitive_tools"
         private const val KEY_ENABLE_HARDWARE_TOOLS = "enable_hardware_tools"
@@ -414,6 +466,7 @@ class AppSettings internal constructor(
         const val DEFAULT_TOP_K = 40
         const val DEFAULT_MAX_LENGTH = 0
         const val DEFAULT_AUTO_UNLOAD_MINUTES = 5
+        private val SKILL_ID_REGEX = Regex("[a-z][a-z0-9_]{0,63}")
 
         @Volatile
         private var INSTANCE: AppSettings? = null

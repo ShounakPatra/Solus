@@ -48,7 +48,22 @@ data class RepoFile(
             val lower = fileName.lowercase(Locale.ROOT)
             return lower.contains("mmproj") || lower.contains("projector")
         }
+
+    /** True for non-standalone adapter/helper GGUFs (LoRA, QLoRA, DoRA, imatrix, ControlNet, etc.). */
+    val isAdapterOrHelper: Boolean
+        get() {
+            if (!isGguf) return false
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val lowerPath = path.lowercase(Locale.ROOT)
+            return ADAPTER_HELPER_REGEX.containsMatchIn(lowerName) ||
+                ADAPTER_PATH_REGEX.containsMatchIn(lowerPath)
+        }
 }
+
+private val ADAPTER_HELPER_REGEX =
+    Regex("""(?:^|[\-_\.\s])(?:lora|qlora|dora|loha|lokr|adapter|imatrix|controlnet|draft)(?:$|[\-_\.\s])""")
+private val ADAPTER_PATH_REGEX =
+    Regex("""/(?:lora|loras|adapter|adapters|controlnet|imatrix)/""")
 
 enum class HfInputKind {
     REPOSITORY,
@@ -63,6 +78,31 @@ data class ParsedHfInput(
     val kind: HfInputKind = HfInputKind.REPOSITORY
 )
 
+enum class HfSearchSort(val label: String, val apiValue: String?) {
+    Relevance("Relevance", null),
+    Downloads("Downloads", "downloads"),
+    Likes("Likes", "likes"),
+    Recent("Recent", "lastModified")
+}
+
+data class HfSearchResult(
+    val repoId: String,
+    val author: String,
+    val modelName: String,
+    val pipelineTag: String? = null,
+    val tags: List<String> = emptyList(),
+    val downloads: Long = 0L,
+    val likes: Long = 0L,
+    val lastModified: String? = null,
+    val isVision: Boolean = false,
+    val isAudio: Boolean = false,
+    val isSpeech: Boolean = false,
+    val isTextToSpeech: Boolean = false,
+    val isTextToImage: Boolean = false
+) {
+    val isMultimodal: Boolean get() = !isTextToImage && !isSpeech && isVision && isAudio
+}
+
 data class ModelVariant(
     val name: String,
     val mainFiles: List<RepoFile>,
@@ -71,12 +111,24 @@ data class ModelVariant(
     val isSplit: Boolean = false,
     val totalSizeBytes: Long = 0L,
     val companionFiles: List<RepoFile> = emptyList(),
-    val isImageDiffusion: Boolean = false
+    val isImageDiffusion: Boolean = false,
+    val supportsVisionByRepo: Boolean = false,
+    val supportsAudioByRepo: Boolean = false,
+    val isSpeechModel: Boolean = false,
+    val isTextToSpeechModel: Boolean = false
 ) {
     val downloadFiles: List<RepoFile> get() = (mainFiles + companionFiles).distinctBy { it.path }
     val format: ModelFormat get() = mainFiles.firstOrNull()?.format ?: ModelFormat.GGUF
+    val hasVisionCapability: Boolean
+        get() = !isImageDiffusion && !isSpeechModel && (projectorFile != null || availableProjectors.isNotEmpty() || supportsVisionByRepo)
+    val hasAudioCapability: Boolean
+        get() = !isImageDiffusion && (supportsAudioByRepo || isSpeechModel)
+    val hasMultimodalCapability: Boolean
+        get() = !isImageDiffusion && !isSpeechModel && hasVisionCapability && hasAudioCapability
     val backendDisplayLabel: String get() = when {
         isImageDiffusion && format == ModelFormat.GGUF -> "Image • stable-diffusion.cpp GGUF"
+        isTextToSpeechModel -> "Speech (TTS) • ${format.name}"
+        isSpeechModel -> "Speech (STT) • ${format.name}"
         format == ModelFormat.GGUF -> "Text • llama.cpp GGUF"
         else -> format.backendLabel
     }
@@ -89,11 +141,46 @@ data class ResolvedRepoInfo(
     val files: List<RepoFile>,
     val selectedFile: String? = null,
     val pipelineTag: String? = null,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val downloads: Long = 0L,
+    val likes: Long = 0L,
+    val lastModified: String? = null
 ) {
+    val author: String get() = repoId.substringBefore('/', "")
+    val modelName: String get() = repoId.substringAfter('/', repoId)
     val isTextToImage: Boolean
         get() = pipelineTag.equals("text-to-image", ignoreCase = true) ||
             tags.any { it.equals("text-to-image", ignoreCase = true) }
+    val isTextToSpeech: Boolean
+        get() = !isTextToImage && HuggingFaceModelResolver.detectIsTextToSpeech(
+            pipelineTag = pipelineTag,
+            tags = tags,
+            repoId = repoId
+        )
+    val isSpeechRecognition: Boolean
+        get() = !isTextToImage && HuggingFaceModelResolver.detectIsSpeechRecognition(
+            pipelineTag = pipelineTag,
+            tags = tags,
+            repoId = repoId
+        )
+    val isSpeech: Boolean
+        get() = !isTextToImage && (isSpeechRecognition || isTextToSpeech)
+    val isVision: Boolean
+        get() = !isTextToImage && !isSpeech && HuggingFaceModelResolver.detectIsVision(
+            pipelineTag = pipelineTag,
+            tags = tags,
+            repoId = repoId,
+            files = files
+        )
+    val isAudio: Boolean
+        get() = !isTextToImage && HuggingFaceModelResolver.detectIsAudio(
+            pipelineTag = pipelineTag,
+            tags = tags,
+            repoId = repoId,
+            files = files
+        )
+    val isMultimodal: Boolean
+        get() = !isTextToImage && !isSpeech && isVision && isAudio
 }
 
 data class ResolvedVariantsSelection(
@@ -103,6 +190,319 @@ data class ResolvedVariantsSelection(
 
 object HuggingFaceModelResolver {
     private const val HF_HOST = "huggingface.co"
+
+    private val VISION_PIPELINE_TAGS = setOf(
+        "image-text-to-text",
+        "image-to-text",
+        "visual-question-answering",
+        "any-to-any",
+        "multimodal"
+    )
+    private val VISION_KEYWORDS = listOf(
+        "vision", "vlm", "multimodal", "image-text-to-text", "image-to-text",
+        "gemma-4", "gemma4", "gemma-3n", "gemma3n",
+        "qwen2-vl", "qwen2_vl", "qwen2.5-vl", "qwen2_5_vl", "qwen3-vl", "qwen3_vl",
+        "qwen2.5-omni", "qwen2_5_omni", "qwen3-omni", "qwen3_omni",
+        "qwen3.5", "qwen3_5", "llava", "internvl", "smolvlm", "pixtral",
+        "paligemma", "minicpm-v", "minicpm-o", "moondream", "idefics", "molmo",
+        "florence", "phi-3-vision", "phi-4-multimodal", "phi4-multimodal",
+        "llama-3.2-11b-vision", "llama-3.2-90b-vision", "aya-vision",
+        "mistral-small-3.1", "glm-4v", "cogvlm", "deepseek-vl", "kimi-vl",
+        "ovis", "janus", "muse-glimmer", "nemochonk"
+    )
+    private val SPEECH_STT_PIPELINE_TAGS = setOf(
+        "automatic-speech-recognition",
+        "speech-recognition",
+        "voice-activity-detection"
+    )
+    private val SPEECH_STT_KEYWORDS = listOf(
+        "automatic-speech-recognition", "speech-recognition", "speech-to-text",
+        "whisper", "faster-whisper", "distil-whisper", "moonshine", "parakeet",
+        "sensevoice", "wav2vec", "hubert", "canary", "seamless-m4t", "vosk",
+        "silero-vad", "whisper-tiny", "whisper-base", "whisper-small", "whisper-medium", "whisper-large"
+    )
+    private val SPEECH_TTS_PIPELINE_TAGS = setOf(
+        "text-to-speech",
+        "text-to-audio"
+    )
+    private val SPEECH_TTS_KEYWORDS = listOf(
+        "text-to-speech", "text-to-audio", "voice-cloning",
+        "tinyvoca", "kokoro", "piper", "xtts", "chatterbox", "orpheus",
+        "sesame-csm", "csm-1b", "cosyvoice", "f5-tts", "fish-speech",
+        "parler-tts", "melotts", "supertonic", "kitten-tts", "kittentts",
+        "spark-tts", "zonos", "outetts", "vibevoice"
+    )
+    private val SPEECH_TOKEN_REGEX = Regex("""(^|[^a-z0-9])(tts|stt|asr)([^a-z0-9]|$)""")
+    private val AUDIO_PIPELINE_TAGS = setOf(
+        "audio-text-to-text",
+        "any-to-any",
+        "automatic-speech-recognition",
+        "audio-to-audio",
+        "audio-classification",
+        "text-to-speech",
+        "text-to-audio"
+    )
+    private val AUDIO_KEYWORDS = listOf(
+        "audio-text-to-text", "any-to-any", "automatic-speech-recognition",
+        "text-to-speech", "text-to-audio",
+        "gemma-4", "gemma4", "gemma-3n", "gemma3n",
+        "qwen2.5-omni", "qwen2_5_omni", "qwen3-omni", "qwen3_omni",
+        "qwen2-audio", "qwen2_audio", "phi-4-multimodal", "phi4-multimodal",
+        "minicpm-o", "ultravox", "voxtral", "speech-to-text", "whisper", "omni"
+    )
+    private val AUDIO_FILE_KEYWORDS = listOf(
+        "audio_encoder", "audio-encoder", "audio_tower", "audio-tower", "conformer"
+    )
+
+    fun detectIsTextToSpeech(
+        pipelineTag: String? = null,
+        tags: List<String> = emptyList(),
+        repoId: String = ""
+    ): Boolean {
+        if (pipelineTag.equals("text-to-image", ignoreCase = true) ||
+            tags.any { it.equals("text-to-image", ignoreCase = true) }
+        ) return false
+        val normPipeline = pipelineTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normPipeline in SPEECH_TTS_PIPELINE_TAGS) return true
+        if (tags.any { it.trim().lowercase(Locale.ROOT) in SPEECH_TTS_PIPELINE_TAGS }) return true
+        val lowerRepo = repoId.lowercase(Locale.ROOT)
+        if (SPEECH_TTS_KEYWORDS.any { kw ->
+                tags.any { it.lowercase(Locale.ROOT).contains(kw) } || lowerRepo.contains(kw)
+            }
+        ) return true
+        if (SPEECH_TOKEN_REGEX.containsMatchIn(lowerRepo) &&
+            (lowerRepo.contains("tts") || tags.any { it.equals("tts", ignoreCase = true) })
+        ) return true
+        if (tags.any { it.equals("tts", ignoreCase = true) }) return true
+        return false
+    }
+
+    fun detectIsSpeechRecognition(
+        pipelineTag: String? = null,
+        tags: List<String> = emptyList(),
+        repoId: String = ""
+    ): Boolean {
+        if (pipelineTag.equals("text-to-image", ignoreCase = true) ||
+            tags.any { it.equals("text-to-image", ignoreCase = true) }
+        ) return false
+        val normPipeline = pipelineTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normPipeline in SPEECH_STT_PIPELINE_TAGS) return true
+        if (tags.any { it.trim().lowercase(Locale.ROOT) in SPEECH_STT_PIPELINE_TAGS }) return true
+        val lowerRepo = repoId.lowercase(Locale.ROOT)
+        if (SPEECH_STT_KEYWORDS.any { kw ->
+                tags.any { it.lowercase(Locale.ROOT).contains(kw) } || lowerRepo.contains(kw)
+            }
+        ) return true
+        if (tags.any { it.equals("asr", ignoreCase = true) || it.equals("stt", ignoreCase = true) }) return true
+        if (SPEECH_TOKEN_REGEX.findAll(lowerRepo).any { it.groupValues[2] in setOf("asr", "stt") }) return true
+        return false
+    }
+
+    fun detectIsSpeech(
+        pipelineTag: String? = null,
+        tags: List<String> = emptyList(),
+        repoId: String = ""
+    ): Boolean = detectIsSpeechRecognition(pipelineTag, tags, repoId) ||
+        detectIsTextToSpeech(pipelineTag, tags, repoId)
+
+    fun detectIsVision(
+        pipelineTag: String? = null,
+        tags: List<String> = emptyList(),
+        repoId: String = "",
+        files: List<RepoFile> = emptyList()
+    ): Boolean {
+        if (pipelineTag.equals("text-to-image", ignoreCase = true) ||
+            tags.any { it.equals("text-to-image", ignoreCase = true) }
+        ) return false
+        if (files.any { it.isProjector }) return true
+        val normPipeline = pipelineTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normPipeline in VISION_PIPELINE_TAGS) return true
+        if (tags.any { it.trim().lowercase(Locale.ROOT) in VISION_PIPELINE_TAGS }) return true
+        val lowerRepo = repoId.lowercase(Locale.ROOT)
+        if (VISION_KEYWORDS.any { kw ->
+                tags.any { it.lowercase(Locale.ROOT).contains(kw) } || lowerRepo.contains(kw)
+            }
+        ) return true
+        return false
+    }
+
+    fun detectIsAudio(
+        pipelineTag: String? = null,
+        tags: List<String> = emptyList(),
+        repoId: String = "",
+        files: List<RepoFile> = emptyList()
+    ): Boolean {
+        if (pipelineTag.equals("text-to-image", ignoreCase = true) ||
+            tags.any { it.equals("text-to-image", ignoreCase = true) }
+        ) return false
+        if (detectIsSpeech(pipelineTag, tags, repoId)) return true
+        val normPipeline = pipelineTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (normPipeline in AUDIO_PIPELINE_TAGS) return true
+        if (tags.any { it.trim().lowercase(Locale.ROOT) in AUDIO_PIPELINE_TAGS }) return true
+        val lowerRepo = repoId.lowercase(Locale.ROOT)
+        if (AUDIO_KEYWORDS.any { kw ->
+                tags.any { it.lowercase(Locale.ROOT).contains(kw) } || lowerRepo.contains(kw)
+            }
+        ) return true
+        if (files.any { file ->
+                val lowerName = file.fileName.lowercase(Locale.ROOT)
+                AUDIO_FILE_KEYWORDS.any { lowerName.contains(it) }
+            }
+        ) return true
+        return false
+    }
+
+    fun formatCompactCount(value: Long): String {
+        val abs = value.coerceAtLeast(0L)
+        return when {
+            abs >= 1_000_000L -> String.format(Locale.US, "%.2fm", abs / 1_000_000.0).replace(".00m", "m")
+            abs >= 1_000L -> String.format(Locale.US, "%.2fk", abs / 1_000.0).replace(".00k", "k")
+            else -> abs.toString()
+        }
+    }
+
+    fun formatRelativeAge(isoTimestamp: String?): String? {
+        if (isoTimestamp.isNullOrBlank()) return null
+        val epochMs = runCatching { java.time.Instant.parse(isoTimestamp).toEpochMilli() }.getOrNull() ?: return null
+        val diffSec = ((System.currentTimeMillis() - epochMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "just now"
+            diffSec < 3600L -> "${diffSec / 60L} min ago"
+            diffSec < 86_400L -> {
+                val h = diffSec / 3600L
+                if (h == 1L) "1 hour ago" else "$h hours ago"
+            }
+            diffSec < 604_800L -> {
+                val d = diffSec / 86_400L
+                if (d == 1L) "1 day ago" else "$d days ago"
+            }
+            diffSec < 2_592_000L -> {
+                val w = diffSec / 604_800L
+                if (w == 1L) "1 week ago" else "$w weeks ago"
+            }
+            diffSec < 31_536_000L -> {
+                val m = diffSec / 2_592_000L
+                if (m == 1L) "1 month ago" else "$m months ago"
+            }
+            else -> {
+                val y = diffSec / 31_536_000L
+                if (y == 1L) "1 year ago" else "$y years ago"
+            }
+        }
+    }
+
+    /**
+     * Searches public Hugging Face model repositories by name/keyword (and optional author/sort),
+     * automatically tagging each result as vision or text based on pipeline tag, tags, and name.
+     */
+    suspend fun searchRepositories(
+        query: String,
+        author: String? = null,
+        sort: HfSearchSort = HfSearchSort.Relevance,
+        limit: Int = 25,
+        token: String? = null
+    ): Result<List<HfSearchResult>> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        val cleanAuthor = author?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanQuery.isBlank() && cleanAuthor == null) {
+            return@withContext Result.success(emptyList())
+        }
+        val client = ModelDownloadUrlPolicy.configureClient(baseHttpClient.newBuilder()) { token }.build()
+        val urlBuilder = HttpUrl.Builder()
+            .scheme("https")
+            .host(HF_HOST)
+            .addPathSegment("api")
+            .addPathSegment("models")
+            .addQueryParameter("limit", limit.coerceIn(1, 50).toString())
+            .addQueryParameter("full", "true")
+        if (cleanQuery.isNotBlank()) urlBuilder.addQueryParameter("search", cleanQuery)
+        if (cleanAuthor != null) urlBuilder.addQueryParameter("author", cleanAuthor)
+        sort.apiValue?.let { apiSort ->
+            urlBuilder.addQueryParameter("sort", apiSort)
+            urlBuilder.addQueryParameter("direction", "-1")
+        }
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Accept", "application/json")
+            .header("User-Agent", "Solus/1.0 Android")
+            .build()
+        val response = try {
+            client.newCall(request).execute()
+        } catch (e: IOException) {
+            return@withContext Result.failure(
+                IOException(NetworkUtils.friendlyErrorMessage(e, target = "Hugging Face"), e)
+            )
+        }
+        val code = response.code
+        val body = response.body.string()
+        response.close()
+        if (code !in 200..299) {
+            return@withContext Result.failure(
+                IOException("Hugging Face search returned HTTP $code: ${body.take(180)}")
+            )
+        }
+        val parsed = try {
+            val arr = JSONArray(body)
+            val list = mutableListOf<HfSearchResult>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val repoId = obj.optString("id", obj.optString("modelId", "")).trim()
+                if (repoId.isBlank() || !repoId.contains('/')) continue
+                val pipelineTag = obj.optString("pipeline_tag", "").trim().ifBlank { null }
+                val tags = mutableListOf<String>()
+                val tagsArr = obj.optJSONArray("tags")
+                if (tagsArr != null) {
+                    for (t in 0 until tagsArr.length()) {
+                        val v = tagsArr.optString(t, "").trim()
+                        if (v.isNotBlank()) tags.add(v)
+                    }
+                }
+                val isTextToImage = pipelineTag.equals("text-to-image", ignoreCase = true) ||
+                    tags.any { it.equals("text-to-image", ignoreCase = true) }
+                val isTextToSpeech = !isTextToImage && detectIsTextToSpeech(
+                    pipelineTag = pipelineTag,
+                    tags = tags,
+                    repoId = repoId
+                )
+                val isSpeech = !isTextToImage && (isTextToSpeech || detectIsSpeechRecognition(
+                    pipelineTag = pipelineTag,
+                    tags = tags,
+                    repoId = repoId
+                ))
+                val isVision = !isTextToImage && !isSpeech && detectIsVision(
+                    pipelineTag = pipelineTag,
+                    tags = tags,
+                    repoId = repoId
+                )
+                val isAudio = !isTextToImage && (isSpeech || detectIsAudio(
+                    pipelineTag = pipelineTag,
+                    tags = tags,
+                    repoId = repoId
+                ))
+                list.add(
+                    HfSearchResult(
+                        repoId = repoId,
+                        author = repoId.substringBefore('/'),
+                        modelName = repoId.substringAfter('/'),
+                        pipelineTag = pipelineTag,
+                        tags = tags,
+                        downloads = obj.optLong("downloads", 0L),
+                        likes = obj.optLong("likes", 0L),
+                        lastModified = obj.optString("lastModified", "").trim().ifBlank { null },
+                        isVision = isVision,
+                        isAudio = isAudio,
+                        isSpeech = isSpeech,
+                        isTextToSpeech = isTextToSpeech,
+                        isTextToImage = isTextToImage
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            return@withContext Result.failure(IOException("Failed to parse Hugging Face search results: ${e.message}", e))
+        }
+        Result.success(parsed)
+    }
 
     private val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -242,7 +642,9 @@ object HuggingFaceModelResolver {
         val modelResponse = try {
             client.newCall(modelRequest).execute()
         } catch (e: IOException) {
-            return@withContext Result.failure(IOException("Failed to connect to Hugging Face API: ${e.message}", e))
+            return@withContext Result.failure(
+                IOException(NetworkUtils.friendlyErrorMessage(e, target = "Hugging Face"), e)
+            )
         }
 
         val modelCode = modelResponse.code
@@ -323,7 +725,9 @@ object HuggingFaceModelResolver {
             val treeResp = try {
                 client.newCall(treeReq).execute()
             } catch (e: IOException) {
-                return@withContext Result.failure(IOException("Failed to fetch repository tree from Hugging Face: ${e.message}", e))
+                return@withContext Result.failure(
+                    IOException(NetworkUtils.friendlyErrorMessage(e, target = "Hugging Face"), e)
+                )
             }
 
             if (!treeResp.isSuccessful) {
@@ -381,6 +785,10 @@ object HuggingFaceModelResolver {
             }
         }
 
+        val downloads = json.optLong("downloads", 0L)
+        val likes = json.optLong("likes", 0L)
+        val lastModified = json.optString("lastModified", "").trim().ifBlank { null }
+
         Result.success(
             ResolvedRepoInfo(
                 repoId = repoId,
@@ -389,7 +797,10 @@ object HuggingFaceModelResolver {
                 files = allFiles,
                 selectedFile = parsed.path,
                 pipelineTag = pipelineTag,
-                tags = repoTags
+                tags = repoTags,
+                downloads = downloads,
+                likes = likes,
+                lastModified = lastModified
             )
         )
     }
@@ -401,7 +812,7 @@ object HuggingFaceModelResolver {
     fun groupVariants(repoInfo: ResolvedRepoInfo): List<ModelVariant> {
         val ggufFiles = repoInfo.files.filter { it.isGguf }
         val projectors = ggufFiles.filter { it.isProjector }
-        val nonProjectors = ggufFiles.filter { !it.isProjector }
+        val nonProjectors = ggufFiles.filter { !it.isProjector && !it.isAdapterOrHelper }
 
         val variants = mutableListOf<ModelVariant>()
 
@@ -446,7 +857,11 @@ object HuggingFaceModelResolver {
                         availableProjectors = projectors,
                         projectorFile = matchingProj,
                         isSplit = true,
-                        totalSizeBytes = sorted.sumOf { it.sizeBytes } + (matchingProj?.sizeBytes ?: 0L)
+                        totalSizeBytes = sorted.sumOf { it.sizeBytes } + (matchingProj?.sizeBytes ?: 0L),
+                        supportsVisionByRepo = repoInfo.isVision,
+                        supportsAudioByRepo = repoInfo.isAudio,
+                        isSpeechModel = repoInfo.isSpeech,
+                        isTextToSpeechModel = repoInfo.isTextToSpeech
                     )
                 )
             }
@@ -466,7 +881,11 @@ object HuggingFaceModelResolver {
                     projectorFile = matchingProj,
                     isSplit = false,
                     totalSizeBytes = file.sizeBytes + (matchingProj?.sizeBytes ?: 0L),
-                    isImageDiffusion = isDiffusionVariant
+                    isImageDiffusion = isDiffusionVariant,
+                    supportsVisionByRepo = !isDiffusionVariant && repoInfo.isVision,
+                    supportsAudioByRepo = !isDiffusionVariant && repoInfo.isAudio,
+                    isSpeechModel = !isDiffusionVariant && repoInfo.isSpeech,
+                    isTextToSpeechModel = !isDiffusionVariant && repoInfo.isTextToSpeech
                 )
             )
         }
@@ -482,16 +901,36 @@ object HuggingFaceModelResolver {
                     availableProjectors = emptyList(),
                     projectorFile = null,
                     isSplit = false,
-                    totalSizeBytes = file.sizeBytes
+                    totalSizeBytes = file.sizeBytes,
+                    supportsVisionByRepo = repoInfo.isVision,
+                    supportsAudioByRepo = repoInfo.isAudio,
+                    isSpeechModel = repoInfo.isSpeech,
+                    isTextToSpeechModel = repoInfo.isTextToSpeech
                 )
             )
         }
 
-        variants.addAll(portableVariants(repoInfo.files))
+        variants.addAll(
+            portableVariants(
+                files = repoInfo.files,
+                isVisionRepo = repoInfo.isVision,
+                isAudioRepo = repoInfo.isAudio,
+                isSpeechRepo = repoInfo.isSpeech,
+                isTextToSpeechRepo = repoInfo.isTextToSpeech,
+                isImageDiffusionRepo = repoInfo.isTextToImage
+            )
+        )
         return variants
     }
 
-    private fun portableVariants(files: List<RepoFile>): List<ModelVariant> {
+    private fun portableVariants(
+        files: List<RepoFile>,
+        isVisionRepo: Boolean = false,
+        isAudioRepo: Boolean = false,
+        isSpeechRepo: Boolean = false,
+        isTextToSpeechRepo: Boolean = false,
+        isImageDiffusionRepo: Boolean = false
+    ): List<ModelVariant> {
         val pipelineVariants = files.filter { it.fileName == "model_index.json" }.flatMap { index ->
             val prefix = index.directory.takeIf { it.isNotBlank() }?.plus("/").orEmpty()
             fun relative(file: RepoFile) = file.path.removePrefix(prefix)
@@ -506,7 +945,8 @@ object HuggingFaceModelResolver {
                 val selected = components.filter { relative(it) in weightNames || it.fileName.endsWith(".json") || it.fileName == "merges.txt" }
                 ModelVariant("Complete diffusion pipeline (${format.name})", listOf(main),
                     companionFiles = (listOf(index) + selected.filter { it != main }),
-                    totalSizeBytes = (selected + index).sumOf { it.sizeBytes })
+                    totalSizeBytes = (selected + index).sumOf { it.sizeBytes },
+                    isImageDiffusion = true)
             }
         }
         val portable = files.filter { it.format?.isPortable == true }
@@ -545,8 +985,17 @@ object HuggingFaceModelResolver {
                     "${graph.removeSuffix(".onnx")}.data", "${graph.removeSuffix(".onnx")}.onnx_data") }.toSet()
                 companions.addAll(files.filter { it.directory == first.directory && it.fileName in dataNames })
             }
-            ModelVariant(name = first.fileName.substringBeforeLast('.') + " (${first.format!!.name})", mainFiles = main,
-                companionFiles = companions.distinctBy { it.path }, totalSizeBytes = (main + companions).distinctBy { it.path }.sumOf { it.sizeBytes })
+            ModelVariant(
+                name = first.fileName.substringBeforeLast('.') + " (${first.format!!.name})",
+                mainFiles = main,
+                companionFiles = companions.distinctBy { it.path },
+                totalSizeBytes = (main + companions).distinctBy { it.path }.sumOf { it.sizeBytes },
+                isImageDiffusion = isImageDiffusionRepo,
+                supportsVisionByRepo = !isImageDiffusionRepo && isVisionRepo,
+                supportsAudioByRepo = !isImageDiffusionRepo && isAudioRepo,
+                isSpeechModel = !isImageDiffusionRepo && isSpeechRepo,
+                isTextToSpeechModel = !isImageDiffusionRepo && isTextToSpeechRepo
+            )
         }
     }
 
@@ -619,13 +1068,52 @@ object HuggingFaceModelResolver {
         val lowerModel = modelName.lowercase(Locale.ROOT)
 
         // Exact match with mmproj or projector naming pattern
-        return projectors.firstOrNull { proj ->
+        val exact = projectors.firstOrNull { proj ->
             val lowerProj = proj.fileName.lowercase(Locale.ROOT)
             val projWithoutExt = lowerProj.substringBeforeLast('.')
             projWithoutExt.equals("mmproj-$lowerModel", ignoreCase = true) ||
                 projWithoutExt.equals("$lowerModel-mmproj", ignoreCase = true) ||
                 (lowerModel.contains("vision") && projWithoutExt.contains("vision") && projWithoutExt.contains(lowerModel.take(6)))
         }
+        if (exact != null) return exact
+
+        // Match generic repo-wide projectors (e.g. unsloth's mmproj-F16.gguf / mmproj-Q8_0.gguf / mmproj-BF16.gguf)
+        val genericPattern = Regex("""^mmproj(?:[-_]model)?[-_](q8_0|f16|bf16|f32)$""", RegexOption.IGNORE_CASE)
+        val generic = projectors.filter { proj ->
+            genericPattern.matches(proj.fileName.substringBeforeLast('.'))
+        }
+        if (generic.isNotEmpty()) {
+            fun priority(file: RepoFile): Int {
+                val base = file.fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
+                return when {
+                    base.endsWith("q8_0") -> 0
+                    base.endsWith("f16") -> 1
+                    base.endsWith("bf16") -> 2
+                    else -> 3
+                }
+            }
+            return generic.minByOrNull(::priority)
+        }
+
+        // Single projector matching a shared base prefix (e.g. gemma-4-E2B-it-IQ4_NL vs mmproj-gemma-4-E2B-it-F16)
+        val modelStem = lowerModel.substringBeforeLast('-').substringBeforeLast('_')
+        if (modelStem.length >= 6) {
+            val stemMatches = projectors.filter { proj ->
+                proj.fileName.lowercase(Locale.ROOT).contains(modelStem)
+            }
+            if (stemMatches.isNotEmpty()) {
+                return stemMatches.minByOrNull { proj ->
+                    val base = proj.fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
+                    when {
+                        base.endsWith("q8_0") -> 0
+                        base.endsWith("f16") -> 1
+                        base.endsWith("bf16") -> 2
+                        else -> 3
+                    }
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -699,18 +1187,36 @@ object HuggingFaceModelResolver {
 
         val isLiteRt = variant.mainFiles.firstOrNull()?.isLiteRt == true
         val isTask = variant.mainFiles.firstOrNull()?.isTask == true
-        val isMultimodal = effectiveProjector != null && !variant.isImageDiffusion
-        val isAudio = false
-        val capabilities = if (variant.isImageDiffusion && variant.format == ModelFormat.GGUF) {
-            ModelCapabilities(
+        val isMultimodal = !variant.isImageDiffusion && !variant.isSpeechModel && (
+            effectiveProjector != null ||
+                (variant.format != ModelFormat.GGUF && repoInfo.isVision)
+            )
+        val isAudio = !variant.isImageDiffusion && (
+            variant.isSpeechModel ||
+                (variant.format == ModelFormat.GGUF && effectiveProjector != null && repoInfo.isAudio) ||
+                (variant.format != ModelFormat.GGUF && repoInfo.isAudio)
+            )
+        val capabilities = when {
+            variant.isImageDiffusion && variant.format == ModelFormat.GGUF -> ModelCapabilities(
                 supportsText = false,
                 supportsVision = false,
                 supportsAudio = false,
                 contextLength = 77,
                 task = com.shounak.localmeshai.models.ModelTask.ImageGeneration
             )
-        } else {
-            ModelCapabilities(
+            variant.isSpeechModel && !variant.isTextToSpeechModel -> ModelCapabilities(
+                supportsText = false,
+                supportsVision = false,
+                supportsAudio = true,
+                task = com.shounak.localmeshai.models.ModelTask.SpeechRecognition
+            )
+            variant.isTextToSpeechModel -> ModelCapabilities(
+                supportsText = true,
+                supportsVision = false,
+                supportsAudio = true,
+                task = com.shounak.localmeshai.models.ModelTask.Unknown
+            )
+            else -> ModelCapabilities(
                 supportsText = true,
                 supportsVision = isMultimodal,
                 supportsAudio = isAudio

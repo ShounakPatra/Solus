@@ -76,9 +76,13 @@ class WorkspaceBackup internal constructor(
             put("enabled", entry.isEnabled); put("createdAt", entry.createdAt); put("updatedAt", entry.updatedAt)
         }) } }
         val settings = appSettings.settings.value
-        val knowledgeWorkspaces = runCatching {
+        val knowledgeWorkspaces = try {
             workspaceManagerProvider().exportBackupJson()
-        }.getOrElse { JSONArray() }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            throw IllegalStateException("Could not export knowledge workspaces: ${t.message}", t)
+        }
         val manifest = JSONObject().apply {
             put("format", "solus-backup"); put("version", 1)
             put("text", textJson); put("vision", visionJson); put("memories", memories)
@@ -116,12 +120,16 @@ class WorkspaceBackup internal constructor(
             validatePreferences(portable)
             val settings = manifest.getJSONObject("settings")
             PortableSettings.decode(settings, appSettings.settings.value)
-            val skillData = if (manifest.has("skills")) manifest.getJSONObject("skills") else null
+            val skillData = if (manifest.has("skills") && !manifest.isNull("skills")) manifest.getJSONObject("skills") else null
             skillData?.let { data ->
                 com.shounak.localmeshai.ai.tools.ToolSkillStore.validate(data)
                 val reminders = data.getJSONArray("reminders"); require(reminders.length() <= 64)
                 for (i in 0 until reminders.length()) com.shounak.localmeshai.ai.tools.ToolReminders.validate(reminders.getJSONObject(i))
             }
+            val rawWorkspaces = if (manifest.has("knowledgeWorkspaces") && !manifest.isNull("knowledgeWorkspaces")) {
+                manifest.getJSONArray("knowledgeWorkspaces")
+            } else null
+            validateWorkspaces(rawWorkspaces)
             val rawMemories = manifest.getJSONArray("memories")
             require(rawMemories.length() <= 10_000)
             val memories = (0 until rawMemories.length()).map { index -> rawMemories.getJSONObject(index).let { item ->
@@ -185,15 +193,21 @@ class WorkspaceBackup internal constructor(
                     ) })
             }
             val imported = repository.mergeRestoredSessions(text, vision) { kind, ids -> ids.forEach { committed.add(kind to it) } }
+            val existingMemories = memory.getAllMemories()
+            val existingMemoryIds = existingMemories.mapTo(mutableSetOf()) { it.id }
+            val existingMemoryTexts = existingMemories.mapTo(mutableSetOf()) { it.content.trim().lowercase(java.util.Locale.ROOT) }
             var memoryCount = 0
             var skippedMemories = 0
             for (entry in memories) {
                 val id = remap("memory", entry.id)
-                if (memory.getAllMemories().any { it.id == id || it.content.trim().equals(entry.content.trim(), ignoreCase = true) }) {
+                val normalized = entry.content.trim().lowercase(java.util.Locale.ROOT)
+                if (id in existingMemoryIds || normalized in existingMemoryTexts) {
                     skippedMemories++
                     continue
                 }
                 check(memory.memoryStore.add(entry.copy(id = id))) { "Chats restored, but memory import failed. Retry this backup to finish." }
+                existingMemoryIds.add(id)
+                existingMemoryTexts.add(normalized)
                 memoryCount++
             }
             appSettings.updateSettings { old -> PortableSettings.decode(settings, old) }
@@ -202,12 +216,14 @@ class WorkspaceBackup internal constructor(
                 com.shounak.localmeshai.ai.tools.ToolSkillStore.get(context).merge(data)
                 com.shounak.localmeshai.ai.tools.ToolReminders.importPaused(context, data.getJSONArray("reminders"))
             }
-            val rawWorkspaces = manifest.optJSONArray("knowledgeWorkspaces")
-            validateWorkspaces(rawWorkspaces)
-            val workspaceCount = runCatching {
+            val workspaceCount = try {
                 workspaceManagerProvider()
                     .importBackupJson(rawWorkspaces) { origId -> remap("workspace", origId) }
-            }.getOrDefault(0)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                throw IllegalStateException("Chats restored, but workspace import failed: ${t.message}", t)
+            }
             "Restored $imported new chats, $memoryCount memories ($skippedMemories already present) and $workspaceCount workspaces. Existing chats were preserved. Models are not part of backups. Restored reminders stay paused until enabled in Manage skills."
         } finally {
             copied.forEach { (key, file) ->
@@ -242,8 +258,9 @@ class WorkspaceBackup internal constructor(
             var messages = 0
             for (i in 0 until sessions.length()) {
                 val session = sessions.getJSONObject(i)
-                require(session.getString("id").isNotBlank() && ids.add(session.getString("id"))) { "Invalid or duplicate chat ID" }
                 require(session.get("id") is String && session.get("title") is String && session.get("updatedAt") is Number)
+                val sid = session.getString("id")
+                require(sid.isNotBlank() && ids.add(sid)) { "Invalid or duplicate chat ID" }
                 val turns = session.getJSONArray("messages")
                 val messageIds = mutableSetOf<String>()
                 messages += turns.length(); require(messages <= 100_000)

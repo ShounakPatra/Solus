@@ -315,7 +315,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val selectedModelPath: String? get() = currentModelPath
     private var currentBundle: ModelBundle? = null
     private var currentModelId: String = ""
-    private var currentModelName: String = ""
+    private val _currentModelNameFlow = MutableStateFlow("")
+    private var currentModelName: String
+        get() = _currentModelNameFlow.value
+        set(value) {
+            _currentModelNameFlow.value = value
+        }
     private var currentModelSize: String = ""
     private var currentContextWindowTokens: Int? = null
     private var currentAllowUnsafeOverride: Boolean = false
@@ -356,12 +361,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (held) {
                 val lock = imageGenWakeLock ?: run {
                     val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::ImageGenerationWakeLock")
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Solus::ActiveInferenceWakeLock")
                         ?.apply { setReferenceCounted(false) }
                         ?.also { imageGenWakeLock = it }
                 }
                 if (lock != null && !lock.isHeld) {
-                    lock.acquire(30 * 60 * 1000L)
+                    lock.acquire(3L * 60L * 60L * 1000L)
                 }
             } else {
                 imageGenWakeLock?.let { lock ->
@@ -755,13 +760,91 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        viewModelScope.launch {
-            _imageGenerationState
-                .map { it.isActive }
-                .distinctUntilChanged()
-                .collect { active ->
-                    setImageGenWakeLockHeld(active)
+        // Keep model loading, preparing, and generation alive in background when opted in.
+        com.shounak.localmeshai.services.ModelExecutionController.setChatStopHandler {
+            viewModelScope.launch {
+                try {
+                    if (_imageGenerationState.value.isActive || imageGenJob?.isActive == true) {
+                        cancelImageGeneration()
+                    }
+                    if (_isInitializing.value || modelLoadState.value is com.shounak.localmeshai.ai.ModelLoadState.Loading) {
+                        cancelModelInitialization()
+                    }
+                    if (_isGenerating.value || generationJob?.isActive == true) {
+                        stopGenerating()
+                    }
+                } catch (_: Throwable) {
                 }
+            }
+        }
+        viewModelScope.launch {
+            combine<Any?, Pair<Boolean, com.shounak.localmeshai.services.ModelExecutionNotificationState>>(
+                appSettings.settings.map { it.runModelsInBackground }.distinctUntilChanged(),
+                _currentModelNameFlow,
+                isInitializing,
+                isGenerating,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow,
+                modelLoadState,
+                _imageGenerationState,
+                _sessionState
+            ) { values ->
+                val enabled = values[0] as Boolean
+                val modelName = values[1] as String
+                val initializing = values[2] as Boolean
+                val generating = values[3] as Boolean
+                val stopping = values[4] as Boolean
+                val runtimeBusy = values[5] as Boolean
+                val activeOwner = values[6] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val loadState = values[7] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[8] as com.shounak.localmeshai.models.state.ImageGenerationState
+                val sessionState = values[9] as InferenceSessionState
+                val chatRuntimeBusy = runtimeBusy && activeOwner == com.shounak.localmeshai.utils.ModelRuntimeOwner.Chat
+                val preparingPrompt = generating && sessionState is InferenceSessionState.Preparing
+                enabled to com.shounak.localmeshai.services.resolveModelExecutionNotificationState(
+                    enabled = enabled,
+                    modelName = modelName,
+                    isInitializing = initializing,
+                    isGenerating = generating,
+                    isStopping = stopping,
+                    isRuntimeBusy = chatRuntimeBusy,
+                    modelLoadState = loadState,
+                    imageState = imgState,
+                    isPreparingPrompt = preparingPrompt
+                )
+            }.distinctUntilChanged().collect { (enabled, state) ->
+                com.shounak.localmeshai.services.ModelExecutionController.updateChat(
+                    context = getApplication(),
+                    enabled = enabled,
+                    state = state
+                )
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                isInitializing,
+                isGenerating,
+                _isStopping,
+                ModelRuntimeCoordinator.isRuntimeBusy,
+                ModelRuntimeCoordinator.activeOwnerFlow,
+                modelLoadState,
+                _imageGenerationState
+            ) { values ->
+                val initializing = values[0] as Boolean
+                val generating = values[1] as Boolean
+                val stopping = values[2] as Boolean
+                val runtimeBusy = values[3] as Boolean
+                val activeOwner = values[4] as com.shounak.localmeshai.utils.ModelRuntimeOwner?
+                val loadState = values[5] as com.shounak.localmeshai.ai.ModelLoadState
+                val imgState = values[6] as com.shounak.localmeshai.models.state.ImageGenerationState
+                val chatRuntimeBusy = runtimeBusy && activeOwner == com.shounak.localmeshai.utils.ModelRuntimeOwner.Chat
+                initializing || generating || stopping || chatRuntimeBusy ||
+                    loadState is com.shounak.localmeshai.ai.ModelLoadState.Loading ||
+                    imgState.isActive
+            }.distinctUntilChanged().collect { active ->
+                setImageGenWakeLockHeld(active)
+            }
         }
         viewModelScope.launch {
             appSettings.settings
@@ -787,7 +870,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     val path = currentModelPath
-                    if (path != null && _isModelReady.value) {
+                    if (path != null && (_isModelReady.value || _isInitializing.value)) {
                         Log.i("ChatViewModel", "Backend preference changed to $newPref, reloading active model: $path")
                         initModel(
                             path = path,
@@ -799,6 +882,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             forceReload = true,
                             bundle = currentBundle
                         )
+                    }
+                }
+        }
+        // Apply CPU decode/batch thread changes immediately to active GGUF model (llama_set_n_threads)
+        viewModelScope.launch {
+            appSettings.settings
+                .map { it.cpuThreadsOverride to it.cpuBatchThreadsOverride }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val path = currentModelPath
+                    if (path != null && _isModelReady.value) {
+                        val effectiveThreads = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolve(getApplication(), currentModelId).cpuThreads
+                        val effectiveBatch = com.shounak.localmeshai.ai.RuntimeExecutionPolicy.resolveBatchThreads(getApplication(), effectiveThreads)
+                        val appliedLive = inferenceManager.updateCpuThreads(effectiveThreads, effectiveBatch)
+                        Log.i("ChatViewModel", "CPU threads updated to $effectiveThreads/$effectiveBatch (appliedLive=$appliedLive) for $path")
                     }
                 }
         }
@@ -1027,6 +1126,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     saveCurrentSession()
                 }
                 onComplete?.invoke(true, "Chat compacted successfully.")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 onComplete?.invoke(false, "Failed to compact chat: ${e.message}")
             }
@@ -1230,6 +1331,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _isInitializing.value = false
             return
         }
+        _sessionState.value = InferenceSessionState.Preparing(modelId = currentModelId)
 
         initJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1254,7 +1356,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 throw CancellationException("Superseded by newer model configuration")
                             }
                             com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(getApplication()).unload()
-                            AppCacheCleaner.clearAppCache(getApplication())
+                            com.shounak.localmeshai.utils.CacheCleanupCoordinator.getInstance(getApplication())
+                                .requestCleanup(com.shounak.localmeshai.utils.CleanupReason.DeferredReaderCompletion)
                             inferenceManager.initialize(
                                 modelPath = path,
                                 modelId = modelId,
@@ -2926,11 +3029,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val timing = InferenceTiming()
         _isGenerating.value = true
-        _sessionState.value = InferenceSessionState.Generating(
+        _sessionState.value = InferenceSessionState.Preparing(
             modelId = currentModelId,
-            requestId = requestId,
-            tokensPerSecond = _tokensPerSecond.value,
-            isThinking = _thinkingMode.value
+            stage = if (!_isModelReady.value) ModelLoadStage.General else ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
         )
         autoUnloadJob?.cancel()
         val canRepair = !_temporaryChat.value && appSettings.settings.value.enableRag
@@ -2962,6 +3063,45 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         fun isCurrentRequest(): Boolean = activeRequestId == requestId && currentModelEpoch == reqModelEpoch &&
             _currentSessionId.value == targetSessionId &&
             assistantIndex < messages.size && messages[assistantIndex].id == assistantMessageId
+        fun syncSessionStateForProgress(progress: RequestProgress) {
+            if (_sessionState.value is InferenceSessionState.Stopping) return
+            when (progress) {
+                RequestProgress.LoadingModel,
+                RequestProgress.ValidatingBackend,
+                RequestProgress.RecoveringOnCpu -> {
+                    val cur = _sessionState.value
+                    if (cur !is InferenceSessionState.Preparing || cur.stage is ModelLoadStage.ContextPreparation) {
+                        _sessionState.value = InferenceSessionState.Preparing(modelId = currentModelId, stage = ModelLoadStage.General)
+                    }
+                }
+                RequestProgress.PreparingInput,
+                RequestProgress.ProcessingPrompt -> {
+                    _sessionState.value = InferenceSessionState.Preparing(
+                        modelId = currentModelId,
+                        stage = ModelLoadStage.ContextPreparation(_activeBackend.value.orEmpty())
+                    )
+                }
+                RequestProgress.Generating,
+                RequestProgress.UsingTools,
+                RequestProgress.RetryingWithoutTools -> {
+                    if (_sessionState.value !is InferenceSessionState.Generating) {
+                        _sessionState.value = InferenceSessionState.Generating(
+                            modelId = currentModelId,
+                            requestId = requestId,
+                            tokensPerSecond = _tokensPerSecond.value,
+                            isThinking = thinkingModeForRequest
+                        )
+                    }
+                }
+                RequestProgress.StoppingAfterTimeout -> {
+                    _sessionState.value = InferenceSessionState.Stopping(
+                        modelId = currentModelId,
+                        requestId = requestId,
+                        targetState = "ready"
+                    )
+                }
+            }
+        }
 
         generationJob = viewModelScope.launch {
             com.shounak.localmeshai.ai.tools.PendingImageQueue.open(targetSessionId.orEmpty())
@@ -2976,7 +3116,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (!isCurrentRequest()) return@launch
                 liveUpdates.receiveAsFlow().collect { snap ->
                     if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch && _currentSessionId.value == targetSessionId && assistantIndex < messages.size && messages[assistantIndex].terminalStatus == null) {
-                        if (snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()) timing.recordFirstVisibleText()
+                        val hasVisibleText = snap.answerText.isNotBlank() || snap.reasoningText.isNotBlank()
+                        if (hasVisibleText) {
+                            timing.recordFirstVisibleText()
+                            syncSessionStateForProgress(RequestProgress.Generating)
+                        }
                         if (snap.answerText.isNotBlank()) {
                             voiceStreamingObserver?.onStreamingAnswerSnapshot(requestId, snap.answerText)
                         }
@@ -2989,7 +3133,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             isThinkingActive = snap.isThinkingActive,
                             revision = messages[assistantIndex].revision + 1,
                             responseFormatVersion = 1,
-                            progress = if (snap.answerText.isBlank() && snap.reasoningText.isBlank()) messages[assistantIndex].progress else RequestProgress.Generating
+                            progress = if (!hasVisibleText) messages[assistantIndex].progress else RequestProgress.Generating
                         )
                     }
                 }
@@ -3022,9 +3166,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         if (!isCurrentRequest()) return@withContext
                         if (activeRequestId == requestId && _currentSessionId.value == targetSessionId) {
                             val userIdx = assistantIndex - 1
-                            messages[userIdx] = messages[userIdx].copy(
-                                documentName = resolvedDocName,
-                                documentPath = resolvedDocPath)
+                            if (userIdx in messages.indices && messages[userIdx].isUser) {
+                                messages[userIdx] = messages[userIdx].copy(
+                                    documentName = resolvedDocName,
+                                    documentPath = resolvedDocPath
+                                )
+                            }
                         }
                     }
                     require(prepared.extractionError == null && !prepared.extractedText.isNullOrBlank()) {
@@ -3202,6 +3349,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                        syncSessionStateForProgress(RequestProgress.ProcessingPrompt)
                         messages[assistantIndex] = messages[assistantIndex].copy(
                             text = "Processing prompt…",
                             progress = RequestProgress.ProcessingPrompt
@@ -3251,6 +3399,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
                                     if (_currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                                        syncSessionStateForProgress(progress)
                                         messages[assistantIndex] = messages[assistantIndex].copy(progress = progress)
                                     }
                                 }
@@ -3744,6 +3893,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         deleteSessions(listOf(sessionId))
     }
 
+    fun deleteChatSessions(sessionIds: List<String>) {
+        if (sessionIds.isEmpty()) return
+        deleteSessions(sessionIds.distinct())
+    }
+
     /**
      * Imports a decoded shared chat as a saved local session (tagging [ChatSession.sourceSessionId]
      * with `payload.sid` to avoid duplicate imports if the same link is tapped again) and opens it.
@@ -4177,21 +4331,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         setImageGenWakeLockHeld(false)
+        com.shounak.localmeshai.services.ModelExecutionController.clearChat(getApplication())
         documentPreparation.cancel()
         saveCurrentSession()
         releaseModel(clearCoordinator = false, clearSelection = true)
         val temporaryId = _currentSessionId.value.takeIf { _temporaryChat.value }
         val token = coordinatorToken
         ModelRuntimeCoordinator.shutdownScope.launch {
+            var canUnregister = false
             try {
-                kotlinx.coroutines.withTimeout(10_000L) {
-                    releaseJob?.join()
-                }
-                if (lastShutdownResult?.isSuccess == true && temporaryId != null) {
+                val joinOk = ModelRuntimeCoordinator.awaitReleaseJob(releaseJob, timeoutMs = 30_000L)
+                canUnregister = joinOk && lastShutdownResult?.isSuccess != false
+                if (joinOk && lastShutdownResult?.isSuccess == true && temporaryId != null) {
                     com.shounak.localmeshai.features.TemporaryChatFiles.discard(temporaryAttachments.getSessionAttachmentsDir(com.shounak.localmeshai.data.ChatKind.Text, temporaryId))
                 }
             } finally {
-                if (token != null) {
+                if (canUnregister && token != null) {
                     ModelRuntimeCoordinator.unregister(ModelRuntimeOwner.Chat, token)
                 }
                 coordinatorToken = null

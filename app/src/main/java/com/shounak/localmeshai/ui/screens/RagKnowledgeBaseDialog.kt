@@ -112,6 +112,9 @@ fun RagKnowledgeBaseDialog(
         val dialogShape = RoundedCornerShape(24.dp)
         Box(
             modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(vertical = 8.dp)
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.88f)
                 .glassEffect(
@@ -169,25 +172,39 @@ fun RagKnowledgeBaseDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { selectedKbTab = 0 },
-                        modifier = Modifier.weight(1f),
-                        colors = if (selectedKbTab == 0) ButtonDefaults.outlinedButtonColors(
-                            containerColor = colors.primaryContainer.copy(alpha = 0.45f),
+                    if (selectedKbTab == 0) {
+                        com.shounak.localmeshai.utils.SolusGlassFilledButton(
+                            onClick = { selectedKbTab = 0 },
+                            modifier = Modifier.weight(1f),
+                            containerColor = colors.primaryContainer.copy(alpha = 0.55f),
                             contentColor = colors.primary
-                        ) else ButtonDefaults.outlinedButtonColors()
-                    ) {
-                        Text("Workspaces", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        ) {
+                            Text("Workspaces", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                            onClick = { selectedKbTab = 0 },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Workspaces", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { selectedKbTab = 1 },
-                        modifier = Modifier.weight(1f),
-                        colors = if (selectedKbTab == 1) ButtonDefaults.outlinedButtonColors(
-                            containerColor = colors.primaryContainer.copy(alpha = 0.45f),
+                    if (selectedKbTab == 1) {
+                        com.shounak.localmeshai.utils.SolusGlassFilledButton(
+                            onClick = { selectedKbTab = 1 },
+                            modifier = Modifier.weight(1f),
+                            containerColor = colors.primaryContainer.copy(alpha = 0.55f),
                             contentColor = colors.primary
-                        ) else ButtonDefaults.outlinedButtonColors()
-                    ) {
-                        Text("Library Docs", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        ) {
+                            Text("Library Docs", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
+                            onClick = { selectedKbTab = 1 },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Library Docs", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
@@ -509,14 +526,21 @@ fun RagKnowledgeBaseDialog(
                             scope.launch {
                                 isIngesting = true
                                 ingestingDocName = name
-                                val res = ragManager.ingestText(name, content)
-                                isIngesting = false
-                                ingestingDocName = ""
-                                refresh()
-                                if (res.success) {
-                                    Toast.makeText(context, "Indexed ${res.chunkCount} chunks", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Failed: ${res.message}", Toast.LENGTH_SHORT).show()
+                                try {
+                                    val res = ragManager.ingestText(name, content)
+                                    refresh()
+                                    if (res.success) {
+                                        Toast.makeText(context, "Indexed ${res.chunkCount} chunks", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Failed: ${res.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    Toast.makeText(context, "Failed: ${t.message ?: "unexpected error"}", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    isIngesting = false
+                                    ingestingDocName = ""
                                 }
                             }
                         }
@@ -776,12 +800,13 @@ private fun RagDocumentRow(
 
 private fun getFileNameFromUri(context: android.content.Context, uri: Uri): String? {
     var name: String? = null
-    val cursor = context.contentResolver.query(uri, null, null, null, null)
-    cursor?.use {
-        if (it.moveToFirst()) {
-            val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            if (nameIndex != -1) {
-                name = it.getString(nameIndex)
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use {
+            if (it.moveToFirst()) {
+                val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1) {
+                    name = it.getString(nameIndex)
+                }
             }
         }
     }

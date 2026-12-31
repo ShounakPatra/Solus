@@ -73,4 +73,75 @@ class FindInChatAndReleaseNotesTest {
         assertTrue(cleaned.contains("• Fixed Find in chat highlighting & buttons"))
         assertTrue(cleaned.contains("• Added offline Stable Diffusion GGUF support"))
     }
+
+    @Test
+    fun `formatMarkdownSegmentWithOffsetMap renders ATX headings rules and blockquotes with exact offsets`() {
+        val source = "### Analysis of Example 20\n### 2. Where does **Refraction** vs. TIR occur?\n> Key note\n---"
+        val formatted = formatMarkdownSegmentWithOffsetMap(source, Color.Cyan)
+        val rendered = formatted.annotatedString.text
+
+        assertFalse("Must not leak raw ### markers: $rendered", rendered.contains("###"))
+        assertTrue(rendered.contains("Analysis of Example 20"))
+        assertTrue(rendered.contains("2. Where does Refraction vs. TIR occur?"))
+        assertTrue(rendered.contains("│ Key note"))
+        assertTrue(rendered.contains("────────────────"))
+
+        // Heading text must carry bold/semibold + scaled font size spans
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.start == 0 && it.end == "Analysis of Example 20".length && it.item.fontSize.value >= 17f
+        })
+        // Offset map must stay strictly in-bounds and map "Analysis" to index 0
+        val analysisRawIdx = source.indexOf("Analysis")
+        assertEquals(0, formatted.rawToAnnotatedOffsets[analysisRawIdx])
+        assertEquals(rendered.length, formatted.rawToAnnotatedOffsets[source.length])
+    }
+
+    @Test
+    fun `formatMarkdownSegmentWithOffsetMap styles math subscripts and preserves snake_case`() {
+        val source = "Critical angle (θ_c), media (n_(incident) > n_(transmitted)), user_id."
+        val formatted = formatMarkdownSegmentWithOffsetMap(source, Color.Cyan)
+        val rendered = formatted.annotatedString.text
+
+        assertTrue(rendered.contains("(θc)"))
+        assertTrue(rendered.contains("(nincident > ntransmitted)"))
+        assertTrue(rendered.contains("user_id"))
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.baselineShift == androidx.compose.ui.text.style.BaselineShift.Subscript
+        })
+    }
+
+    @Test
+    fun `formatMarkdownSegmentWithOffsetMap parses nested bold and italic without leaking raw stars`() {
+        val source = "**How are *you* doing today?**\n**bold *italic***\n*italic with **bold** inside*\n**use `a * b` here**\n2 * 3 = 6"
+        val formatted = formatMarkdownSegmentWithOffsetMap(source, Color.Cyan)
+        val rendered = formatted.annotatedString.text
+
+        assertEquals(
+            "How are you doing today?\nbold italic\nitalic with bold inside\nuse a * b here\n2 * 3 = 6",
+            rendered
+        )
+
+        val youStart = rendered.indexOf("you")
+        val youEnd = youStart + 3
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+                it.start <= youStart && it.end >= youEnd
+        })
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+                it.start == youStart && it.end == youEnd
+        })
+
+        // Nested bold inside italic
+        val innerBoldStart = rendered.indexOf("bold", startIndex = rendered.indexOf("italic with"))
+        val innerBoldEnd = innerBoldStart + 4
+        assertTrue(formatted.annotatedString.spanStyles.any {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold &&
+                it.start == innerBoldStart && it.end == innerBoldEnd
+        })
+
+        // Exact offset map for "you"
+        assertEquals(youStart, formatted.rawToAnnotatedOffsets[source.indexOf("you")])
+        assertEquals(rendered.length, formatted.rawToAnnotatedOffsets[source.length])
+    }
 }

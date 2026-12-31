@@ -131,6 +131,7 @@ object NpuCapabilityDetector {
     ): NpuCapabilitySnapshot {
         val combined = listOf(manufacturer, socModel, cpuInfoHardware, roHardware)
             .filter { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+            .distinctBy { it.lowercase(Locale.US) }
             .joinToString(" ")
         val lower = combined.lowercase(Locale.US)
 

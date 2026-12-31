@@ -15,9 +15,18 @@
 #include <map>
 #include <unordered_map>
 #include <cstdlib>
+#include <fstream>
 #include <android/log.h>
 #if defined(__ANDROID__)
 #include <dlfcn.h>
+#endif
+#if defined(__linux__)
+#include <cerrno>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 #include "llama.h"
@@ -29,6 +38,7 @@
 #include "llama-arch.h"
 #include "native-operation-control.h"
 #include "ggml.h"
+#include "ggml-cpu.h"
 #include "gguf.h"
 #include "gguf-backend-config.h"
 #include "utf-conversion.h"
@@ -139,7 +149,115 @@ static std::map<std::pair<std::string, int>, std::vector<ProbePositionRecord>> g
 
 static std::mutex g_log_mutex;
 static std::string g_last_error_log;
+static std::vector<std::string> g_load_error_lines;
 static std::vector<std::string> g_recent_logs;
+
+static bool is_generic_load_wrapper(const std::string & msg) {
+    return msg.find("llama_model_load_from_file_impl: failed to load model") != std::string::npos ||
+           msg == "llama_model_load: failed to load model" ||
+           msg.find("failed to load model from ") != std::string::npos;
+}
+
+static bool is_deterministic_load_error(const std::vector<std::string> & errors) {
+    for (const auto & msg : errors) {
+        if (msg.find("unknown model architecture") != std::string::npos ||
+            (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) ||
+            msg.find("key not found in model") != std::string::npos ||
+            msg.find("has wrong shape; expected") != std::string::npos ||
+            msg.find("invalid magic") != std::string::npos ||
+            msg.find("bad magic") != std::string::npos ||
+            msg.find("bad GGUF version") != std::string::npos ||
+            msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+            msg.find("only supports up to version") != std::string::npos ||
+            msg.find("wrong version") != std::string::npos ||
+            msg.find("invalid ggml type") != std::string::npos ||
+            msg.find("not a multiple of block size") != std::string::npos ||
+            msg.find("unsupported tensor type") != std::string::npos ||
+            msg.find("invalid tensor") != std::string::npos ||
+            msg.find("failed to read tensor data") != std::string::npos ||
+            msg.find("corrupt") != std::string::npos ||
+            msg.find("truncated") != std::string::npos ||
+            msg.find("not a valid GGUF") != std::string::npos ||
+            msg.find("failed to load GGUF split") != std::string::npos ||
+            msg.find("illegal split file idx") != std::string::npos ||
+            msg.find("invalid split count") != std::string::npos ||
+            msg.find("mismatch between text model") != std::string::npos ||
+            msg.find("unknown vision projector type") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::pair<int, std::string> classify_load_failure(const std::vector<std::string> & errors, const std::string & fallback) {
+    std::string best;
+    for (const auto & msg : errors) {
+        if (!is_generic_load_wrapper(msg) && !msg.empty()) {
+            best = msg;
+            if (msg.find("unknown model architecture") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    msg + " — this model requires a newer Solus / llama.cpp build." };
+            }
+            if (msg.find("unknown vision projector type") != std::string::npos ||
+                msg.find("mismatch between text model") != std::string::npos ||
+                msg.find("mismatch between vision and audio mmproj") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE, msg };
+            }
+            if (msg.find("tensor '") != std::string::npos && msg.find("not found") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Missing required GGUF tensor (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("has wrong shape; expected") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Incompatible GGUF tensor shape (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("key not found in model") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Missing required GGUF metadata (" + msg + ") — this model uses a newer or incompatible GGUF layout." };
+            }
+            if (msg.find("failed to load GGUF split") != std::string::npos ||
+                msg.find("illegal split file idx") != std::string::npos ||
+                msg.find("invalid split count") != std::string::npos ||
+                msg.find("is duplicated") != std::string::npos) {
+                return { SOLUS_FAILURE_UNKNOWN,
+                    "Incomplete multi-part GGUF (" + msg + ") — one or more shard files are missing or unreadable." };
+            }
+            if (msg.find("invalid magic") != std::string::npos ||
+                msg.find("bad magic") != std::string::npos ||
+                msg.find("bad GGUF version") != std::string::npos ||
+                msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+                msg.find("only supports up to version") != std::string::npos ||
+                msg.find("wrong version") != std::string::npos ||
+                msg.find("not a multiple of block size") != std::string::npos ||
+                msg.find("failed to read tensor data") != std::string::npos ||
+                msg.find("corrupt") != std::string::npos ||
+                msg.find("truncated") != std::string::npos ||
+                msg.find("not a valid GGUF") != std::string::npos) {
+                return { SOLUS_FAILURE_UNKNOWN,
+                    "Corrupt or invalid GGUF file (" + msg + ") — re-download or verify SHA-256." };
+            }
+            if (msg.find("unsupported tensor type") != std::string::npos ||
+                msg.find("invalid ggml type") != std::string::npos ||
+                msg.find("unknown type") != std::string::npos) {
+                return { SOLUS_FAILURE_UNSUPPORTED_TEMPLATE,
+                    "Unsupported GGUF quantization/tensor type (" + msg + ") — try a standard Q4_K_M or Q8_0 quant." };
+            }
+            if (msg.find("out of memory") != std::string::npos ||
+                msg.find("failed to allocate") != std::string::npos ||
+                msg.find("bad_alloc") != std::string::npos ||
+                msg.find("VK_ERROR_OUT_OF_DEVICE_MEMORY") != std::string::npos) {
+                return { SOLUS_FAILURE_OUT_OF_MEMORY, msg };
+            }
+            if (msg.find("device lost") != std::string::npos ||
+                msg.find("vk::DeviceLostError") != std::string::npos ||
+                msg.find("vk::SystemError") != std::string::npos) {
+                return { SOLUS_FAILURE_BACKEND_EXECUTION, msg };
+            }
+        }
+    }
+    if (!best.empty()) return { SOLUS_FAILURE_UNKNOWN, best };
+    return { SOLUS_FAILURE_UNKNOWN, fallback.empty() ? "Unsupported architecture or invalid GGUF model files" : fallback };
+}
 
 static void set_last_failure(int category, int code, const std::string & detail = "") {
     g_last_failure_category.store(category, std::memory_order_release);
@@ -179,8 +297,28 @@ static void llama_jni_log_callback(enum ggml_log_level level, const char * text,
         msg.pop_back();
     }
     if (!msg.empty()) {
-        if (level == GGML_LOG_LEVEL_ERROR || msg.find("error") != std::string::npos || msg.find("failed") != std::string::npos) {
-            g_last_error_log = msg;
+        const bool isFatalPattern =
+            level == GGML_LOG_LEVEL_ERROR ||
+            msg.find("error") != std::string::npos ||
+            msg.find("failed") != std::string::npos ||
+            msg.find("unknown model architecture") != std::string::npos ||
+            msg.find("key not found in model") != std::string::npos ||
+            msg.find("has wrong shape; expected") != std::string::npos ||
+            msg.find("bad GGUF version") != std::string::npos ||
+            msg.find("GGUFv1 is no longer supported") != std::string::npos ||
+            msg.find("only supports up to version") != std::string::npos ||
+            msg.find("invalid ggml type") != std::string::npos ||
+            msg.find("not a multiple of block size") != std::string::npos ||
+            msg.find("mismatch between text model") != std::string::npos ||
+            msg.find("unknown vision projector type") != std::string::npos ||
+            msg.find("device lost") != std::string::npos;
+        if (isFatalPattern) {
+            if (!is_generic_load_wrapper(msg) || g_last_error_log.empty()) {
+                g_last_error_log = msg;
+            }
+            if (g_load_error_lines.size() < 40) {
+                g_load_error_lines.push_back(msg);
+            }
         }
         if (g_recent_logs.size() >= 60) {
             g_recent_logs.erase(g_recent_logs.begin());
@@ -216,7 +354,12 @@ static void ensure_logging_and_backend_initialized() {
             ggml_backend_load("libggml-vulkan.so");
         }
         static const char * const kCpuSonameFallbacks[] = {
+            "libggml-cpu-android_armv9.2_2.so",
+            "libggml-cpu-android_armv9.2_1.so",
+            "libggml-cpu-android_armv9.0_1.so",
+            "libggml-cpu-android_armv8.6_1.so",
             "libggml-cpu-android_armv8.2_2.so",
+            "libggml-cpu-android_armv8.2_1.so",
             "libggml-cpu-android_armv8.0_1.so",
             "libggml-cpu.so"
         };
@@ -256,6 +399,187 @@ static std::string escape_json(const std::string & s) {
     return o.str();
 }
 
+#if defined(__linux__)
+// Probes max CPU frequencies once so inference + newly spawned ggml worker threads
+// can stay pinned to the fastest big/prime cores (avoiding Cortex-A55 drift).
+static const std::vector<int> & get_cpus_sorted_by_freq_desc() {
+    static const std::vector<int> sorted_cpus = []() {
+        const long ncpu = std::max(1L, sysconf(_SC_NPROCESSORS_CONF));
+        std::vector<std::pair<long, int>> entries;
+        entries.reserve(static_cast<size_t>(ncpu));
+        for (long c = 0; c < ncpu && c < CPU_SETSIZE; ++c) {
+            long freq = 0;
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
+            if (f.is_open()) {
+                f >> freq;
+            }
+            entries.emplace_back(freq, static_cast<int>(c));
+        }
+        std::stable_sort(entries.begin(), entries.end(), [](const auto & a, const auto & b) {
+            return a.first > b.first;
+        });
+        std::vector<int> result;
+        result.reserve(entries.size());
+        for (const auto & e : entries) result.push_back(e.second);
+        return result;
+    }();
+    return sorted_cpus;
+}
+
+static bool has_heterogeneous_cpu_freqs() {
+    static const bool hetero = []() {
+        const long ncpu = std::max(1L, sysconf(_SC_NPROCESSORS_CONF));
+        long min_f = -1, max_f = -1;
+        for (long c = 0; c < ncpu && c < CPU_SETSIZE; ++c) {
+            long freq = 0;
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
+            if (f.is_open() && (f >> freq) && freq > 0) {
+                if (min_f < 0 || freq < min_f) min_f = freq;
+                if (max_f < 0 || freq > max_f) max_f = freq;
+            }
+        }
+        return min_f > 0 && max_f > min_f;
+    }();
+    return hetero;
+}
+
+static int get_perf_core_count() {
+    static const int perf_cores = []() {
+        const long ncpu = std::max(1L, sysconf(_SC_NPROCESSORS_CONF));
+        std::vector<long> freqs;
+        freqs.reserve(static_cast<size_t>(ncpu));
+        for (long c = 0; c < ncpu && c < CPU_SETSIZE; ++c) {
+            long freq = 0;
+            std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/cpufreq/cpuinfo_max_freq");
+            if (f.is_open() && (f >> freq) && freq > 0) {
+                freqs.push_back(freq);
+            }
+        }
+        if (freqs.empty()) return static_cast<int>(ncpu);
+        std::vector<long> levels = freqs;
+        std::sort(levels.begin(), levels.end());
+        levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+        if (levels.size() <= 1) return static_cast<int>(freqs.size());
+        double max_ratio = 0.0;
+        long split_high = levels.back();
+        for (size_t i = 0; i + 1 < levels.size(); ++i) {
+            const double ratio = static_cast<double>(levels[i + 1]) / static_cast<double>(levels[i]);
+            if (ratio > max_ratio) {
+                max_ratio = ratio;
+                split_high = levels[i + 1];
+            }
+        }
+        if (max_ratio < 1.10) return static_cast<int>(freqs.size());
+        int count = 0;
+        for (long f : freqs) {
+            if (f >= split_high) ++count;
+        }
+        return std::max(1, count);
+    }();
+    return perf_cores;
+}
+
+static uint64_t get_available_ram_bytes() {
+    std::ifstream meminfo("/proc/meminfo");
+    if (meminfo.is_open()) {
+        std::string key;
+        uint64_t value = 0;
+        std::string unit;
+        while (meminfo >> key >> value >> unit) {
+            if (key == "MemAvailable:") {
+                return value * 1024ULL;
+            }
+        }
+    }
+    const long pages = sysconf(_SC_AVPHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && page_size > 0) {
+        return static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size);
+    }
+    return 0ULL;
+}
+
+static uint64_t sum_model_files_bytes(const std::vector<std::string> & paths) {
+    uint64_t total = 0ULL;
+    for (const auto & p : paths) {
+        struct stat st{};
+        if (stat(p.c_str(), &st) == 0 && st.st_size > 0) {
+            total += static_cast<uint64_t>(st.st_size);
+        }
+    }
+    return total;
+}
+
+static const char * load_mode_name_str(llama_load_mode mode) {
+    switch (mode) {
+        case LLAMA_LOAD_MODE_NONE: return "none";
+        case LLAMA_LOAD_MODE_MMAP: return "mmap";
+        case LLAMA_LOAD_MODE_MLOCK: return "mlock";
+        case LLAMA_LOAD_MODE_MMAP_MLOCK: return "mmap_mlock";
+        case LLAMA_LOAD_MODE_DIRECT_IO: return "direct_io";
+        default: return "auto";
+    }
+}
+
+// PocketPal Android optimization: mmap OFF (LLAMA_LOAD_MODE_NONE) + repack ON
+// eliminates cold flash page-fault stalls during prefill when the model fits safely in RAM.
+static llama_load_mode choose_preferred_load_mode(const std::vector<std::string> & paths) {
+    const uint64_t total_bytes = sum_model_files_bytes(paths);
+    const uint64_t avail_bytes = get_available_ram_bytes();
+    if (total_bytes > 0ULL && avail_bytes > 0ULL &&
+        static_cast<double>(total_bytes) * 1.15 < static_cast<double>(avail_bytes)) {
+        return LLAMA_LOAD_MODE_NONE;
+    }
+    return LLAMA_LOAD_MODE_MMAP;
+}
+
+struct SolusThreadPolicyGuard {
+    bool have_affinity = false;
+    cpu_set_t prev_affinity;
+    bool have_nice = false;
+    int prev_nice = 0;
+
+    explicit SolusThreadPolicyGuard(int target_threads, int target_nice = -4) {
+        CPU_ZERO(&prev_affinity);
+        have_affinity = sched_getaffinity(0, sizeof(prev_affinity), &prev_affinity) == 0;
+        const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+        errno = 0;
+        const int n = getpriority(PRIO_PROCESS, tid);
+        if (!(n == -1 && errno != 0)) {
+            have_nice = true;
+            prev_nice = n;
+        }
+        setpriority(PRIO_PROCESS, tid, std::clamp(target_nice, -10, 19));
+
+        const auto & sorted = get_cpus_sorted_by_freq_desc();
+        if (target_threads > 0 &&
+            has_heterogeneous_cpu_freqs() &&
+            static_cast<size_t>(target_threads) < sorted.size()) {
+            cpu_set_t pin_set;
+            CPU_ZERO(&pin_set);
+            for (int i = 0; i < target_threads; ++i) {
+                CPU_SET(sorted[static_cast<size_t>(i)], &pin_set);
+            }
+            sched_setaffinity(0, sizeof(pin_set), &pin_set);
+        }
+    }
+
+    ~SolusThreadPolicyGuard() {
+        if (have_affinity) {
+            sched_setaffinity(0, sizeof(prev_affinity), &prev_affinity);
+        }
+        if (have_nice) {
+            const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+            setpriority(PRIO_PROCESS, tid, prev_nice);
+        }
+    }
+};
+#else
+struct SolusThreadPolicyGuard {
+    explicit SolusThreadPolicyGuard(int, int = -4) {}
+};
+#endif
+
 struct LlamaContextHolder {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
@@ -270,9 +594,133 @@ struct LlamaContextHolder {
     int n_threads = 4;
     int n_threads_batch = 4;
     int n_ctx = 2048;
-    int n_batch = 256;
-    int n_ubatch = 128;
+    int n_batch = 512;
+    int n_ubatch = 512;
+    std::string load_mode_name = "mmap";
+    std::string kv_type_name = "f16";
+    std::string fa_type_name = "auto";
     std::vector<llama_token> cached_tokens;
+
+    // Cached compiled Jinja2 chat template: avoids re-parsing model metadata 3-4x per turn.
+    common_chat_templates_ptr chat_templates;
+    bool chat_templates_initialized = false;
+    std::mutex chat_templates_mutex;
+
+    const common_chat_templates * get_or_init_chat_templates() {
+        std::lock_guard<std::mutex> lock(chat_templates_mutex);
+        if (!chat_templates_initialized) {
+            chat_templates_initialized = true;
+            if (model) {
+                chat_templates = safe_chat_templates(model);
+            }
+        }
+        return chat_templates.get();
+    }
+
+    // Persistent ggml worker pool (IRIDIS optimization): avoids creating/joining
+    // worker threads on every decoded token for CPU-only loads. Resolved dynamically
+    // via ggml_backend_reg_get_proc_address because Solus uses GGML_BACKEND_DL=ON.
+    // Reuses one shared pool when batch_n == dec_n (matching IRIDIS & PocketPal).
+    // If the user explicitly spans efficiency cores on a big.LITTLE SoC, disable
+    // hybrid spin-polling (poll = 0) so fast cores do not busy-spin on stragglers.
+    ggml_threadpool * threadpool = nullptr;
+    ggml_threadpool * threadpool_batch = nullptr;
+    decltype(ggml_threadpool_free) * threadpool_free_fn = nullptr;
+    decltype(ggml_threadpool_pause) * threadpool_pause_fn = nullptr;
+    int threadpool_threads = 0;
+    int threadpool_batch_threads = 0;
+    std::mutex threadpool_mutex;
+
+    void ensure_threadpool() {
+        if (!ctx || active_backend != SOLUS_BACKEND_CPU) return;
+        const int dec_n = n_threads;
+        const int batch_n = n_threads_batch > 0 ? n_threads_batch : dec_n;
+        if (dec_n <= 1 && batch_n <= 1) return;
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (threadpool && threadpool_threads == dec_n && threadpool_batch_threads == batch_n) return;
+        if (threadpool || threadpool_batch) {
+            llama_detach_threadpool(ctx);
+            if (threadpool_free_fn) {
+                if (threadpool) threadpool_free_fn(threadpool);
+                if (threadpool_batch && threadpool_batch != threadpool) threadpool_free_fn(threadpool_batch);
+            }
+            threadpool = nullptr;
+            threadpool_batch = nullptr;
+            threadpool_threads = 0;
+            threadpool_batch_threads = 0;
+        }
+        auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu_dev) return;
+        auto * reg = ggml_backend_dev_backend_reg(cpu_dev);
+        if (!reg) return;
+        auto * new_fn = reinterpret_cast<decltype(ggml_threadpool_new) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+        auto * free_fn = reinterpret_cast<decltype(ggml_threadpool_free) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+        if (!new_fn || !free_fn) return;
+
+        threadpool_free_fn = free_fn;
+        threadpool_pause_fn = reinterpret_cast<decltype(ggml_threadpool_pause) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_pause"));
+
+        const bool hetero = has_heterogeneous_cpu_freqs();
+        const int perf_cores = get_perf_core_count();
+
+        ggml_threadpool * dec_tp = nullptr;
+        {
+            SolusThreadPolicyGuard dec_pin(dec_n, -4);
+            ggml_threadpool_params tpp = ggml_threadpool_params_default(dec_n);
+            tpp.paused = true;
+            if (hetero && dec_n > perf_cores) {
+                tpp.poll = 0;
+            }
+            dec_tp = new_fn(&tpp);
+        }
+        if (!dec_tp) return;
+
+        ggml_threadpool * bat_tp = dec_tp;
+        if (batch_n != dec_n) {
+            SolusThreadPolicyGuard batch_pin(batch_n, -4);
+            ggml_threadpool_params tpp_batch = ggml_threadpool_params_default(batch_n);
+            tpp_batch.paused = true;
+            if (hetero && batch_n > perf_cores) {
+                tpp_batch.poll = 0;
+            }
+            bat_tp = new_fn(&tpp_batch);
+            if (!bat_tp) {
+                free_fn(dec_tp);
+                return;
+            }
+        }
+        threadpool = dec_tp;
+        threadpool_batch = bat_tp;
+        threadpool_threads = dec_n;
+        threadpool_batch_threads = batch_n;
+        llama_attach_threadpool(ctx, threadpool, threadpool_batch);
+    }
+
+    void idle_threadpool() {
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (threadpool_pause_fn) {
+            if (threadpool) threadpool_pause_fn(threadpool);
+            if (threadpool_batch && threadpool_batch != threadpool) threadpool_pause_fn(threadpool_batch);
+        }
+    }
+
+    void free_threadpool() {
+        std::lock_guard<std::mutex> tp_lock(threadpool_mutex);
+        if (ctx && (threadpool || threadpool_batch)) {
+            llama_detach_threadpool(ctx);
+        }
+        if (threadpool_free_fn) {
+            if (threadpool) threadpool_free_fn(threadpool);
+            if (threadpool_batch && threadpool_batch != threadpool) threadpool_free_fn(threadpool_batch);
+        }
+        threadpool = nullptr;
+        threadpool_batch = nullptr;
+        threadpool_threads = 0;
+        threadpool_batch_threads = 0;
+    }
 
     std::atomic<uint64_t> active_generation_id{0};
     std::atomic<uint64_t> cancelled_generation_id{0};
@@ -296,6 +744,8 @@ struct LlamaContextHolder {
             multimodal->free();
             multimodal.reset();
         }
+        free_threadpool();
+        chat_templates.reset();
         if (ctx) {
             llama_free(ctx);
             ctx = nullptr;
@@ -593,14 +1043,11 @@ struct NativeLeaseGuard {
 
     bool try_acquire() {
         if (!holder) return false;
-        holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
+        std::lock_guard<std::mutex> lock(holder->state_mutex);
         if (holder->is_closed.load(std::memory_order_acquire)) {
-            if (holder->active_leases.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lock(holder->state_mutex);
-                holder->gen_cv.notify_all();
-            }
             return false;
         }
+        holder->active_leases.fetch_add(1, std::memory_order_acq_rel);
         lease_acquired = true;
         return true;
     }
@@ -638,7 +1085,8 @@ static bool format_and_tokenize_prompt(
         size_t history_skip = 0,
         size_t document_limit = SIZE_MAX,
         bool enable_thinking = true,
-        std::unique_ptr<common_chat_session> * out_session = nullptr) {
+        std::unique_ptr<common_chat_session> * out_session = nullptr,
+        double * out_session_ms = nullptr) {
     if (!holder || !holder->model || !holder->vocab || !holder->ctx) {
         out_error = "Model context is invalid";
         out_failure_category = SOLUS_FAILURE_UNKNOWN;
@@ -648,7 +1096,7 @@ static bool format_and_tokenize_prompt(
     if (!holder->tool_request_json.empty()) {
         try {
             const auto request = common_json::parse(holder->tool_request_json);
-            auto tmpls = safe_chat_templates(holder->model);
+            const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
             if (!tmpls) throw std::runtime_error("No chat template");
             common_chat_templates_inputs inputs;
             inputs.messages = common_chat_msgs_parse_oaicompat(request.at("messages"));
@@ -657,10 +1105,23 @@ static bool format_and_tokenize_prompt(
             inputs.enable_thinking = enable_thinking;
             inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
-            auto params = common_chat_templates_apply(tmpls.get(), inputs);
-            out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
+            std::unique_ptr<common_chat_session> local_session;
+            std::string prompt_text;
+            const auto sess_t0 = std::chrono::steady_clock::now();
+            if (out_session) {
+                local_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
+                prompt_text = local_session->prompt().str();
+                if (out_session_ms) {
+                    *out_session_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sess_t0).count();
+                }
+            } else {
+                auto params = common_chat_templates_apply(tmpls, inputs);
+                prompt_text = params.prompt.str();
+            }
+            out_tokens = common_tokenize(holder->ctx, prompt_text, true, true);
             strip_duplicate_leading_bos(holder->vocab, out_tokens);
             uint32_t reserve = output_token_reserve(holder->n_ctx, requested_output_tokens);
+            bool trimmed_messages = false;
             while (out_tokens.size() + reserve > static_cast<size_t>(holder->n_ctx)) {
                 // Drop complete old user turns, preserving all calls/results in the current turn.
                 size_t last_user = inputs.messages.size();
@@ -681,7 +1142,8 @@ static bool format_and_tokenize_prompt(
                     }
                     if (!trimmed) break;
                 }
-                params = common_chat_templates_apply(tmpls.get(), inputs);
+                trimmed_messages = true;
+                auto params = common_chat_templates_apply(tmpls, inputs);
                 out_tokens = common_tokenize(holder->ctx, params.prompt.str(), true, true);
                 strip_duplicate_leading_bos(holder->vocab, out_tokens);
             }
@@ -698,7 +1160,14 @@ static bool format_and_tokenize_prompt(
                 return false;
             }
             if (out_session) {
-                *out_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, inputs);
+                if (trimmed_messages || !local_session) {
+                    const auto rebuild_t0 = std::chrono::steady_clock::now();
+                    local_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
+                    if (out_session_ms) {
+                        *out_session_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rebuild_t0).count();
+                    }
+                }
+                *out_session = std::move(local_session);
                 if (request.value("allow_calls", true) && (*out_session)->parser().empty()) throw std::runtime_error("Template has no tool-call parser");
             }
             return true;
@@ -772,9 +1241,11 @@ static bool format_and_tokenize_prompt(
 
     std::string formatted_prompt;
     bool applied_chat_template = false;
+    std::unique_ptr<common_chat_session> local_session;
+    bool modified_messages = false;
 
     if (!roles_storage.empty()) {
-        common_chat_templates_ptr tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         if (tmpls) {
             common_chat_templates_inputs inputs;
             for (size_t i = 0; i < roles_storage.size(); ++i) {
@@ -789,12 +1260,30 @@ static bool format_and_tokenize_prompt(
             inputs.enable_thinking = enable_thinking;
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
 
-            try {
-                common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), inputs);
-                formatted_prompt = chat_params.prompt.str();
-                applied_chat_template = true;
-            } catch (const std::exception & e) {
-                LOGW("SolusLlamaJNI: common_chat_templates_apply failed: %s", e.what());
+            if (out_session) {
+                const auto sess_t0 = std::chrono::steady_clock::now();
+                try {
+                    local_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
+                    formatted_prompt = local_session->prompt().str();
+                    applied_chat_template = true;
+                } catch (const std::exception & e) {
+                    LOGW("SolusLlamaJNI: common_chat_session init failed: %s", e.what());
+                    local_session.reset();
+                } catch (...) {
+                    local_session.reset();
+                }
+                if (out_session_ms) {
+                    *out_session_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sess_t0).count();
+                }
+            }
+            if (!applied_chat_template) {
+                try {
+                    common_chat_params chat_params = common_chat_templates_apply(tmpls, inputs);
+                    formatted_prompt = chat_params.prompt.str();
+                    applied_chat_template = true;
+                } catch (const std::exception & e) {
+                    LOGW("SolusLlamaJNI: common_chat_templates_apply failed: %s", e.what());
+                }
             }
         }
 
@@ -826,7 +1315,8 @@ static bool format_and_tokenize_prompt(
     uint32_t reserve = output_token_reserve(static_cast<uint32_t>(holder->n_ctx), requested_output_tokens);
 
     auto reformat_and_tokenize = [&]() -> bool {
-        common_chat_templates_ptr loop_tmpls = safe_chat_templates(holder->model);
+        modified_messages = true;
+        const common_chat_templates * loop_tmpls = holder->get_or_init_chat_templates();
         if (loop_tmpls) {
             common_chat_templates_inputs loop_inputs;
             for (size_t i = 0; i < roles_storage.size(); ++i) {
@@ -841,7 +1331,7 @@ static bool format_and_tokenize_prompt(
             loop_inputs.enable_thinking = enable_thinking;
             loop_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
             try {
-                common_chat_params chat_params = common_chat_templates_apply(loop_tmpls.get(), loop_inputs);
+                common_chat_params chat_params = common_chat_templates_apply(loop_tmpls, loop_inputs);
                 formatted_prompt = chat_params.prompt.str();
                 out_tokens = common_tokenize(holder->ctx, formatted_prompt, true, true);
                 strip_duplicate_leading_bos(holder->vocab, out_tokens);
@@ -911,25 +1401,33 @@ static bool format_and_tokenize_prompt(
     }
 
     if (out_session && applied_chat_template && !roles_storage.empty()) {
-        common_chat_templates_ptr final_tmpls = safe_chat_templates(holder->model);
-        if (final_tmpls) {
-            common_chat_templates_inputs final_inputs;
-            for (size_t i = 0; i < roles_storage.size(); ++i) {
-                common_chat_msg msg;
-                msg.role = roles_storage[i];
-                msg.content = contents_storage[i];
-                final_inputs.messages.push_back(msg);
+        if (!modified_messages && local_session) {
+            *out_session = std::move(local_session);
+        } else {
+            const common_chat_templates * final_tmpls = holder->get_or_init_chat_templates();
+            if (final_tmpls) {
+                common_chat_templates_inputs final_inputs;
+                for (size_t i = 0; i < roles_storage.size(); ++i) {
+                    common_chat_msg msg;
+                    msg.role = roles_storage[i];
+                    msg.content = contents_storage[i];
+                    final_inputs.messages.push_back(msg);
+                }
+                final_inputs.add_generation_prompt = true;
+                final_inputs.use_jinja = true;
+                final_inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+                final_inputs.enable_thinking = enable_thinking;
+                final_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
+                const auto rebuild_t0 = std::chrono::steady_clock::now();
+                try {
+                    *out_session = std::make_unique<common_chat_session>(final_tmpls, holder->vocab, final_inputs);
+                } catch (const std::exception & e) {
+                    LOGW("SolusLlamaJNI: common_chat_session init failed: %s", e.what());
+                } catch (...) {}
+                if (out_session_ms) {
+                    *out_session_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rebuild_t0).count();
+                }
             }
-            final_inputs.add_generation_prompt = true;
-            final_inputs.use_jinja = true;
-            final_inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
-            final_inputs.enable_thinking = enable_thinking;
-            final_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
-            try {
-                *out_session = std::make_unique<common_chat_session>(final_tmpls.get(), holder->vocab, final_inputs);
-            } catch (const std::exception & e) {
-                LOGW("SolusLlamaJNI: common_chat_session init failed: %s", e.what());
-            } catch (...) {}
         }
     }
 
@@ -986,10 +1484,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsTools(JNIEnv *, jcl
     NativeLeaseGuard lease_guard(holder);
     if (!lease_guard.try_acquire() || !holder->model) return JNI_FALSE;
     try {
-        auto tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         if (!tmpls) return JNI_FALSE;
-        auto caps = common_chat_templates_get_caps(tmpls.get());
-        return (caps["supports_tools"] && caps["supports_tool_calls"]) ? JNI_TRUE : JNI_FALSE;
+        auto caps = common_chat_templates_get_caps(tmpls);
+        return (caps.value("supports_tools", false) && caps.value("supports_tool_calls", false)) ? JNI_TRUE : JNI_FALSE;
     } catch (...) { return JNI_FALSE; }
 }
 
@@ -1066,14 +1564,27 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
         return nullptr;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_last_error_log.clear();
+        g_load_error_lines.clear();
+    }
     struct gguf_init_params params = {
         /* .no_alloc   = */ true,
         /* .ctx        = */ nullptr,
     };
     struct gguf_context * ctx = gguf_init_from_file(model_path.c_str(), params);
     if (!ctx) {
+        std::vector<std::string> errors_copy;
+        std::string last_err;
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
+        }
+        const auto classified = classify_load_failure(errors_copy, last_err.empty() ? "Failed to parse GGUF file header or invalid format" : last_err);
         std::ostringstream err_json;
-        err_json << "{\"valid\":false,\"error\":\"Failed to parse GGUF file header or invalid format\"}";
+        err_json << "{\"valid\":false,\"error\":\"" << escape_json(classified.second) << "\"}";
         return safe_new_string(env, err_json.str());
     }
 
@@ -1093,11 +1604,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInspectModel(
         if (key_idx < 0) return 0;
         enum gguf_type type = gguf_get_kv_type(ctx, key_idx);
         if (type == GGUF_TYPE_UINT32) return gguf_get_val_u32(ctx, key_idx);
-        if (type == GGUF_TYPE_INT32) return static_cast<uint32_t>(gguf_get_val_i32(ctx, key_idx));
+        if (type == GGUF_TYPE_INT32) { int32_t v = gguf_get_val_i32(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         if (type == GGUF_TYPE_UINT16) return gguf_get_val_u16(ctx, key_idx);
-        if (type == GGUF_TYPE_INT16) return static_cast<uint32_t>(gguf_get_val_i16(ctx, key_idx));
+        if (type == GGUF_TYPE_INT16) { int16_t v = gguf_get_val_i16(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         if (type == GGUF_TYPE_UINT64) return static_cast<uint32_t>(gguf_get_val_u64(ctx, key_idx));
-        if (type == GGUF_TYPE_INT64) return static_cast<uint32_t>(gguf_get_val_i64(ctx, key_idx));
+        if (type == GGUF_TYPE_INT64) { int64_t v = gguf_get_val_i64(ctx, key_idx); return v > 0 ? static_cast<uint32_t>(v) : 0; }
         return 0;
     };
 
@@ -1472,6 +1983,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     {
         std::lock_guard<std::mutex> lock(g_log_mutex);
         g_last_error_log.clear();
+        g_load_error_lines.clear();
     }
 
     int requested_backend = backend;
@@ -1487,7 +1999,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
 
     llama_model_params mparams = llama_model_default_params();
     llama_context_params cparams = llama_context_default_params();
-    mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+    const llama_load_mode preferred_load_mode = choose_preferred_load_mode(model_paths);
+    const llama_load_mode alt_load_mode = (preferred_load_mode == LLAMA_LOAD_MODE_NONE)
+        ? LLAMA_LOAD_MODE_MMAP
+        : LLAMA_LOAD_MODE_NONE;
+    mparams.load_mode = preferred_load_mode;
+    mparams.use_extra_bufts = true;
 
     if (op_control) {
         op_control->set_stage(requested_backend == SOLUS_BACKEND_VULKAN ? "GpuLoading" : "CpuLoading");
@@ -1527,6 +2044,11 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         }
     };
 
+    auto has_deterministic_failure = [&]() -> bool {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        return is_deterministic_load_error(g_load_error_lines);
+    };
+
     TRACE_BEGIN("model_loading");
     llama_model * model = load_model_helper(mparams);
 
@@ -1537,34 +2059,47 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         return 0;
     }
 
-    if (!model && mparams.load_mode == LLAMA_LOAD_MODE_MMAP) {
-        mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+    if (!model && !has_deterministic_failure()) {
+        mparams.load_mode = alt_load_mode;
         model = load_model_helper(mparams);
     }
 
-    // Vulkan fallback to CPU if model loading failed on GPU
-    if (!model && mparams.n_gpu_layers > 0) {
+    // Vulkan fallback to CPU if model loading failed on GPU (skip pointless retries on deterministic schema/file errors)
+    if (!model && mparams.n_gpu_layers > 0 && !has_deterministic_failure()) {
         configure_cpu_backend_params(mparams, cparams);
         holder->gpu_devices_storage.clear();
         effective_gpu_layers = 0;
         requested_backend = SOLUS_BACKEND_CPU;
         holder->requested_backend = SOLUS_BACKEND_CPU;
-        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mparams.load_mode = preferred_load_mode;
         model = load_model_helper(mparams);
-        if (!model) {
-            mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+        if (!model && !has_deterministic_failure()) {
+            mparams.load_mode = alt_load_mode;
             model = load_model_helper(mparams);
         }
     }
     TRACE_END();
+    if (model) {
+        holder->load_mode_name = load_mode_name_str(mparams.load_mode);
+        LOGI("SolusLlamaJNI: Model loaded load_mode=%s extra_bufts=%s backend=%s n_gpu_layers=%d",
+             holder->load_mode_name.c_str(),
+             mparams.use_extra_bufts ? "true" : "false",
+             (mparams.n_gpu_layers > 0) ? "Vulkan" : "CPU",
+             mparams.n_gpu_layers);
+    }
 
     if (!model) {
-        std::string err_detail;
+        std::vector<std::string> errors_copy;
+        std::string last_err;
         {
             std::lock_guard<std::mutex> lock(g_log_mutex);
-            err_detail = g_last_error_log.empty() ? "Unsupported architecture or invalid GGUF model files" : g_last_error_log;
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
         }
-        set_last_failure(SOLUS_FAILURE_UNKNOWN, -1, err_detail);
+        const auto classified = classify_load_failure(errors_copy, last_err);
+        const int fail_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                              (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -1;
+        set_last_failure(classified.first, fail_code, classified.second);
         return 0;
     }
 
@@ -1591,13 +2126,15 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
         effective_ctx = 2048;
     }
 
-    int effective_threads = n_threads > 0 ? n_threads : (int)std::max(1u, std::thread::hardware_concurrency());
-    if (effective_threads > 8) effective_threads = 8;
+    const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
+    const int max_allowed_threads = std::min(32, std::max(8, hw_cores));
+    int effective_threads = n_threads > 0 ? n_threads : std::min(8, hw_cores);
+    if (effective_threads > max_allowed_threads) effective_threads = max_allowed_threads;
     int effective_threads_batch = n_threads_batch > 0 ? n_threads_batch : effective_threads;
-    if (effective_threads_batch > 8) effective_threads_batch = 8;
+    if (effective_threads_batch > max_allowed_threads) effective_threads_batch = max_allowed_threads;
 
-    uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 256;
-    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 128;
+    uint32_t eff_batch = n_batch > 0 ? static_cast<uint32_t>(n_batch) : 512;
+    uint32_t eff_ubatch = n_ubatch > 0 ? static_cast<uint32_t>(n_ubatch) : 512;
     if (eff_batch > static_cast<uint32_t>(effective_ctx)) eff_batch = static_cast<uint32_t>(effective_ctx);
     if (eff_ubatch > eff_batch) eff_ubatch = eff_batch;
 
@@ -1624,43 +2161,93 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     holder->active_backend = (mparams.n_gpu_layers > 0) ? SOLUS_BACKEND_VULKAN : SOLUS_BACKEND_CPU;
     holder->n_gpu_layers = effective_gpu_layers;
 
+    const bool allow_kv_q8 = (model && !llama_model_has_encoder(model));
     cparams.n_ctx = static_cast<uint32_t>(effective_ctx);
     cparams.n_batch = eff_batch;
     cparams.n_ubatch = eff_ubatch;
+    cparams.n_seq_max = 1;
+    cparams.kv_unified = false;
+    cparams.no_perf = true;
     cparams.n_threads = effective_threads;
     cparams.n_threads_batch = effective_threads_batch;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (allow_kv_q8) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
     cparams.abort_callback = llama_jni_abort_callback;
     cparams.abort_callback_data = holder.get();
 
-    llama_context * ctx = llama_init_from_model(model, cparams);
-    if (!ctx && mparams.n_gpu_layers > 0) {
+    auto init_ctx_with_fa_kv_fallback = [&](llama_model * m, llama_context_params & cp) -> llama_context * {
+        llama_context * created = llama_init_from_model(m, cp);
+        if (!created && allow_kv_q8 && (cp.type_k != GGML_TYPE_F16 || cp.type_v != GGML_TYPE_F16) && !(op_control && op_control->is_cancelled())) {
+            LOGW("SolusLlamaJNI: Q8_0 KV cache init failed; retrying with F16 KV cache + Flash Attention AUTO");
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                g_last_error_log.clear();
+                g_load_error_lines.clear();
+            }
+            cp.type_k = GGML_TYPE_F16;
+            cp.type_v = GGML_TYPE_F16;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+            created = llama_init_from_model(m, cp);
+        }
+        if (!created && cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED && !(op_control && op_control->is_cancelled())) {
+            LOGW("SolusLlamaJNI: Flash Attention AUTO init failed; retrying with Flash Attention DISABLED");
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                g_last_error_log.clear();
+                g_load_error_lines.clear();
+            }
+            cp.type_k = GGML_TYPE_F16;
+            cp.type_v = GGML_TYPE_F16;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+            created = llama_init_from_model(m, cp);
+        }
+        return created;
+    };
+
+    llama_context * ctx = init_ctx_with_fa_kv_fallback(model, cparams);
+    if (!ctx && mparams.n_gpu_layers > 0 && !(op_control && op_control->is_cancelled())) {
         // Fallback to CPU if GPU context allocation failed
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            g_last_error_log.clear();
+            g_load_error_lines.clear();
+        }
         configure_cpu_backend_params(mparams, cparams);
         holder->gpu_devices_storage.clear();
         effective_gpu_layers = 0;
         requested_backend = SOLUS_BACKEND_CPU;
         holder->requested_backend = SOLUS_BACKEND_CPU;
-        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+        mparams.load_mode = preferred_load_mode;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        if (allow_kv_q8) {
+            cparams.type_k = GGML_TYPE_Q8_0;
+            cparams.type_v = GGML_TYPE_Q8_0;
+        }
         llama_model_free(model);
         model = nullptr;
         holder->model = nullptr;
         holder->vocab = nullptr;
         model = load_model_helper(mparams);
-        if (!model) {
-            mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+        if (!model && !has_deterministic_failure() && !(op_control && op_control->is_cancelled())) {
+            mparams.load_mode = alt_load_mode;
             model = load_model_helper(mparams);
         }
         if (model) {
+            holder->load_mode_name = load_mode_name_str(mparams.load_mode);
             vocab = llama_model_get_vocab(model);
             holder->model = model;
             holder->vocab = vocab;
-            ctx = llama_init_from_model(model, cparams);
+            ctx = init_ctx_with_fa_kv_fallback(model, cparams);
         }
     }
 
-    if (!ctx && model) {
+    if (!ctx && model && !(op_control && op_control->is_cancelled())) {
         const uint32_t fallback_ctxs[] = { 1024u, 512u };
         for (uint32_t fallback_ctx : fallback_ctxs) {
+            if (op_control && op_control->is_cancelled()) break;
             if (cparams.n_ctx <= fallback_ctx) continue;
             cparams.n_ctx = fallback_ctx;
             if (llama_model_has_encoder(model)) {
@@ -1679,11 +2266,29 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
     }
 
     if (!ctx) {
-        set_last_failure(SOLUS_FAILURE_OUT_OF_MEMORY, -9, "Failed to allocate llama context");
+        if (op_control && op_control->is_cancelled()) {
+            set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Model loading cancelled by user");
+            return 0;
+        }
+        std::vector<std::string> errors_copy;
+        std::string last_err;
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            errors_copy = g_load_error_lines;
+            last_err = g_last_error_log;
+        }
+        const auto classified = classify_load_failure(errors_copy, last_err.empty() ? "Failed to allocate llama context" : last_err);
+        const int fail_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                              (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -9;
+        const int fail_cat = (classified.first == SOLUS_FAILURE_UNKNOWN) ? SOLUS_FAILURE_OUT_OF_MEMORY : classified.first;
+        set_last_failure(fail_cat, fail_code, classified.second);
         return 0;
     }
 
     holder->ctx = ctx;
+    holder->kv_type_name = (cparams.type_k == GGML_TYPE_Q8_0) ? "q8_0" : "f16";
+    holder->fa_type_name = (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) ? "auto" :
+                           (cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED) ? "on" : "off";
     holder->n_ctx = static_cast<int>(llama_n_ctx(ctx));
     holder->n_batch = static_cast<int>(llama_n_batch(ctx));
     holder->n_ubatch = static_cast<int>(llama_n_ubatch(ctx));
@@ -1701,12 +2306,36 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeInitModelBundle(
 
     // Initialize multimodal projector if specified
     if (!projector_path.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(g_log_mutex);
+            g_last_error_log.clear();
+            g_load_error_lines.clear();
+        }
         holder->multimodal = std::make_unique<LlamaMultimodalContext>();
         std::string mm_err;
-        bool mm_ok = holder->multimodal->init(projector_path, model, (holder->active_backend == SOLUS_BACKEND_VULKAN), effective_threads, mm_err, op_control.get());
+        // Safe mobile default: keep vision projector on CPU unless Vulkan offload is explicitly active.
+        const bool mm_use_gpu = (holder->requested_backend == SOLUS_BACKEND_VULKAN &&
+                                 holder->active_backend == SOLUS_BACKEND_VULKAN &&
+                                 holder->n_gpu_layers > 0);
+        bool mm_ok = holder->multimodal->init(projector_path, model, mm_use_gpu, effective_threads_batch, mm_err, op_control.get());
         if (!mm_ok) {
-            LOGE("SolusLlamaJNI: Multimodal projector initialization failed: %s", mm_err.c_str());
-            set_last_failure(SOLUS_FAILURE_BACKEND_EXECUTION, -4, "Multimodal projector initialization failed: " + mm_err);
+            if (op_control && op_control->is_cancelled()) {
+                set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Multimodal projector loading cancelled by user");
+                return 0;
+            }
+            std::vector<std::string> errors_copy;
+            std::string last_err;
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                errors_copy = g_load_error_lines;
+                last_err = g_last_error_log;
+            }
+            const auto classified = classify_load_failure(errors_copy, last_err.empty() ? mm_err : last_err);
+            const int mm_code = (classified.first == SOLUS_FAILURE_OUT_OF_MEMORY) ? -9 :
+                                (classified.first == SOLUS_FAILURE_UNSUPPORTED_TEMPLATE) ? -3 : -4;
+            const int mm_cat = (classified.first == SOLUS_FAILURE_UNKNOWN) ? SOLUS_FAILURE_BACKEND_EXECUTION : classified.first;
+            LOGE("SolusLlamaJNI: Multimodal projector initialization failed: %s", classified.second.c_str());
+            set_last_failure(mm_cat, mm_code, "Multimodal projector initialization failed: " + classified.second);
             return 0;
         }
     }
@@ -1847,6 +2476,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         holder->stop_requested.store(false, std::memory_order_release);
         holder->op_control.reset(); // The initialization token must not own later turns.
         already_cancelled = gid != 0 && holder->cancelled_generation_id.load(std::memory_order_acquire) >= gid;
+        if (holder->multimodal) {
+            if (already_cancelled) holder->multimodal->request_cancel();
+            else holder->multimodal->clear_cancel();
+        }
     }
     if (already_cancelled) {
         if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
@@ -1937,11 +2570,23 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     const auto prefill_started = std::chrono::steady_clock::now();
+    double tmpl_tok_ms = 0.0;
+    double chat_session_ms = 0.0;
+    auto kv_eval_started = prefill_started;
+    // Pin inference + newly spawned ggml worker pool to fastest cores & raise priority
+    // for the duration of this turn; restores exact caller affinity/nice on exit.
+    SolusThreadPolicyGuard thread_policy_guard(std::max(holder->n_threads, holder->n_threads_batch), -4);
+    holder->ensure_threadpool();
+    struct PoolIdleGuard {
+        LlamaContextHolder * h;
+        ~PoolIdleGuard() { if (h) h->idle_threadpool(); }
+    } pool_idle_guard{holder.get()};
+
     int n_cur = 0;
     size_t prompt_tokens_count = 0;
     size_t reused_tokens_count = 0;
 
-    int batch_size = holder->n_batch > 0 ? holder->n_batch : 256;
+    int batch_size = holder->n_batch > 0 ? holder->n_batch : 512;
     lease_guard.batch = llama_batch_init(batch_size, 0, 1);
     lease_guard.batch_initialized = true;
     llama_batch & batch = lease_guard.batch;
@@ -2029,7 +2674,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             }
         }
 
-        common_chat_templates_ptr tmpls = safe_chat_templates(holder->model);
+        const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         std::string formatted_prompt;
         bool applied_template = false;
 
@@ -2047,15 +2692,30 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
             inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
 
+            const auto sess_t0 = std::chrono::steady_clock::now();
             try {
-                common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), inputs);
-                formatted_prompt = chat_params.prompt.str();
+                chat_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, inputs);
+                formatted_prompt = chat_session->prompt().str();
                 applied_template = true;
-                chat_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, inputs);
             } catch (const std::exception & e) {
-                LOGW("SolusLlamaJNI: Multimodal chat template apply failed: %s", e.what());
-            } catch (...) {}
+                LOGW("SolusLlamaJNI: Multimodal chat_session init failed: %s", e.what());
+                chat_session.reset();
+            } catch (...) {
+                chat_session.reset();
+            }
+            chat_session_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sess_t0).count();
+            if (!applied_template) {
+                try {
+                    common_chat_params chat_params = common_chat_templates_apply(tmpls, inputs);
+                    formatted_prompt = chat_params.prompt.str();
+                    applied_template = true;
+                } catch (const std::exception & e) {
+                    LOGW("SolusLlamaJNI: Multimodal chat template apply failed: %s", e.what());
+                } catch (...) {}
+            }
         }
+        kv_eval_started = std::chrono::steady_clock::now();
+        tmpl_tok_ms = std::chrono::duration<double, std::milli>(kv_eval_started - prefill_started).count();
 
         if (!applied_template) {
             if (!roles_storage.empty()) {
@@ -2152,11 +2812,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                         loop_inputs.chat_template_kwargs["enable_thinking"] = enable_thinking ? "true" : "false";
                         loop_inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
                         try {
-                            common_chat_params chat_params = common_chat_templates_apply(tmpls.get(), loop_inputs);
-                            formatted_prompt = chat_params.prompt.str();
-                            chat_session = std::make_unique<common_chat_session>(tmpls.get(), holder->vocab, loop_inputs);
+                            chat_session = std::make_unique<common_chat_session>(tmpls, holder->vocab, loop_inputs);
+                            formatted_prompt = chat_session->prompt().str();
                             continue;
-                        } catch (...) {}
+                        } catch (...) {
+                            chat_session.reset();
+                        }
                     }
                 }
             }
@@ -2189,16 +2850,30 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         std::vector<llama_token> prompt_tokens;
         std::string prompt_err;
         int prompt_cat = SOLUS_FAILURE_NONE;
-        if (!format_and_tokenize_prompt(holder.get(), env, prompt_str, roles_array, contents_array, prompt_tokens, prompt_err, prompt_cat, max_tokens, 0, SIZE_MAX, enable_thinking, &chat_session)) {
+        if (!format_and_tokenize_prompt(holder.get(), env, prompt_str, roles_array, contents_array, prompt_tokens, prompt_err, prompt_cat, max_tokens, 0, SIZE_MAX, enable_thinking, &chat_session, &chat_session_ms)) {
             set_last_failure(prompt_cat, -4, prompt_err);
             if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, prompt_err.c_str());
             return -4;
         }
+        kv_eval_started = std::chrono::steady_clock::now();
+        tmpl_tok_ms = std::chrono::duration<double, std::milli>(kv_eval_started - prefill_started).count();
 
         size_t reused_tokens = reusable_prompt_tokens(holder->cached_tokens, prompt_tokens);
         llama_memory_t mem = llama_get_memory(holder->ctx);
-        bool rm_ok = mem && llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(reused_tokens), -1);
+        // IRIDIS SWA guard: if sliding-window attention evicted the start of the cached prefix,
+        // partial rollback into an incomplete window is unsafe/invalid — clear cleanly instead.
+        if (reused_tokens > 0 && mem && llama_model_n_swa(holder->model) > 0) {
+            const llama_pos pos_min = llama_memory_seq_pos_min(mem, 0);
+            if (pos_min > 0 && static_cast<llama_pos>(reused_tokens) < pos_min) {
+                LOGI("SolusLlamaJNI: SWA evicted prefix (reused=%zu pos_min=%d); clearing KV cache", reused_tokens, static_cast<int>(pos_min));
+                reused_tokens = 0;
+            }
+        }
+        bool rm_ok = reused_tokens > 0 && mem && llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(reused_tokens), -1);
         if (reused_tokens == 0 || !rm_ok) {
+            if (reused_tokens > 0 && !rm_ok) {
+                LOGI("SolusLlamaJNI: KV partial rollback failed (reused=%zu); clearing KV cache", reused_tokens);
+            }
             clear_prompt_cache(holder);
             reused_tokens = 0;
         } else {
@@ -2240,8 +2915,18 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
 
             if (enc_res != 0) {
                 clear_prompt_cache(holder);
-                set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to encode prompt tokens");
-                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to encode prompt tokens");
+                if (enc_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                    set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during prompt encode");
+                    if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
+                    return 1;
+                }
+                std::string detail;
+                {
+                    std::lock_guard<std::mutex> lock(g_log_mutex);
+                    detail = g_last_error_log.empty() ? "Failed to encode prompt tokens" : "Failed to encode prompt tokens: " + g_last_error_log;
+                }
+                set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, detail);
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
                 return -5;
             }
 
@@ -2256,10 +2941,22 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             if (decoder_start_token == LLAMA_TOKEN_NULL) {
                 decoder_start_token = llama_vocab_bos(holder->vocab);
             }
+            if (decoder_start_token == LLAMA_TOKEN_NULL) {
+                clear_prompt_cache(holder);
+                set_last_failure(SOLUS_FAILURE_UNSUPPORTED_TEMPLATE, -3, "Model defines neither a decoder start token nor a BOS token");
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Model defines neither a decoder start token nor a BOS token");
+                return -3;
+            }
             batch.n_tokens = 0;
             batch_add(batch, decoder_start_token, 0, seq_ids, true);
-            if (llama_decode(holder->ctx, batch) != 0) {
+            int32_t start_dec_res = llama_decode(holder->ctx, batch);
+            if (start_dec_res != 0) {
                 clear_prompt_cache(holder);
+                if (start_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                    set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during decoder start");
+                    if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
+                    return 1;
+                }
                 set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to decode decoder start token");
                 if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to decode decoder start token");
                 return -5;
@@ -2270,6 +2967,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         } else {
             bool aborted = false;
             bool decode_failed = false;
+            int32_t last_dec_res = 0;
             for (size_t i = reused_tokens; i < prompt_tokens.size(); ++i) {
                 if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
                     aborted = true;
@@ -2281,6 +2979,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 if (batch.n_tokens == batch_size || is_last) {
                     int32_t dec_res = llama_decode(holder->ctx, batch);
                     if (dec_res != 0) {
+                        last_dec_res = dec_res;
                         decode_failed = true;
                         break;
                     }
@@ -2298,13 +2997,22 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
 
             if (decode_failed || aborted) {
                 clear_prompt_cache(holder);
-                if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                if (last_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
                     set_last_failure(SOLUS_FAILURE_USER_STOPPED, 1, "Stopped during prompt decode");
                     if (on_stop_method) call_jni_void_method_checked(env, callback_obj, on_stop_method);
                     return 1;
+                } else if (last_dec_res == 1) {
+                    set_last_failure(SOLUS_FAILURE_CONTEXT_CAPACITY, -7, "Context capacity exceeded during prompt decode (no KV slot available)");
+                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Context capacity exceeded during prompt decode (no KV slot available)");
+                    return -7;
                 } else {
-                    set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, "Failed to decode prompt tokens");
-                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to decode prompt tokens");
+                    std::string detail;
+                    {
+                        std::lock_guard<std::mutex> lock(g_log_mutex);
+                        detail = g_last_error_log.empty() ? "Failed to decode prompt tokens" : "Failed to decode prompt tokens: " + g_last_error_log;
+                    }
+                    set_last_failure(SOLUS_FAILURE_PROMPT_DECODE_FAILED, -5, detail);
+                    if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
                     return -5;
                 }
             }
@@ -2317,35 +3025,58 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     // Initialize Sampler Chain
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    if (!smpl) {
+        set_last_failure(SOLUS_FAILURE_OUT_OF_MEMORY, -9, "Failed to allocate sampler chain");
+        if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Failed to allocate sampler chain");
+        return -9;
+    }
     lease_guard.smpl = smpl;
 
-    float eff_repeat_penalty = repeat_penalty > 0.0f ? repeat_penalty : 1.1f;
-    if (eff_repeat_penalty > 1.0f) {
-        int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
-        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, eff_repeat_penalty, 0.0f, 0.0f));
-    }
-    float eff_top_p = top_p > 0.0f && top_p <= 1.0f ? top_p : 0.95f;
-    if (eff_top_p < 1.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(eff_top_p, 1));
-    }
-    int eff_top_k = top_k > 0 ? top_k : 40;
-    if (eff_top_k > 0) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(eff_top_k));
-    }
-    float eff_min_p = min_p > 0.0f && min_p < 1.0f ? min_p : 0.05f;
-    if (eff_min_p > 0.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_min_p(eff_min_p, 1));
-    }
     float eff_temp = temperature >= 0.0f ? temperature : 0.7f;
     if (eff_temp <= 0.0f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
+        float eff_repeat_penalty = repeat_penalty > 0.0f ? repeat_penalty : 1.1f;
+        if (eff_repeat_penalty > 1.0f) {
+            int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
+            llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, eff_repeat_penalty, 0.0f, 0.0f));
+        }
+        int eff_top_k = top_k > 0 ? top_k : (top_k < 0 ? 40 : 0);
+        if (eff_top_k > 0) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_top_k(eff_top_k));
+        }
+        float eff_top_p = (top_p > 0.0f && top_p <= 1.0f) ? top_p : (top_p < 0.0f ? 0.95f : 1.0f);
+        if (eff_top_p < 1.0f) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_top_p(eff_top_p, 1));
+        }
+        float eff_min_p = (min_p > 0.0f && min_p < 1.0f) ? min_p : (min_p < 0.0f ? 0.05f : 0.0f);
+        if (eff_min_p > 0.0f) {
+            llama_sampler_chain_add(smpl, llama_sampler_init_min_p(eff_min_p, 1));
+        }
         llama_sampler_chain_add(smpl, llama_sampler_init_temp(eff_temp));
         uint32_t eff_seed = seed != 0 ? static_cast<uint32_t>(seed) : LLAMA_DEFAULT_SEED;
         llama_sampler_chain_add(smpl, llama_sampler_init_dist(eff_seed));
     }
 
     const auto decode_started = std::chrono::steady_clock::now();
+    {
+        const double prefill_total_ms = std::chrono::duration<double, std::milli>(decode_started - prefill_started).count();
+        const double kv_eval_ms = std::chrono::duration<double, std::milli>(decode_started - kv_eval_started).count();
+        const size_t eval_tokens = prompt_tokens_count > reused_tokens_count ? (prompt_tokens_count - reused_tokens_count) : 0;
+        const double pp_tok_s = (kv_eval_ms > 0.0 && eval_tokens > 0) ? (static_cast<double>(eval_tokens) * 1000.0 / kv_eval_ms) : 0.0;
+        LOGI("SolusLlamaJNI: PREFILL total=%.0fms tmpl_tok=%.0fms sess=%.0fms kv_eval=%.0fms tok=%zu reused=%zu eval=%zu pp=%.1f tok/s ctx=%d b=%d/%d thr=%d/%d backend=%s load=%s kv=%s fa=%s",
+             prefill_total_ms, tmpl_tok_ms, chat_session_ms, kv_eval_ms,
+             prompt_tokens_count, reused_tokens_count, eval_tokens, pp_tok_s,
+             holder->n_ctx, holder->n_batch, holder->n_ubatch,
+             holder->n_threads, holder->n_threads_batch,
+             (holder->active_backend == SOLUS_BACKEND_VULKAN) ? "Vulkan" : "CPU",
+             holder->load_mode_name.c_str(),
+             holder->kv_type_name.c_str(),
+             holder->fa_type_name.c_str());
+    }
+    // Narrow the calling thread onto fast performance cores for memory-bound decode
+    // (prefill above ran across the wider n_threads_batch core mask).
+    SolusThreadPolicyGuard decode_policy_guard(holder->n_threads, -4);
     int n_generated = 0;
     int max_gen = max_tokens > 0 ? max_tokens : 1024;
     std::string utf8_stream_buf;
@@ -2357,9 +3088,17 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     bool thinking_started = false;
     bool thinking_finished = false;
     std::string rolling_piece_window;
+    std::string raw_generated;
     int consecutive_parser_failures = 0;
+    int silent_structured_tokens = 0;
+    bool emitted_any_structured = false;
     std::string last_accepted_content;
     std::string last_accepted_reasoning;
+    size_t last_accepted_content_len = 0;
+    size_t last_accepted_reasoning_len = 0;
+    bool last_sent_thinking_active = false;
+    bool sent_any_structured_frame = false;
+    auto last_structured_emit_time = std::chrono::steady_clock::now();
     if (chat_session && !chat_session->thinking_start_tag().empty()) {
         ReasoningPrefixState prefix_state = inspect_prefix_reasoning_state(
             chat_session->generation_prompt(),
@@ -2379,6 +3118,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     }
 
     while (n_generated < max_gen) {
+        holder->idle_threadpool();
         if (holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
             aborted = true;
             break;
@@ -2392,7 +3132,10 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             break;
         }
 
-        if (!audit_logits_numerics(holder->ctx, "PRE_SAMPLE", n_cur) || solus_has_numerical_anomaly()) {
+        const bool audit_full_logits =
+            (n_generated == 0) ||
+            (holder->active_backend == SOLUS_BACKEND_VULKAN && (n_generated & 31) == 0);
+        if (solus_has_numerical_anomaly() || (audit_full_logits && !audit_logits_numerics(holder->ctx, "PRE_SAMPLE", n_cur))) {
             set_last_failure(SOLUS_FAILURE_NUMERICAL_INSTABILITY, -2, "Numerical anomaly before sample");
             clear_prompt_cache(holder);
             if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Numerical anomaly before sample");
@@ -2400,6 +3143,13 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         }
 
         llama_token token = llama_sampler_sample(smpl, holder->ctx, -1);
+        const int32_t n_vocab_gen = llama_vocab_n_tokens(holder->vocab);
+        if (token < 0 || token >= n_vocab_gen) {
+            clear_prompt_cache(holder);
+            set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, "Sampler returned out-of-bounds token id");
+            if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Sampler returned out-of-bounds token id");
+            return -6;
+        }
 
         if (llama_vocab_is_eog(holder->vocab, token) || token == eos_token) {
             break;
@@ -2421,6 +3171,9 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         }
 
         std::string piece_to_emit = extract_complete_utf8(utf8_stream_buf);
+        if (!piece_to_emit.empty() && raw_generated.size() < 65536) {
+            raw_generated.append(piece_to_emit);
+        }
         if (!piece_to_emit.empty() && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
             if (!call_jni_string_method_checked(env, callback_obj, on_token_method, piece_to_emit.c_str())) {
                 aborted = true;
@@ -2441,8 +3194,17 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                 chat_session->feed(token_chunk);
                 consecutive_parser_failures = 0;
                 const auto & cmsg = chat_session->msg();
-                last_accepted_content = cmsg.content;
-                last_accepted_reasoning = cmsg.reasoning_content;
+                const bool structured_changed =
+                    !sent_any_structured_frame ||
+                    cmsg.content.size() != last_accepted_content_len ||
+                    cmsg.reasoning_content.size() != last_accepted_reasoning_len;
+                const bool has_visible_output = !cmsg.content.empty() || !cmsg.reasoning_content.empty();
+                if (has_visible_output) {
+                    emitted_any_structured = true;
+                    silent_structured_tokens = 0;
+                } else {
+                    silent_structured_tokens++;
+                }
                 if (!cmsg.reasoning_content.empty()) {
                     thinking_started = true;
                 }
@@ -2456,10 +3218,33 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                const bool state_flipped = is_thinking_active != last_sent_thinking_active;
+                const auto now_structured = std::chrono::steady_clock::now();
+                const bool interval_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now_structured - last_structured_emit_time).count() >= 40;
+                if ((has_visible_output || (is_thinking_active && emitted_any_structured)) &&
+                    (!sent_any_structured_frame || state_flipped || (structured_changed && interval_elapsed))) {
+                    sent_any_structured_frame = true;
+                    last_sent_thinking_active = is_thinking_active;
+                    last_accepted_content = cmsg.content;
+                    last_accepted_reasoning = cmsg.reasoning_content;
+                    last_accepted_content_len = cmsg.content.size();
+                    last_accepted_reasoning_len = cmsg.reasoning_content.size();
+                    last_structured_emit_time = now_structured;
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            cmsg.content.c_str(), cmsg.reasoning_content.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
+                }
+                // Guard against templates whose PEG parser silently swallows tokens (e.g. Qwen3.5/DeepSeek distills
+                // after a pre-closed <think>\n\n</think>\n\n prompt). In plain chat, reset chat_session so Kotlin's
+                // rawBuffer (parsed by ThinkingTextUtils) handles the full stream in O(1) per token.
+                if (holder->tool_request_json.empty() && !emitted_any_structured &&
+                    silent_structured_tokens >= 16 && raw_generated.find("<tool_call>") == std::string::npos) {
+                    LOGW("SolusLlamaJNI: structured parser produced no output after %d tokens; falling back to raw token stream",
+                         silent_structured_tokens);
+                    chat_session.reset();
                 }
             } catch (const std::exception & e) {
                 consecutive_parser_failures++;
@@ -2471,10 +3256,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
                     }
                 }
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                if (!last_accepted_content.empty() || !last_accepted_reasoning.empty() || (is_thinking_active && emitted_any_structured)) {
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
                     LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive failures; falling back to raw token stream (%s)",
@@ -2484,10 +3271,12 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
             } catch (...) {
                 consecutive_parser_failures++;
                 is_thinking_active = thinking_started && !thinking_finished;
-                if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                        last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
-                    aborted = true;
-                    break;
+                if (!last_accepted_content.empty() || !last_accepted_reasoning.empty() || (is_thinking_active && emitted_any_structured)) {
+                    if (!call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                            last_accepted_content.c_str(), last_accepted_reasoning.c_str(), is_thinking_active)) {
+                        aborted = true;
+                        break;
+                    }
                 }
                 if (consecutive_parser_failures >= 5 && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
                     LOGW("SolusLlamaJNI: disabling structured parser after %d consecutive unknown failures; falling back to raw token stream",
@@ -2500,15 +3289,26 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         batch.n_tokens = 0;
         batch_add(batch, token, static_cast<llama_pos>(n_cur), seq_ids, true);
 
-        if (llama_decode(holder->ctx, batch) != 0) {
-            if (!holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
-                clear_prompt_cache(holder);
-                set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, "Decode failed during token generation");
-                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Decode failed during token generation");
-                return -6;
+        const int32_t gen_dec_res = llama_decode(holder->ctx, batch);
+        if (gen_dec_res != 0) {
+            if (gen_dec_res == 2 || holder->stop_requested.load(std::memory_order_relaxed) || holder->is_closed.load(std::memory_order_relaxed)) {
+                aborted = true;
+                break;
             }
-            aborted = true;
-            break;
+            clear_prompt_cache(holder);
+            if (gen_dec_res == 1) {
+                set_last_failure(SOLUS_FAILURE_CONTEXT_CAPACITY, -7, "Context capacity exceeded during token generation (no KV slot available)");
+                if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, "Context capacity exceeded during token generation (no KV slot available)");
+                return -7;
+            }
+            std::string detail;
+            {
+                std::lock_guard<std::mutex> lock(g_log_mutex);
+                detail = g_last_error_log.empty() ? "Decode failed during token generation" : "Decode failed during token generation: " + g_last_error_log;
+            }
+            set_last_failure(SOLUS_FAILURE_GENERATION_DECODE_FAILED, -6, detail);
+            if (on_error_method) call_jni_string_method_checked(env, callback_obj, on_error_method, detail.c_str());
+            return -6;
         }
 
         holder->cached_tokens.push_back(token);
@@ -2516,30 +3316,35 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
         n_generated++;
     }
 
-    if (!utf8_stream_buf.empty() && !aborted && !holder->stop_requested.load(std::memory_order_relaxed)) {
+    if (!utf8_stream_buf.empty() && !aborted && !holder->stop_requested.load(std::memory_order_relaxed) && !holder->is_closed.load(std::memory_order_relaxed)) {
+        raw_generated.append(utf8_stream_buf);
         call_jni_string_method_checked(env, callback_obj, on_token_method, utf8_stream_buf.c_str());
     }
 
     if (chat_session) {
         try {
             chat_session->finish(); // common_chat_parse applies the template's native PEG parser.
+            const auto & msg = chat_session->msg();
             if (!holder->tool_request_json.empty() && !aborted) {
-                const auto & msg = chat_session->msg();
                 holder->tool_response_json = common_chat_msgs_to_json_oaicompat({msg}).at(0).dump();
             }
             if (on_structured_token_method && !aborted) {
-                const auto & cmsg = chat_session->msg();
-                call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
-                    cmsg.content.c_str(), cmsg.reasoning_content.c_str(), false);
+                const bool finish_has_visible = !msg.content.empty() || !msg.reasoning_content.empty();
+                if (finish_has_visible || emitted_any_structured || !holder->tool_request_json.empty()) {
+                    call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
+                        msg.content.c_str(), msg.reasoning_content.c_str(), false);
+                }
             }
         } catch (const std::exception & e) {
             LOGW("SolusLlamaJNI: chat_session finish error: %s", e.what());
-            if (on_structured_token_method && !aborted) {
+            if (on_structured_token_method && !aborted &&
+                (emitted_any_structured || !last_accepted_content.empty() || !last_accepted_reasoning.empty())) {
                 call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                     last_accepted_content.c_str(), last_accepted_reasoning.c_str(), false);
             }
         } catch (...) {
-            if (on_structured_token_method && !aborted) {
+            if (on_structured_token_method && !aborted &&
+                (emitted_any_structured || !last_accepted_content.empty() || !last_accepted_reasoning.empty())) {
                 call_jni_structured_token_method_checked(env, callback_obj, on_structured_token_method,
                     last_accepted_content.c_str(), last_accepted_reasoning.c_str(), false);
             }
@@ -2594,13 +3399,28 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeGenerateMultimodalStream(
     if (on_complete_method) call_jni_void_method_checked(env, callback_obj, on_complete_method);
     return 0;
 } catch (const std::bad_alloc &) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Native generation ran out of memory");
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/OutOfMemoryError")) {
+            env->ThrowNew(cls, "Native generation ran out of memory");
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 } catch (const std::exception & error) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), error.what());
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, error.what());
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 } catch (...) {
-    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Native generation failed");
+    if (!env->ExceptionCheck()) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, "Native generation failed");
+            env->DeleteLocalRef(cls);
+        }
+    }
     return -1;
 }
 
@@ -2643,6 +3463,52 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeStop(
     if (gid == 0) gid = active;
     if (gid > holder->cancelled_generation_id.load(std::memory_order_relaxed)) holder->cancelled_generation_id.store(gid, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
+    if (holder->multimodal) {
+        holder->multimodal->request_cancel();
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSetThreads(
+        JNIEnv * /* env */,
+        jclass /* clazz */,
+        jlong handle,
+        jint n_threads,
+        jint n_threads_batch) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->ctx) return JNI_FALSE;
+
+    const int hw_cores = std::max(1, (int)std::thread::hardware_concurrency());
+    const int max_allowed = std::min(32, std::max(8, hw_cores));
+    const int eff_threads = std::max(1, std::min(n_threads > 0 ? (int)n_threads : std::min(8, hw_cores), max_allowed));
+    const int eff_batch = std::max(1, std::min(n_threads_batch > 0 ? (int)n_threads_batch : eff_threads, max_allowed));
+
+    std::lock_guard<std::mutex> lock(holder->state_mutex);
+    if (holder->is_closed.load() || !holder->ctx) return JNI_FALSE;
+    llama_set_n_threads(holder->ctx, eff_threads, eff_batch);
+    const int old_threads = holder->n_threads;
+    const int old_batch = holder->n_threads_batch;
+    holder->n_threads = eff_threads;
+    holder->n_threads_batch = eff_batch;
+    if (eff_threads != old_threads || eff_batch != old_batch) {
+        holder->free_threadpool();
+    }
+    LOGI("SolusLlamaJNI: Updated runtime thread count to n_threads=%d, n_threads_batch=%d", eff_threads, eff_batch);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsVision(
+        JNIEnv * /* env */,
+        jclass /* clazz */,
+        jlong handle) {
+    auto holder = acquire_holder(handle);
+    if (!holder) return JNI_FALSE;
+    NativeLeaseGuard lease_guard(holder);
+    if (!lease_guard.try_acquire() || !holder->multimodal) return JNI_FALSE;
+    return holder->multimodal->supports_vision() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
@@ -2713,12 +3579,18 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeClearProbeReferences(JNIEnv
 JNIEXPORT jobject JNICALL
 Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeAllocateTensorBuffer(JNIEnv * env, jclass, jlong bytes) {
     if (bytes <= 0 || bytes > 512LL * 1024 * 1024) {
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid tensor buffer size");
+        if (jclass cls = env->FindClass("java/lang/IllegalArgumentException")) {
+            env->ThrowNew(cls, "Invalid tensor buffer size");
+            env->DeleteLocalRef(cls);
+        }
         return nullptr;
     }
     void * memory = std::malloc(static_cast<size_t>(bytes));
     if (!memory) {
-        env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "Not enough native memory for ONNX logits; shorten the conversation");
+        if (jclass cls = env->FindClass("java/lang/OutOfMemoryError")) {
+            env->ThrowNew(cls, "Not enough native memory for ONNX logits; shorten the conversation");
+            env->DeleteLocalRef(cls);
+        }
         return nullptr;
     }
     jobject buffer = env->NewDirectByteBuffer(memory, bytes);
@@ -3114,11 +3986,14 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeFree(
     auto holder = unregister_holder(handle);
     if (!holder) return;
 
-    holder->is_closed.store(true, std::memory_order_release);
     holder->stop_requested.store(true, std::memory_order_release);
 
     {
         std::unique_lock<std::mutex> lock(holder->state_mutex);
+        holder->is_closed.store(true, std::memory_order_release);
+        if (holder->multimodal) {
+            holder->multimodal->request_cancel();
+        }
         holder->gen_cv.wait(lock, [&holder]() {
             return holder->active_leases.load(std::memory_order_acquire) == 0 &&
                    !holder->is_generating.load(std::memory_order_acquire);

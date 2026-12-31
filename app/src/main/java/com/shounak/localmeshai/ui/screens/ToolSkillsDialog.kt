@@ -24,7 +24,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.shounak.localmeshai.ai.tools.*
+import androidx.compose.ui.focus.onFocusChanged
 import com.shounak.localmeshai.utils.AppSettings
+import com.shounak.localmeshai.utils.bouncyFocusPop
 import com.shounak.localmeshai.utils.glassEffect
 import com.shounak.localmeshai.ui.components.GlassActionButton
 import com.shounak.localmeshai.ui.components.GlassContentDialog
@@ -64,7 +66,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
         if (permissionForAll) {
             val ids = entries.map { it.id }.toSet() - if (granted) emptySet() else setOf("read_calendar_events")
             updateEnabled(ids, true)
-        } else if (granted) updateEnabled(app.settings.value.enabledToolSkills + "read_calendar_events")
+        } else if (granted) updateEnabled(app.settings.value.enabledToolSkills + "read_calendar_events", enableMaster = true)
         if (!granted) Toast.makeText(context, "Calendar reading stays disabled without permission.", Toast.LENGTH_SHORT).show()
         permissionForAll = false
     }
@@ -81,10 +83,25 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Tool calling", Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                                SettingsSwitch(settings.enableToolCalling, onCheckedChange = { enabled -> app.updateSettings { it.copy(enableToolCalling = enabled) } })
+                                SettingsSwitch(settings.enableToolCalling, onCheckedChange = { enabled ->
+                                    app.updateSettings {
+                                        if (enabled) it.copy(enableToolCalling = true)
+                                        else it.copy(enableToolCalling = false, enabledToolSkills = emptySet())
+                                    }
+                                })
                             }
                             Text("Changes apply to the next message in your current chat. Enable only the skills you need; each uses model context.", style = MaterialTheme.typography.bodySmall)
-                            OutlinedTextField(query, onValueChange = { query = it }, label = { Text("Search skills") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            var skillSearchFocused by remember { mutableStateOf(false) }
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = { Text("Search skills") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { skillSearchFocused = it.isFocused }
+                                    .bouncyFocusPop(skillSearchFocused),
+                                singleLine = true
+                            )
                         }
                     }
                     item {
@@ -95,7 +112,9 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                                     permissionForAll = true; calendarPermission.launch(Manifest.permission.READ_CALENDAR)
                                 } else updateEnabled(entries.map { it.id }.toSet(), true)
                             }) { Text("Turn on all") }
-                            GlassActionButton(hazeState = hazeState, onClick = { updateEnabled(emptySet()) }) { Text("Turn off all") }
+                            GlassActionButton(hazeState = hazeState, onClick = {
+                                app.updateSettings { it.copy(enableToolCalling = false, enabledToolSkills = emptySet()) }
+                            }) { Text("Turn off all") }
                         }
                     }
                     item { SkillPackagesSection(hazeState) }
@@ -105,7 +124,13 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                             Text("Gemma 4 models support tool calling with a compatible chat backend. Custom skills also work with other models and backends that support tool calling.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    items(entries.filter { it.title.contains(query, true) || it.description.contains(query, true) }, key = { it.id }) { entry ->
+                    items(entries.filter {
+                        query.isBlank() ||
+                            it.title.contains(query, true) ||
+                            it.description.contains(query, true) ||
+                            it.id.contains(query, true) ||
+                            it.access.contains(query, true)
+                    }, key = { it.id }) { entry ->
                         Box(Modifier.fillMaxWidth().glassEffect(hazeState, RoundedCornerShape(20.dp),
                             tintColor = MaterialTheme.colorScheme.surfaceContainerHigh, borderAlpha = 0.25f)) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -114,7 +139,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                                     SettingsSwitch(entry.id in settings.enabledToolSkills, onCheckedChange = { enabled ->
                                         if (enabled && entry.id == "read_calendar_events" && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
                                             permissionForAll = false; calendarPermission.launch(Manifest.permission.READ_CALENDAR)
-                                        } else updateEnabled(if (enabled) settings.enabledToolSkills + entry.id else settings.enabledToolSkills - entry.id)
+                                        } else updateEnabled(if (enabled) settings.enabledToolSkills + entry.id else settings.enabledToolSkills - entry.id, enableMaster = enabled)
                                     })
                                 }
                                 Text(entry.description, style = MaterialTheme.typography.bodySmall)

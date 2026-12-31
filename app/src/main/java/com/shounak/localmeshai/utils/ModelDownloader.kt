@@ -34,7 +34,8 @@ data class DownloadProgress(
     val progress: Float,
     val downloadedBytes: Long,
     val totalBytes: Long,
-    val bytesPerSecond: Long
+    val bytesPerSecond: Long,
+    val etaSeconds: Long = -1L
 )
 
 data class DownloadResult(
@@ -217,11 +218,11 @@ open class ModelDownloader(
                 )
             } catch (exception: IOException) {
                 if (NetworkUtils.isOfflineException(exception)) {
-                    throw IOException("No internet connection. Please check your network and retry.")
+                    throw IOException(NetworkUtils.friendlyErrorMessage(exception, target = "the download server"))
                 }
                 if (!exception.isTransientDownloadFailure() || retryCount >= MAX_DOWNLOAD_RETRIES) {
                     if (NetworkUtils.isNetworkException(exception)) {
-                        throw IOException("Connection timed out or network dropped while downloading. Tap Resume to continue.")
+                        throw IOException(NetworkUtils.friendlyErrorMessage(exception, target = "the download server") + " Tap Resume to continue.")
                     }
                     throw exception
                 }
@@ -273,16 +274,21 @@ open class ModelDownloader(
             ensureActive()
             val targetStagingFile = artifactStorage.getStagingFile(spec.modelId, artifact.fileName)
             val savedMeta = DownloadResumeMetadata.loadFor(targetStagingFile)
-            val hasExactExpectedSize = artifact.expectedSizeBytes > 0L && targetStagingFile.length() == artifact.expectedSizeBytes
-            val hasExactExpectedSha = !artifact.expectedSha256.isNullOrBlank() && verifyFileSha256(targetStagingFile, artifact.expectedSha256)
-            val hasMatchingLength = savedMeta != null && savedMeta.lastDownloadedBytes == targetStagingFile.length()
+            val stagingLength = if (targetStagingFile.exists()) targetStagingFile.length() else 0L
+            val hasExactExpectedSize = artifact.expectedSizeBytes > 0L && stagingLength == artifact.expectedSizeBytes
+            val hasMatchingLength = savedMeta != null && savedMeta.lastDownloadedBytes == stagingLength
             val matchesSource = savedMeta == null || savedMeta.sourceIdentity == null || savedMeta.sourceIdentity == expectedSourceIdentity
             val hasVerifiedCompletion = savedMeta != null && savedMeta.isCompleted &&
                 savedMeta.normalizedUrl == ModelDownloadUrlPolicy.normalizeUrl(artifact.downloadUrl) &&
                 hasMatchingLength &&
-                targetStagingFile.length() > 0L
+                stagingLength > 0L
 
-            val isAlreadyComplete = targetStagingFile.exists() && targetStagingFile.length() > 0L && matchesSource && (
+            val needsShaCheck = stagingLength > 0L && matchesSource &&
+                !artifact.expectedSha256.isNullOrBlank() &&
+                (artifact.expectedSizeBytes <= 0L || hasExactExpectedSize)
+            val hasExactExpectedSha = needsShaCheck && verifyFileSha256(targetStagingFile, artifact.expectedSha256.orEmpty())
+
+            val isAlreadyComplete = stagingLength > 0L && matchesSource && (
                 (hasExactExpectedSize && (artifact.expectedSha256.isNullOrBlank() || hasExactExpectedSha)) ||
                 (hasExactExpectedSha && (artifact.expectedSizeBytes <= 0L || hasExactExpectedSize)) ||
                 (artifact.expectedSizeBytes <= 0L && artifact.expectedSha256.isNullOrBlank() && hasVerifiedCompletion)
@@ -509,10 +515,7 @@ open class ModelDownloader(
     }
 
     private fun getHttpClient(bearerToken: String?): OkHttpClient {
-        val base = customHttpClient ?: OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-            .build()
+        val base = customHttpClient ?: sharedBaseHttpClient
         return ModelDownloadUrlPolicy.configureClient(base.newBuilder()) { bearerToken }
             .build()
     }
@@ -750,27 +753,19 @@ open class ModelDownloader(
                 lastDownloadedBytes = existingBytes,
                 sourceIdentity = sourceIdentity
             )
-            DownloadResumeMetadata.saveFor(stagingFile, currentMeta)
 
             var downloaded = if (append) existingBytes else 0L
             var bytesReadThisStream = 0L
             val startedAt = System.currentTimeMillis()
             var lastProgressAt = 0L
-            var lastSpeedAt = startedAt
-            var lastSpeedBytes = downloaded
-            var currentSpeed = 0L
+            val speedSmoother = DownloadSpeedSmoother()
+            speedSmoother.reset(downloaded, startedAt)
 
             suspend fun emitProgress(force: Boolean = false) {
                 val now = System.currentTimeMillis()
                 if (!force && now - lastProgressAt < PROGRESS_EMIT_INTERVAL_MS) return
 
-                val speedElapsedMs = now - lastSpeedAt
-                if (speedElapsedMs >= SPEED_SAMPLE_INTERVAL_MS) {
-                    val speedBytes = (downloaded - lastSpeedBytes).coerceAtLeast(0L)
-                    currentSpeed = speedBytes * 1000L / speedElapsedMs.coerceAtLeast(1L)
-                    lastSpeedAt = now
-                    lastSpeedBytes = downloaded
-                }
+                val estimate = speedSmoother.update(downloaded, totalBytes, now)
 
                 val progress = if (totalBytes > 0L) {
                     (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -778,15 +773,19 @@ open class ModelDownloader(
                     0f
                 }
                 lastProgressAt = now
-                onProgress(DownloadProgress(progress, downloaded, totalBytes, currentSpeed))
+                onProgress(DownloadProgress(progress, downloaded, totalBytes, estimate.bytesPerSecond, estimate.etaSeconds))
             }
-
-            emitProgress(force = true)
 
             try {
                 response.use { resp ->
+                    DownloadResumeMetadata.saveFor(stagingFile, currentMeta)
+                    emitProgress(force = true)
+
                     resp.body.byteStream().use { input ->
-                        FileOutputStream(stagingFile, append).use { output ->
+                        java.io.BufferedOutputStream(
+                            FileOutputStream(stagingFile, append),
+                            CancellableHttpTransfer.BUFFER_SIZE
+                        ).use { output ->
                             CancellableHttpTransfer.transfer(
                                 input = input,
                                 output = output,
@@ -1160,11 +1159,17 @@ open class ModelDownloader(
         private const val MIN_VALID_MODEL_BYTES = 1_000_000L
         private const val MAX_ERROR_MESSAGE_CHARS = 600
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
-        private const val SPEED_SAMPLE_INTERVAL_MS = 500L
         private const val MAX_DOWNLOAD_RETRIES = 5
         /** Failed publishes of one completed file before Resume downloads it again (one retry for a transient disk error). */
         internal const val MAX_PUBLISH_ATTEMPTS = 2
         private const val RETRY_BASE_DELAY_MS = 1_500L
+
+        private val sharedBaseHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+        }
 
         fun defaultStorage(context: Context?): ModelArtifactStorage {
             val root = if (context != null) {

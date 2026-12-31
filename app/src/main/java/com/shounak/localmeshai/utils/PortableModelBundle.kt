@@ -168,26 +168,34 @@ internal object PortableModelBundle {
     internal fun metadataRestriction(expected: ModelFormat, config: JSONObject, pipeline: JSONObject?,
         exists: (String) -> Boolean, readJson: (String) -> JSONObject): com.shounak.localmeshai.models.LoadRestriction? {
         val task = PortableModelProfile.task(config, pipeline)
-        val architecture = config.optString("model_type", "unknown")
+        val architecture = config.optString("model_type").takeIf { it.isNotBlank() } ?: "unknown"
+        val declaredArchs = config.optJSONArray("architectures")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+        }.orEmpty()
+        val hasDeclaredMetadata = architecture != "unknown" || declaredArchs.isNotEmpty()
         val reason = when {
+            task == com.shounak.localmeshai.models.ModelTask.Unknown && hasDeclaredMetadata -> {
+                val archDetail = if (declaredArchs.isNotEmpty()) " (${declaredArchs.joinToString()})" else ""
+                "Unsupported model architecture '$architecture'$archDetail from config.json. Solus cannot run raw $expected checkpoints for this architecture directly—use a GGUF or LiteRT (.task/.litertlm) build instead."
+            }
             task == com.shounak.localmeshai.models.ModelTask.Unknown -> "Imported model has no supported task/architecture metadata. Supply its complete configuration and processing assets; weights alone are not an executable pipeline."
             expected == ModelFormat.TensorFlowLite && task == com.shounak.localmeshai.models.ModelTask.ImageGeneration -> "TFLite diffusion requires a separate component-pipeline adapter."
             expected == ModelFormat.TensorFlowLite && task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) -> "TFLite speech currently requires a CTC waveform-to-logits export with vocab.json."
             expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.VisionLanguage && (architecture != "paligemma" || config.optJSONObject("text_config")?.optString("model_type", "gemma") != "gemma") -> "Safetensors image questions currently require original PaLiGemma (Gemma + SigLIP); this vision-language architecture needs its own adapter."
             expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && architecture != "whisper" -> "Safetensors speech currently requires Whisper; this audio architecture needs its own adapter."
-            expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.Chat && architecture !in PortableModelProfile.textArchitectures -> "Imported safetensors architecture '$architecture' needs its own inference adapter. Supported text families: ${PortableModelProfile.textArchitectures.joinToString()}."
+            expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.Chat && architecture !in PortableModelProfile.textArchitectures -> "Safetensors architecture '$architecture' (from config.json \"model_type\") needs its own inference adapter. Supported text families: ${PortableModelProfile.textArchitectures.joinToString()}."
             expected == ModelFormat.Safetensors && task == com.shounak.localmeshai.models.ModelTask.ImageClassification && architecture != "vit" -> "Safetensors image classification currently requires the ViT architecture; '$architecture' needs its own adapter."
             task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) && !exists("tokenizer.json") -> "Whisper needs a complete tokenizer.json including its language and task special tokens."
             task == com.shounak.localmeshai.models.ModelTask.SpeechRecognition && !PortableModelProfile.isCtc(config) && expected == ModelFormat.Onnx &&
-                listOf("encoder_model.onnx", "decoder_model.onnx").any { !exists(it) } -> "Whisper ONNX needs both encoder_model.onnx and the no-cache decoder_model.onnx with its tokenizer and configuration."
+                listOf("encoder_model.onnx", "decoder_model.onnx").any { !exists(it) && !exists("onnx/$it") } -> "Whisper ONNX needs both encoder_model.onnx and the no-cache decoder_model.onnx with its tokenizer and configuration."
             expected == ModelFormat.Safetensors && config.has("quantization_config") && !config.isNull("quantization_config") -> "Imported prequantized safetensors layout needs a quantization-specific adapter."
             expected == ModelFormat.Safetensors && !config.isNull("rope_scaling") && architecture != "llama" -> "Imported scaled RoPE checkpoint cannot run in this architecture adapter."
             task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && expected == ModelFormat.Safetensors &&
                 listOf("text_encoder/config.json", "text_encoder/model.safetensors", "unet/diffusion_pytorch_model.safetensors", "vae/diffusion_pytorch_model.safetensors").any { name ->
                     !exists(name) && !exists(name.replace("/", "--"))
-                } -> "Imported diffusion weights need the complete text_encoder, unet, vae and tokenizer folders. Import the whole Diffusers pipeline."
+                } -> "Imported diffusion weights need the complete text_encoder, unet, vae and tokenizer folders. Import the whole Diffusers pipeline, or use a stable-diffusion.cpp compatible .gguf conversion (Flux/Krea-class GGUF models also need their VAE, CLIP and T5 files in the same folder)."
             task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && pipeline?.optString("_class_name") !in setOf("StableDiffusionPipeline", "OnnxStableDiffusionPipeline", "ORTStableDiffusionPipeline") -> "Image generation requires a complete supported Diffusers pipeline, not an isolated UNet, VAE or LoRA checkpoint."
-            task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && expected == ModelFormat.Safetensors && pipeline?.optString("_class_name") != "StableDiffusionPipeline" -> "Safetensors diffusion needs a Diffusers StableDiffusionPipeline checkpoint."
+            task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && expected == ModelFormat.Safetensors && pipeline?.optString("_class_name") != "StableDiffusionPipeline" -> "Safetensors diffusion needs a Diffusers StableDiffusionPipeline checkpoint. For Flux/Krea/other single-file checkpoints, use a stable-diffusion.cpp compatible .gguf conversion instead."
             task == com.shounak.localmeshai.models.ModelTask.ImageGeneration && listOf("text_encoder/model.onnx", "unet/model.onnx", "vae_decoder/model.onnx").any { !exists(it) } && expected == ModelFormat.Onnx -> "ONNX image generation needs the complete text_encoder, unet and vae_decoder component graphs."
             task == com.shounak.localmeshai.models.ModelTask.ImageGeneration &&
                 !exists("tokenizer/tokenizer.json") && !(exists("tokenizer/vocab.json") && exists("tokenizer/merges.txt")) -> "Image generation needs the pipeline's CLIP tokenizer assets."

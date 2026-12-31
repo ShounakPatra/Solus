@@ -24,18 +24,18 @@ class DeviceUtilsMemoryTest {
     fun recommendedBatchSizeAdaptsToDeviceRam() {
         // Low RAM tier
         val (lowBatch, lowUbatch) = DeviceUtils.recommendedBatchSizeForRam(3.5)
-        assertEquals(128, lowBatch)
-        assertEquals(64, lowUbatch)
+        assertEquals(256, lowBatch)
+        assertEquals(128, lowUbatch)
 
         // Mid RAM tier
         val (midBatch, midUbatch) = DeviceUtils.recommendedBatchSizeForRam(6.0)
-        assertEquals(256, midBatch)
-        assertEquals(128, midUbatch)
+        assertEquals(512, midBatch)
+        assertEquals(256, midUbatch)
 
         // High RAM tier
         val (highBatch, highUbatch) = DeviceUtils.recommendedBatchSizeForRam(8.0)
         assertEquals(512, highBatch)
-        assertEquals(256, highUbatch)
+        assertEquals(512, highUbatch)
     }
 
     @Test
@@ -48,5 +48,16 @@ class DeviceUtilsMemoryTest {
 
         // 4 core device uses 3 threads
         assertEquals(3, DeviceUtils.recommendedThreadCountForCoresAndRam(cores = 4, totalRamGB = 8.0))
+    }
+
+    @Test
+    fun sanitizeAcceleratorLabelRejectsNumericAndGenericLabels() {
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("0", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("123", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("Tinydroid", "Tinydroid", "GPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("AArch64 Processor", "Tinydroid", "CPU"))
+        assertEquals(null, DeviceUtils.sanitizeAcceleratorLabel("Unknown SoC", "Generic", "CPU"))
+        assertEquals("Adreno (TM) 750", DeviceUtils.sanitizeAcceleratorLabel("Adreno (TM) 750", "Qualcomm", "GPU"))
+        assertEquals("MediaTek MT6878", DeviceUtils.sanitizeAcceleratorLabel("MediaTek MT6878", "MediaTek", "CPU"))
     }
 }

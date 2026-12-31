@@ -178,7 +178,8 @@ fun AudioMessagePlayer(
                     if (AudioPlayerCoordinator.activeAudioPath.value == audioPath) {
                         AudioPlayerCoordinator.activeAudioPath.value = null
                     }
-                    try { mp.reset() } catch (_: Throwable) {}
+                    try { mp.release() } catch (_: Throwable) {}
+                    if (mediaPlayer === mp) mediaPlayer = null
                     true
                 }
                 if (durationMs <= 0L && duration > 0) {
@@ -380,7 +381,7 @@ private fun AudioProgressBar(
         )
 
         // Circle thumb indicator
-        val thumbRadiusPx = 5.dp.value * 2f // ~10dp diameter
+        val thumbRadiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.toPx() }
         val thumbOffsetPx = ((widthPx * progress) - (thumbRadiusPx / 2f)).coerceIn(0f, (widthPx - thumbRadiusPx).coerceAtLeast(0f))
         Box(
             modifier = Modifier

@@ -74,7 +74,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.ripple
+import com.shounak.localmeshai.utils.liquidGlassTap
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -590,9 +590,14 @@ fun ImageGenScreen(
                             } ?: true,
                             hazeState = hazeState,
                             onCameraSelect = {
-                                val request = createCameraCaptureRequest(context)
-                                cameraTempFilePath = request.file.absolutePath
-                                cameraLauncher.launch(request.uri)
+                                try {
+                                    val request = createCameraCaptureRequest(context)
+                                    cameraTempFilePath = request.file.absolutePath
+                                    cameraLauncher.launch(request.uri)
+                                } catch (t: Throwable) {
+                                    cameraTempFilePath = null
+                                    android.widget.Toast.makeText(context, "Could not open camera: ${t.message ?: "unavailable"}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onPhotosSelect = { imagePicker.launch("image/*") },
                             onFilesSelect = { filePicker.launch(arrayOf("*/*")) },
@@ -760,20 +765,32 @@ fun VisionFullscreenAnswerPanel(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (message.isUser && (message.bitmap != null || !message.imagePath.isNullOrBlank())) {
-                            val context = LocalContext.current
-                            val imageBmp = message.bitmap ?: message.imagePath?.let { path ->
-                                if (File(path).exists()) {
-                                    try { BitmapFactory.decodeFile(path) } catch (_: Throwable) { null }
-                                } else null
+                            val imageBmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(
+                                initialValue = message.bitmap?.takeUnless { it.isRecycled },
+                                key1 = message.bitmap,
+                                key2 = message.imagePath
+                            ) {
+                                val existing = message.bitmap?.takeUnless { it.isRecycled }
+                                if (existing != null) {
+                                    value = existing
+                                } else {
+                                    val path = message.imagePath
+                                    value = if (!path.isNullOrBlank()) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.shounak.localmeshai.utils.ImagePreviewDecoder.decode(File(path))
+                                        }
+                                    } else null
+                                }
                             }
-                            if (imageBmp != null) {
+                            val currentBmp = imageBmp
+                            if (currentBmp != null) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                 ) {
                                     Image(
-                                        bitmap = imageBmp.asImageBitmap(),
+                                        bitmap = currentBmp.asImageBitmap(),
                                         contentDescription = "Query image",
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -899,6 +916,11 @@ fun VisionFullscreenAnswerPanel(
                                     InlineMathListItem(
                                         parts = segment.parts,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                is ModelAnswerSegment.Table ->
+                                    com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                        table = segment,
+                                        hazeState = hazeState
                                     )
                             }
                         }
@@ -1083,13 +1105,14 @@ private fun VisionModelPicker(
     modifier: Modifier = Modifier,
     hazeState: HazeState
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menuToggle = com.shounak.localmeshai.utils.rememberDropdownToggle()
+    val expanded = menuToggle.expanded
     val selectedName = models.firstOrNull { it.localPath == selectedPath }?.name ?: "Choose image model"
     val pickerTint = MaterialTheme.colorScheme.surfaceContainerHigh
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "vision_model_picker_arrow_rotation"
@@ -1097,7 +1120,7 @@ private fun VisionModelPicker(
 
     Box(modifier = modifier) {
         LiquidGlassButton(
-            onClick = { expanded = !expanded },
+            onClick = { menuToggle.toggle() },
             hazeState = hazeState,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1121,7 +1144,7 @@ private fun VisionModelPicker(
                 modifier = Modifier.rotate(arrowRotation)
             )
         }
-        GlassDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, hazeState = hazeState) {
+        GlassDropdownMenu(expanded = expanded, onDismissRequest = { menuToggle.dismiss() }, hazeState = hazeState) {
             models.forEach { model ->
                 DropdownMenuItem(
                     text = {
@@ -1133,7 +1156,7 @@ private fun VisionModelPicker(
                         )
                     },
                     onClick = {
-                        expanded = false
+                        menuToggle.close()
                         model.localPath?.let(onSelect)
                     }
                 )
@@ -1482,7 +1505,8 @@ private fun VisionComposerActions(
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menuToggle = com.shounak.localmeshai.utils.rememberDropdownToggle()
+    val expanded = menuToggle.expanded
     val sendFlight = com.shounak.localmeshai.utils.rememberSendFlightState(
         resetImmediately = isAnalyzing || !canSend
     )
@@ -1490,7 +1514,7 @@ private fun VisionComposerActions(
     val addIconRotation by animateFloatAsState(
         targetValue = if (expanded) 45f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "vision_attachment_icon_rotation"
@@ -1503,7 +1527,7 @@ private fun VisionComposerActions(
     ) {
         Box {
             LiquidGlassButton(
-                onClick = { expanded = !expanded },
+                onClick = { menuToggle.toggle() },
                 hazeState = hazeState,
                 enabled = true,
                 modifier = Modifier
@@ -1532,7 +1556,7 @@ private fun VisionComposerActions(
             }
             GlassDropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false },
+                onDismissRequest = { menuToggle.dismiss() },
                 hazeState = hazeState
             ) {
                 listOf(
@@ -1582,7 +1606,7 @@ private fun VisionComposerActions(
                         },
                         enabled = item.enabled,
                         onClick = {
-                            expanded = false
+                            menuToggle.close()
                             item.onClick()
                         }
                     )
@@ -1650,61 +1674,18 @@ private data class VisionAttachmentMenuSpec(
     val onClick: () -> Unit
 )
 
-private fun String.toAsteriskEmphasisText() = buildAnnotatedString {
-    val source = this@toAsteriskEmphasisText
-    var index = 0
-    while (index < source.length) {
-        val asteriskIndex = source.indexOf('*', startIndex = index)
-        val codeIndex = source.indexOf('`', startIndex = index)
-        val markerIndex = when {
-            asteriskIndex < 0 -> codeIndex
-            codeIndex < 0 -> asteriskIndex
-            else -> minOf(asteriskIndex, codeIndex)
-        }
-        if (markerIndex == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        if (source[markerIndex] == '`') {
-            val end = source.indexOf('`', startIndex = markerIndex + 1)
-            if (end == -1) {
-                append(source.substring(index))
-                break
-            }
-            append(source.substring(index, markerIndex))
-            val code = source.substring(markerIndex + 1, end)
-            if (code.isBlank()) append("``") else withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-            ) {
-                append(code)
-            }
-            index = end + 1
-            continue
-        }
-
-        val marker = when {
-            source.startsWith("***", markerIndex) -> "***"
-            source.startsWith("**", markerIndex) -> "**"
-            else -> "*"
-        }
-        val contentStart = markerIndex + marker.length
-        val end = source.indexOf(marker, startIndex = contentStart)
-        if (end == -1) {
-            append(source.substring(index))
-            break
-        }
-
-        val emphasized = source.substring(contentStart, end)
-        if (emphasized.isBlank()) {
-            append(source.substring(index, markerIndex))
-        } else {
-            append(source.substring(index, markerIndex))
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                append(emphasized)
-            }
-        }
-        index = end + marker.length
+@Composable
+private fun String.toAsteriskEmphasisText(): androidx.compose.ui.text.AnnotatedString {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    return remember(this, primary, onSurface) {
+        com.shounak.localmeshai.ui.components.formatInlineMarkdown(
+            raw = this,
+            primaryColor = primary,
+            defaultColor = onSurface,
+            onOpenUrl = { url -> com.shounak.localmeshai.ui.components.openReleaseNotesUrl(context, url) }
+        )
     }
 }
 
@@ -1774,99 +1755,12 @@ private fun CodeBlock(
     context: android.content.Context,
     hazeState: HazeState
 ) {
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            kotlinx.coroutines.delay(1_500)
-            copied = false
-        }
-    }
-
-    val codeTint = MaterialTheme.colorScheme.surfaceContainerLowest
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fluidReveal(initialScale = 0.96f, initialYOffset = 8.dp)
-            .glassEffect(hazeState = hazeState, shape = RoundedCornerShape(12.dp), blurRadius = 10.dp, tintColor = codeTint)
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = language.ifBlank { "code" }.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                LiquidGlassButton(
-                    onClick = {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                        copied = true
-                    },
-                    hazeState = hazeState,
-                    modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                ) {
-                    if (copied) {
-                        Text(
-                            "Copied!",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            AppIcons.Copy,
-                            contentDescription = "Copy code",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                val findHighlight = com.shounak.localmeshai.ui.components.LocalFindInChatHighlight.current
-                val currentMessageId = com.shounak.localmeshai.ui.components.LocalCurrentBubbleMessageId.current
-                val isFocusedMatch = findHighlight.query.isNotBlank() &&
-                    currentMessageId.isNotEmpty() &&
-                    findHighlight.focusedMessageId == currentMessageId
-                Text(
-                    text = com.shounak.localmeshai.ui.components.applyFindInChatHighlights(
-                        text = code,
-                        query = findHighlight.query,
-                        isFocusedMessage = isFocusedMatch
-                    ),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = androidx.compose.ui.unit.TextUnit(
-                            11.5f, androidx.compose.ui.unit.TextUnitType.Sp
-                        ),
-                        lineHeight = androidx.compose.ui.unit.TextUnit(
-                            18f, androidx.compose.ui.unit.TextUnitType.Sp
-                        )
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = false
-                )
-            }
-        }
-    }
+    com.shounak.localmeshai.ui.components.SolusCodeBlock(
+        code = code,
+        language = language,
+        context = context,
+        hazeState = hazeState
+    )
 }
 
 @Composable
@@ -2182,15 +2076,21 @@ fun ImagePreviewModal(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val openBtnInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
+                            .liquidGlassTap(
+                                interactionSource = openBtnInteraction,
+                                shape = CircleShape,
+                                pressedScale = 0.88f,
+                                sheenAlpha = 0.22f
+                            )
                             .background(Color.White.copy(alpha = 0.20f))
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = Color.White),
+                                interactionSource = openBtnInteraction,
+                                indication = null,
                                 onClick = {
                                     AttachmentViewerUtils.openImageInExternalViewer(context, bitmap, imagePath)
                                 }
@@ -2204,15 +2104,21 @@ fun ImagePreviewModal(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                    val closeBtnInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
+                            .liquidGlassTap(
+                                interactionSource = closeBtnInteraction,
+                                shape = CircleShape,
+                                pressedScale = 0.88f,
+                                sheenAlpha = 0.22f
+                            )
                             .background(Color.White.copy(alpha = 0.20f))
                             .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = Color.White),
+                                interactionSource = closeBtnInteraction,
+                                indication = null,
                                 onClick = onDismiss
                             ),
                         contentAlignment = Alignment.Center
@@ -2518,13 +2424,17 @@ fun VisionChatBubble(
                 }
 
                 if (!isUser && progress != null && displayText.isStreamingPlaceholderText()) {
-                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(progress = progress)
+                    com.shounak.localmeshai.ui.components.AnimatedInferenceStatusBanner(
+                        progress = progress,
+                        turnKey = messageId
+                    )
                 } else if (showStreamingDots) {
                     StreamingDotsIndicator(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 } else {
-                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && displayText.isBlank()) {
+                    val isStalePlaceholder = !isUser && !isStreaming && progress == null && displayText.isStreamingPlaceholderText()
+                    if (!isUser && terminalStatus == RequestTerminalStatus.Stopped && (displayText.isBlank() || isStalePlaceholder)) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -2548,13 +2458,17 @@ fun VisionChatBubble(
                                 )
                             }
                         }
-                    } else {
-                        val segmentRanges = remember(displayText, segments) {
-                            com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(displayText, segments)
-                        }
-                        val renderMessageContent: @Composable () -> Unit = {
+                    } else if (!isStalePlaceholder) {
+                        com.shounak.localmeshai.ui.components.StreamingSelectableContent(
+                            isStreaming = isStreaming,
+                            displayText = displayText,
+                            segments = segments
+                        ) { renderedDisplayText, renderedSegments ->
+                            val segmentRanges = remember(renderedDisplayText, renderedSegments) {
+                                com.shounak.localmeshai.ui.components.computeSegmentRangesInDisplayText(renderedDisplayText, renderedSegments)
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                segments.forEachIndexed { segIdx, segment ->
+                                renderedSegments.forEachIndexed { segIdx, segment ->
                                     when (segment) {
                                         is ModelAnswerSegment.Text -> {
                                             if (segment.text.isNotBlank() && (!segment.text.startsWith("⚠️ Error:") || errorMessage != null)) {
@@ -2583,11 +2497,16 @@ fun VisionChatBubble(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+                                        is ModelAnswerSegment.Table -> {
+                                            com.shounak.localmeshai.ui.components.ModelMarkdownTable(
+                                                table = segment,
+                                                hazeState = hazeState
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        SelectionContainer { renderMessageContent() }
                     }
 
                     if (!isUser) com.shounak.localmeshai.features.SourcePassagesButton(ragPassages, hazeState)
@@ -2655,7 +2574,7 @@ fun VisionChatBubble(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (onRetry != null) {
-                                            FilledTonalButton(
+                                            com.shounak.localmeshai.utils.SolusGlassFilledButton(
                                                 onClick = onRetry,
                                                 shape = RoundedCornerShape(8.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -2671,13 +2590,9 @@ fun VisionChatBubble(
                                             }
                                         }
                                         if (showRepoReportAction) {
-                                            OutlinedButton(
+                                            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                                 onClick = {
-                                                    val reports = CrashReportManager.getAllReports(context)
-                                                    val matching = reports.firstOrNull { it.isNativeCrash } ?: reports.firstOrNull()
-                                                    if (matching != null) {
-                                                        CrashReportManager.sendToGitHub(context, matching.details, matching.title)
-                                                    } else {
+                                                    if (com.shounak.localmeshai.utils.ErrorClassifier.shouldAllowRepoReportForInlineError(effectiveError)) {
                                                         CrashReportManager.openNewIssue(
                                                             context = context,
                                                             title = "[Vision Model Inference Error] ${effectiveError.take(60)}",
@@ -2685,9 +2600,8 @@ fun VisionChatBubble(
                                                         )
                                                     }
                                                 },
+                                                accentColor = MaterialTheme.colorScheme.error,
                                                 shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                                 modifier = Modifier.height(30.dp)
                                             ) {

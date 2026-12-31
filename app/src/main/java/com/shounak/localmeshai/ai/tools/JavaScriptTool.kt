@@ -134,9 +134,7 @@ class JavaScriptTool internal constructor(
         /** Wall-clock bound for a run that bridges tool calls: permission cards, USB or network steps and replays. */
         const val BRIDGE_TIMEOUT_MILLIS = 180_000L
         const val MAX_HEAP_BYTES = 32L * 1024 * 1024
-        const val DESCRIPTION = "Run JavaScript in an isolated sandbox with no network and no DOM, with a 5 second limit. " +
-            "Use it for calculations, data transformation, string processing and quick algorithm checks. " +
-            "Use console.log for intermediate steps and return for the final value. Each call starts a fresh environment."
+        const val DESCRIPTION = "Run isolated JS (no net/DOM, 5s limit) for math, data, or algorithms. Use console.log for logs and return for the result."
 
         private const val LIBRARIES_NOTE = " Libraries from enabled skills can be listed in imports and loaded with " +
             "const lib = solus.require(\"skill-name/lib/file.js\"); each library assigns its API to module.exports."
@@ -167,7 +165,7 @@ class JavaScriptTool internal constructor(
         fun schemaJson(libraries: List<String> = emptyList(), bridge: Boolean = false): String {
             val properties = JSONObject().put("code", JSONObject()
                 .put("type", "string")
-                .put("description", "JavaScript source, up to $MAX_CODE_CHARS characters. Use return for the final value."))
+                .put("description", "JS source (≤$MAX_CODE_CHARS chars); return final value"))
             if (libraries.isNotEmpty()) {
                 properties.put("imports", JSONObject()
                     .put("type", "array")

@@ -44,7 +44,7 @@ internal fun ToolSkillResultContent(use: ToolUse) {
         bitmap?.let { image ->
             Image(image.asImageBitmap(), contentDescription = if (media == "qr_code") "Generated QR code" else "Learning card",
                 modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp))
-            OutlinedButton(onClick = {
+            com.shounak.localmeshai.utils.SolusGlassOutlinedButton(onClick = {
                 scope.launch {
                     try {
                         val file = withContext(Dispatchers.IO) {
@@ -125,7 +125,7 @@ internal fun SkillActionButton(kind: String, data: JSONObject, onDone: () -> Uni
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) confirmReminder() else status = "Notification permission was not granted."
     }
-    OutlinedButton(enabled = !busy, onClick = {
+    com.shounak.localmeshai.utils.SolusGlassOutlinedButton(enabled = !busy, onClick = {
         try {
             if (kind == "wikipedia" || kind == "save_mood") {
                 confirmAction = true

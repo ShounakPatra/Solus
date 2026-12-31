@@ -266,31 +266,53 @@ class BonsaiImageGenerator private constructor(private val appContext: Context) 
                         reqBuilder.header("Range", "bytes=$existingPart-")
                     }
 
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) {
-                            throw IllegalStateException("Download failed for ${artifact.fileName} (HTTP ${resp.code})")
+                    val call = httpClient.newCall(reqBuilder.build())
+                    val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.let { job ->
+                        val signal = kotlinx.coroutines.Job(job)
+                        val h = signal.invokeOnCompletion { cause ->
+                            if (cause != null) {
+                                try { call.cancel() } catch (_: Throwable) {}
+                            }
                         }
-                        val body = resp.body
-                        val append = resp.code == 206 && existingPart > 0L
-                        var fileDownloaded = if (append) existingPart else 0L
-                        FileOutputStream(part, append).use { out ->
-                            body.byteStream().use { input ->
-                                val buf = ByteArray(1024 * 128)
-                                var read = input.read(buf)
-                                while (read >= 0) {
-                                    if (!isActive) throw CancellationException("Download cancelled")
-                                    out.write(buf, 0, read)
-                                    fileDownloaded += read
-                                    val overall = (completedBytes + fileDownloaded).toFloat() / totalBytes.toFloat()
-                                    _hdDownloadState.value = BonsaiHdDownloadState(
-                                        isDownloading = true,
-                                        progress = overall.coerceIn(0.01f, 0.99f),
-                                        label = "Downloading ${artifact.fileName} (${fileDownloaded / (1024 * 1024)} / ${artifact.expectedSizeBytes / (1024 * 1024)} MiB)"
-                                    )
-                                    read = input.read(buf)
+                        kotlinx.coroutines.DisposableHandle {
+                            h.dispose()
+                            signal.complete()
+                        }
+                    }
+                    try {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful && resp.code != 206) {
+                                throw IllegalStateException("Download failed for ${artifact.fileName} (HTTP ${resp.code})")
+                            }
+                            val body = resp.body
+                            val append = resp.code == 206 && existingPart > 0L
+                            var fileDownloaded = if (append) existingPart else 0L
+                            var lastEmitMs = 0L
+                            java.io.BufferedOutputStream(FileOutputStream(part, append), 128 * 1024).use { out ->
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(1024 * 128)
+                                    var read = input.read(buf)
+                                    while (read >= 0) {
+                                        if (!isActive) throw CancellationException("Download cancelled")
+                                        out.write(buf, 0, read)
+                                        fileDownloaded += read
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastEmitMs >= 150L) {
+                                            lastEmitMs = nowMs
+                                            val overall = (completedBytes + fileDownloaded).toFloat() / totalBytes.toFloat()
+                                            _hdDownloadState.value = BonsaiHdDownloadState(
+                                                isDownloading = true,
+                                                progress = overall.coerceIn(0.01f, 0.99f),
+                                                label = "Downloading ${artifact.fileName} (${fileDownloaded / (1024 * 1024)} / ${artifact.expectedSizeBytes / (1024 * 1024)} MiB)"
+                                            )
+                                        }
+                                        read = input.read(buf)
+                                    }
                                 }
                             }
                         }
+                    } finally {
+                        cancelHandle?.dispose()
                     }
                     if (!part.renameTo(dest)) {
                         part.copyTo(dest, overwrite = true)
@@ -302,7 +324,8 @@ class BonsaiImageGenerator private constructor(private val appContext: Context) 
                 _hdDownloadState.value = BonsaiHdDownloadState(isDownloading = false, progress = 1f)
                 _hdRevision.value++
             } catch (e: CancellationException) {
-                _hdDownloadState.value = BonsaiHdDownloadState(isDownloading = false, progress = 0f, errorMessage = "Cancelled")
+                _hdDownloadState.value = BonsaiHdDownloadState(isDownloading = false, progress = 0f, errorMessage = null)
+                throw e
             } catch (t: Throwable) {
                 Log.e(TAG, "512x512 HD download failed", t)
                 _hdDownloadState.value = BonsaiHdDownloadState(

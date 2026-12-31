@@ -87,7 +87,7 @@ class SettingsSearchIndexTest {
             "openai api" to SettingsSubMenu.PROVIDERS,
             "workspaces" to SettingsSubMenu.RAG,
             "npu" to SettingsSubMenu.ENGINE,
-            "automatic chat backup" to SettingsSubMenu.BACKUP
+            "include attachments" to SettingsSubMenu.BACKUP
         )
 
         for ((query, expectedSubMenu) in queriesToExpectedSubmenus) {
