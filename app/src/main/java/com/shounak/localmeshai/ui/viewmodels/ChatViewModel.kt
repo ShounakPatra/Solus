@@ -445,6 +445,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             generateImage(prompt = userMsg.text, t2iModel = resolvedT2i, userDisplayPrompt = userMsg.text)
             return
         }
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiSelection(path, currentBundle, currentModelId)) {
+            val resolvedBonsai = resolveInstalledBonsaiOrReportError(path) ?: return
+            generateBonsaiImage(prompt = userMsg.text, bonsaiModel = resolvedBonsai, userDisplayPrompt = userMsg.text)
+            return
+        }
+        if (isSdGgufBundle(currentBundle)) {
+            _error.value = SD_NOT_A_CHAT_MODEL
+            return
+        }
 
         autoUnloadJob?.cancel()
 
@@ -615,7 +624,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _isInitializing.value = false
                         val isT2iReady = (currentLoadedIdentity?.runtimeKind == "ONNX T2I" &&
                             com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(getApplication()).isSessionLoaded.value) ||
-                            currentLoadedIdentity?.runtimeKind == "SD GGUF"
+                            currentLoadedIdentity?.runtimeKind == "SD GGUF" ||
+                            currentLoadedIdentity?.runtimeKind == "Bonsai LiteRT"
                         _isModelReady.value = inferenceManager.isReady || isT2iReady
                         _sessionState.value = InferenceSessionState.Ready(
                             modelId = currentModelId,
@@ -1251,16 +1261,36 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration &&
-            bundle.format == com.shounak.localmeshai.models.ModelFormat.GGUF
-        ) {
-            initSdGgufModel(
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiSelection(path, bundle, modelId)) {
+            initDeferredImageModel(
                 path = path,
                 modelId = modelId,
                 modelName = modelName,
                 modelSize = modelSize,
                 bundle = bundle,
-                forceReload = forceReload
+                forceReload = forceReload,
+                runtimeKind = "Bonsai LiteRT",
+                backendLabel = "LiteRT CPU",
+                threads = com.shounak.localmeshai.ai.image.bonsai.BonsaiPipeline.DEFAULT_THREADS,
+                contextWindow = com.shounak.localmeshai.ai.image.bonsai.QwenTokenizer.SEQ_LEN,
+                failureMessage = "Could not prepare the Bonsai image model.",
+                precheck = { requireBonsaiFiles(path) }
+            )
+            return
+        }
+        if (isSdGgufBundle(bundle)) {
+            initDeferredImageModel(
+                path = path,
+                modelId = modelId,
+                modelName = modelName,
+                modelSize = modelSize,
+                bundle = bundle,
+                forceReload = forceReload,
+                runtimeKind = "SD GGUF",
+                backendLabel = com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL,
+                threads = com.shounak.localmeshai.ai.image.StableDiffusionEngine.recommendedThreads(),
+                contextWindow = 77,
+                failureMessage = "Could not prepare Stable Diffusion GGUF model."
             )
             return
         }
@@ -1464,6 +1494,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return resolved
     }
 
+    private fun isSdGgufBundle(bundle: ModelBundle?): Boolean =
+        bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration &&
+            bundle.format == com.shounak.localmeshai.models.ModelFormat.GGUF
+
+    /** Throws when the 256×256 working set (or any other complete graph set) is not installed at [path]. */
+    private fun requireBonsaiFiles(path: String) {
+        val catalog = com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog
+        val resolved = catalog.resolveInstalledFromPath(path)
+        if (resolved != null && resolved.readySizes.isNotEmpty()) return
+        val file = File(path)
+        val dir = if (file.isDirectory) file else file.parentFile
+        val missing = dir?.let { catalog.missing256Files(it) } ?: catalog.REQUIRED_256_FILES
+        throw IllegalStateException("Bonsai Image model files are incomplete. Missing 256×256 files: ${missing.joinToString()}")
+    }
+
+    private fun resolveInstalledBonsaiOrReportError(
+        path: String
+    ): com.shounak.localmeshai.ai.image.bonsai.InstalledBonsaiModel? {
+        val resolved = com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.resolveInstalledFromPath(
+            path = path,
+            id = currentModelId.ifBlank { null },
+            name = currentModelName
+        )
+        if (resolved == null) {
+            _error.value = "Bonsai Image model files are incomplete. Download them again in Model Manager."
+        }
+        return resolved
+    }
+
     suspend fun ensureModelReady(
         onProgress: ((RequestProgress) -> Unit)? = null
     ): Boolean {
@@ -1485,7 +1544,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 false
             }
         }
-        if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration) {
+        if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration ||
+            com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiSelection(path, bundle, currentModelId)
+        ) {
             return _isModelReady.value
         }
         val file = File(path)
@@ -2004,6 +2065,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         saveCurrentSession()
                     }
                     _activeBackend.value = "LiteRT CPU"
+                    _isModelReady.value = currentModelId == bonsaiModel.id || currentModelPath == bonsaiModel.primaryFile.absolutePath
                     com.shounak.localmeshai.ai.image.ImageModelSelection.rememberLastUsed(app, bonsaiModel.id)
                     _imageGenerationState.value = com.shounak.localmeshai.models.state.ImageGenerationState.Completed(
                         imagePath = savedPath,
@@ -2514,21 +2576,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    private fun initSdGgufModel(
+    private fun initDeferredImageModel(
         path: String,
         modelId: String,
         modelName: String,
         modelSize: String,
         bundle: ModelBundle?,
-        forceReload: Boolean
+        forceReload: Boolean,
+        runtimeKind: String,
+        backendLabel: String,
+        threads: Int,
+        contextWindow: Int,
+        failureMessage: String,
+        precheck: () -> Unit = {}
     ) {
         val file = File(path)
         val identity = ModelLoadIdentity.fromFile(
             file = file,
-            runtimeKind = "SD GGUF",
-            backendPreference = com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL,
-            threads = com.shounak.localmeshai.ai.image.StableDiffusionEngine.recommendedThreads(),
-            contextWindow = 77
+            runtimeKind = runtimeKind,
+            backendPreference = backendLabel,
+            threads = threads,
+            contextWindow = contextWindow
         )
         if (!forceReload && _isModelReady.value && currentLoadedIdentity == identity) {
             return
@@ -2539,7 +2607,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         currentModelId = modelId
         currentModelName = modelName
         currentModelSize = modelSize
-        currentContextWindowTokens = 77
+        currentContextWindowTokens = contextWindow
         currentAllowUnsafeOverride = false
         currentRequestedIdentity = identity
 
@@ -2559,6 +2627,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         initJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                precheck()
                 modelLoadController.loadOrAttachWithRecovery(
                     identity = identity,
                     scope = viewModelScope
@@ -2574,6 +2643,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         com.shounak.localmeshai.ai.image.OnnxImageGenerator.getInstance(getApplication()).unload()
                         com.shounak.localmeshai.ai.image.bonsai.BonsaiImageGenerator.getInstance(getApplication()).cancelActive()
+                        if (runtimeKind != "SD GGUF") {
+                            com.shounak.localmeshai.ai.image.StableDiffusionEngine.getInstance(getApplication()).unload()
+                        }
                         AppCacheCleaner.clearAppCache(getApplication())
                     }
                     ModelRuntimeCoordinator.clear(ModelRuntimeOwner.Chat)
@@ -2586,25 +2658,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     currentLoadedIdentity = effectiveIdentity
                     lastLoadedBackendPreference = effectiveIdentity.backendPreference
                     withContext(Dispatchers.Main.immediate) {
-                        _activeBackend.value = com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL
+                        _activeBackend.value = backendLabel
                         _isModelReady.value = true
                     }
                     ModelActualConfiguration(
-                        backend = com.shounak.localmeshai.ai.image.StableDiffusionCatalog.SD_BACKEND_LABEL,
+                        backend = backendLabel,
                         threads = effectiveIdentity.threads,
                         prefillThreads = effectiveIdentity.threads,
-                        contextWindow = 77,
+                        contextWindow = contextWindow,
                         batchSize = 1,
                         ubatchSize = 1,
                         gpuLayers = 0,
-                        contextLength = 77
+                        contextLength = contextWindow
                     )
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 if (myGen != initGeneration) return@launch
                 withContext(Dispatchers.Main.immediate) {
-                    _error.value = t.message ?: "Could not prepare Stable Diffusion GGUF model."
+                    _error.value = t.message ?: failureMessage
                     _activeBackend.value = null
                     _isModelReady.value = false
                     currentLoadedIdentity = null
@@ -2970,6 +3042,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isSingleGraphT2iPath(path, currentBundle, currentModelId)) {
             val resolvedT2i = resolveInstalledT2iOrReportError(path, currentBundle) ?: return false
             return generateImage(prompt = text.trim(), t2iModel = resolvedT2i, userDisplayPrompt = text.trim())
+        }
+        if (com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiSelection(path, currentBundle, currentModelId)) {
+            val resolvedBonsai = resolveInstalledBonsaiOrReportError(path) ?: return false
+            return generateBonsaiImage(prompt = text.trim(), bonsaiModel = resolvedBonsai, userDisplayPrompt = text.trim())
+        }
+        if (isSdGgufBundle(currentBundle)) {
+            _error.value = SD_NOT_A_CHAT_MODEL
+            return false
         }
         if (documentUri != null || !documentPath.isNullOrBlank()) {
             val fileName = documentName ?: "document"
@@ -4591,6 +4671,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         /** How long the runtime gets to acknowledge a stop before the UI state is reset anyway. */
         const val STOP_ACK_TIMEOUT_MS = 8_000L
         const val KEY_SESSIONS = "sessions_json"
+        const val SD_NOT_A_CHAT_MODEL =
+            "This is an image model. Describe an image in the composer to generate it, or choose a chat model."
         const val GENERATION_FAILURE_TEXT =
             "I could not generate a response. Try asking again with a little more detail."
         /** UI/status text that must never be fed back into a future model prompt. */

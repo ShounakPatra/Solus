@@ -145,6 +145,21 @@ object BonsaiCatalog {
             f.name.equals(FILE_TEXTENC, ignoreCase = true)
     }
 
+    /**
+     * Whether the selected model itself is Bonsai. Unlike [isBonsaiPath], a different model file that only shares
+     * a folder with Bonsai graphs does not match.
+     */
+    fun isBonsaiSelection(path: String, bundle: ModelBundle? = null, modelId: String = ""): Boolean {
+        if (modelId == BONSAI_MODEL_ID || bundle?.id == BONSAI_MODEL_ID) return true
+        val f = File(path)
+        if (f.name.equals(FILE_TEXTENC, ignoreCase = true) ||
+            f.name.equals(FILE_TEXTENC.replace(".tflite", "_fixed.tflite"), ignoreCase = true)
+        ) {
+            return true
+        }
+        return f.isDirectory && hasBonsaiGraphs(f)
+    }
+
     fun hasBonsaiGraphs(dir: File): Boolean =
         BonsaiPipeline.resolveModel(FILE_TEXTENC, dir) != null &&
             ((BonsaiPipeline.resolveModel(FILE_DIT_256, dir) != null && BonsaiPipeline.resolveModel(FILE_VAE_256, dir) != null) ||

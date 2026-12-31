@@ -554,7 +554,7 @@ class ChatInferenceManager(context: Context) {
                 throw IllegalStateException("Single-graph MiniT2I image models must run via OnnxImageGenerator, not the ONNX text loader.")
             }
             if (bundle?.capabilities?.task == com.shounak.localmeshai.models.ModelTask.ImageGeneration) {
-                throw IllegalStateException("This ONNX image model (for example a multi-graph Flux 2 / Diffusers pipeline) is not a supported architecture yet. Solus can run MiniT2I (single-graph ONNX) and stable-diffusion.cpp GGUF image models.")
+                throw IllegalStateException("This image model can't be loaded as a chat model. Solus generates images with MiniT2I (single-graph ONNX), Bonsai Image (LiteRT) and stable-diffusion.cpp GGUF models; other ONNX or LiteRT image pipelines aren't supported in chat yet.")
             }
             if (InitCrashGuard.isModelBlocked(context, effectiveId)) throw IllegalStateException(InitCrashGuard.blockedModelMessage())
             if (!allowUnsafeOverride) {
