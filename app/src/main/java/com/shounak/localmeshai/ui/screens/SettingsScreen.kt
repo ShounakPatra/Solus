@@ -293,7 +293,8 @@ fun SettingsDialog(
             decorFitsSystemWindows = false
         ),
         hostDimAlpha = 0.28f,
-        transparentWindowBackground = false
+        transparentWindowBackground = false,
+        applySystemInsets = false
     ) {
         val window = (androidx.compose.ui.platform.LocalView.current.parent as?
             androidx.compose.ui.window.DialogWindowProvider)?.window
