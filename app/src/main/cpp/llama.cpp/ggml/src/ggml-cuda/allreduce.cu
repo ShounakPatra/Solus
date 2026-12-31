@@ -1,5 +1,3 @@
-#include "common-context.cuh"
-#include "common-math.cuh"
 #include "allreduce.cuh"
 
 #if !defined(GGML_USE_MUSA)

@@ -1,5 +1,4 @@
-#include "common-context.cuh"
-#include "common-reduce.cuh"
+#include "common.cuh"
 #include "count-equal.cuh"
 
 #include <cstdint>
@@ -17,7 +16,7 @@ static __global__ void count_equal(const T * __restrict__ x, const T * __restric
         nequal += xi == yi;
     }
 
-    nequal = warp_reduce_sum<WARP_SIZE, true>(nequal);
+    nequal = warp_reduce_sum(nequal);
 
     if (threadIdx.x != 0) {
         return;

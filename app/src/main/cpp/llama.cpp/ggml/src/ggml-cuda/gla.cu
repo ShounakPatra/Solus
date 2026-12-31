@@ -1,4 +1,4 @@
-#include "common-context.cuh"
+#include "common.cuh"
 #include "gla.cuh"
 
 template<int HEAD_SIZE>

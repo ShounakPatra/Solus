@@ -30,7 +30,6 @@ enum handcrafted_file_type {
     HANDCRAFTED_KV_BAD_TYPE                =  20 + offset_has_kv,
     // HANDCRAFTED_KV_BAD_VALUE_SIZE          =  30 + offset_has_kv, // removed because it can result in allocations > 1 TB (default sanitizer limit)
     HANDCRAFTED_KV_DUPLICATE_KEY           =  40 + offset_has_kv,
-    HANDCRAFTED_KV_NUL_KEY                 =  45 + offset_has_kv,
     HANDCRAFTED_KV_BAD_ALIGN               =  50 + offset_has_kv,
     HANDCRAFTED_KV_WRONG_TYPE_ALIGN        =  55 + offset_has_kv,
     HANDCRAFTED_KV_SUCCESS                 = 800 + offset_has_kv,
@@ -45,7 +44,6 @@ enum handcrafted_file_type {
     HANDCRAFTED_TENSORS_BAD_TYPE           =  50 + offset_has_tensors,
     HANDCRAFTED_TENSORS_BAD_OFFSET         =  60 + offset_has_tensors,
     HANDCRAFTED_TENSORS_DUPLICATE_NAME     =  70 + offset_has_tensors,
-    HANDCRAFTED_TENSORS_NUL_NAME           =  72 + offset_has_tensors,
     HANDCRAFTED_TENSORS_BAD_ALIGN          =  75 + offset_has_tensors,
     HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN =  80 + offset_has_tensors,
     HANDCRAFTED_TENSORS_SUCCESS            = 800 + offset_has_tensors,
@@ -73,7 +71,6 @@ static std::string handcrafted_file_type_name(const enum handcrafted_file_type h
         case HANDCRAFTED_KV_EMPTY_KEY:               return "KV_EMPTY_KEY";
         case HANDCRAFTED_KV_BAD_TYPE:                return "KV_BAD_TYPE";
         case HANDCRAFTED_KV_DUPLICATE_KEY:           return "KV_DUPLICATE_KEY";
-        case HANDCRAFTED_KV_NUL_KEY:                 return "KV_NUL_KEY";
         case HANDCRAFTED_KV_BAD_ALIGN:               return "KV_BAD_ALIGN";
         case HANDCRAFTED_KV_WRONG_TYPE_ALIGN:        return "KV_WRONG_TYPE_ALIGN";
         case HANDCRAFTED_KV_SUCCESS:                 return "KV_RANDOM_KV";
@@ -88,7 +85,6 @@ static std::string handcrafted_file_type_name(const enum handcrafted_file_type h
         case HANDCRAFTED_TENSORS_BAD_TYPE:           return "TENSORS_BAD_TYPE";
         case HANDCRAFTED_TENSORS_BAD_OFFSET:         return "TENSORS_BAD_OFFSET";
         case HANDCRAFTED_TENSORS_DUPLICATE_NAME:     return "TENSORS_DUPLICATE_NAME";
-        case HANDCRAFTED_TENSORS_NUL_NAME:           return "TENSORS_NUL_NAME";
         case HANDCRAFTED_TENSORS_BAD_ALIGN:          return "TENSORS_BAD_ALIGN";
         case HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN: return "TENSORS_INCONSISTENT_ALIGN";
         case HANDCRAFTED_TENSORS_SUCCESS:            return "TENSORS_SUCCESS";
@@ -306,12 +302,9 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         const enum gguf_type type     = gguf_type(hft == HANDCRAFTED_KV_BAD_TYPE ? GGUF_TYPE_COUNT : kv_types[i].first);
         const enum gguf_type type_arr = gguf_type(hft == HANDCRAFTED_KV_BAD_TYPE ? GGUF_TYPE_COUNT : kv_types[i].second);
 
-        std::string key = hft == HANDCRAFTED_KV_EMPTY_KEY
+        const std::string key = hft == HANDCRAFTED_KV_EMPTY_KEY
             ? ""
-            : "my_key_" + std::to_string((hft == HANDCRAFTED_KV_DUPLICATE_KEY || hft == HANDCRAFTED_KV_NUL_KEY ? i/2 : i));
-        if (hft == HANDCRAFTED_KV_NUL_KEY && i % 2 == 0) {
-            key += std::string("\0x", 2);
-        }
+            : "my_key_" + std::to_string((hft == HANDCRAFTED_KV_DUPLICATE_KEY ? i/2 : i));
 
         if (hft == HANDCRAFTED_KV_BAD_KEY_SIZE) {
             const uint64_t n = -1;
@@ -408,9 +401,6 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
         const std::array<int64_t, GGML_MAX_DIMS> shape = tensor_configs[i].second;
 
         std::string name = "my_tensor";
-        if (hft == HANDCRAFTED_TENSORS_NUL_NAME) {
-            name += '\0';
-        }
         if (hft != HANDCRAFTED_TENSORS_DUPLICATE_NAME) {
             name += "_" + std::to_string(i);
         }
@@ -783,7 +773,6 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         HANDCRAFTED_KV_EMPTY_KEY,
         HANDCRAFTED_KV_BAD_TYPE,
         HANDCRAFTED_KV_DUPLICATE_KEY,
-        HANDCRAFTED_KV_NUL_KEY,
         HANDCRAFTED_KV_BAD_ALIGN,
         HANDCRAFTED_KV_WRONG_TYPE_ALIGN,
         HANDCRAFTED_KV_SUCCESS,
@@ -798,7 +787,6 @@ static std::pair<int, int> test_handcrafted_file(const unsigned int seed) {
         HANDCRAFTED_TENSORS_BAD_TYPE,
         HANDCRAFTED_TENSORS_BAD_OFFSET,
         HANDCRAFTED_TENSORS_DUPLICATE_NAME,
-        HANDCRAFTED_TENSORS_NUL_NAME,
         HANDCRAFTED_TENSORS_BAD_ALIGN,
         HANDCRAFTED_TENSORS_INCONSISTENT_ALIGN,
         HANDCRAFTED_TENSORS_SUCCESS,
@@ -1015,10 +1003,9 @@ static struct random_gguf_context_result get_random_gguf_context(ggml_backend_t 
 
         const int n_dims = 1 + rng() % GGML_MAX_DIMS;
         int64_t ne[GGML_MAX_DIMS];
-        // zero-sized dimensions (including dim 0, still a multiple of the block size) must survive the roundtrip
-        ne[0] = (rng() % 11) * ggml_blck_size(type);
+        ne[0] = (1 + rng() % 10) * ggml_blck_size(type);
         for (int j = 1; j < n_dims; ++j) {
-            ne[j] = rng() % 11;
+            ne[j] = 1 + rng() % 10;
         }
 
         struct ggml_tensor * tensor = ggml_new_tensor(ctx, type, n_dims, ne);
@@ -1150,19 +1137,6 @@ static bool all_tensors_in_other(const gguf_context * ctx, const gguf_context * 
     return ok;
 }
 
-static bool same_tensor_shapes(struct ggml_context * orig, struct ggml_context * read) {
-    bool ok = true;
-
-    for (struct ggml_tensor * t_orig = ggml_get_first_tensor(orig); t_orig; t_orig = ggml_get_next_tensor(orig, t_orig)) {
-        const struct ggml_tensor * t_read = ggml_get_tensor(read, t_orig->name);
-        if (!t_read || !ggml_are_same_shape(t_orig, t_read)) {
-            ok = false;
-        }
-    }
-
-    return ok;
-}
-
 static bool same_tensor_data(const struct ggml_context * orig, const struct ggml_context * read) {
     bool ok = true;
 
@@ -1263,8 +1237,8 @@ static std::pair<int, int> test_roundtrip(
 
     struct ggml_context * ctx_1 = nullptr;
     struct gguf_init_params gguf_params = {
-        /*no_alloc =*/ only_meta,
-        /*ctx      =*/ &ctx_1,
+        /*no_alloc =*/ false,
+        /*ctx      =*/ only_meta ? nullptr : &ctx_1,
     };
     struct gguf_context * gguf_ctx_1 = nullptr;
     const std::vector<uint8_t> data = read_mode == ROUNDTRIP_READ_MODE_FILE
@@ -1282,18 +1256,6 @@ static std::pair<int, int> test_roundtrip(
     } else {
         GGML_ASSERT(fseek(file, prefix, SEEK_SET) == 0);
         gguf_ctx_1 = gguf_init_from_file_ptr(file, gguf_params);
-    }
-
-    if (gguf_ctx_1 == nullptr || ctx_1 == nullptr) {
-        printf("%s: read_back: \033[1;31mFAIL\033[0m\n\n", __func__);
-        ggml_backend_buffer_free(bbuf);
-        ggml_free(ctx_0);
-        ggml_free(ctx_1);
-        gguf_free(gguf_ctx_0);
-        gguf_free(gguf_ctx_1);
-        ggml_backend_free(backend);
-        fclose(file);
-        return std::make_pair(npass, ntest + 1);
     }
 
     printf("%s: same_version: ", __func__);
@@ -1352,15 +1314,6 @@ static std::pair<int, int> test_roundtrip(
 
     printf("%s: all_read_tensors_in_orig: ", __func__);
     if (all_tensors_in_other(gguf_ctx_1, gguf_ctx_0)) {
-        printf("\033[1;32mOK\033[0m\n");
-        npass++;
-    } else {
-        printf("\033[1;31mFAIL\033[0m\n");
-    }
-    ntest++;
-
-    printf("%s: same_tensor_shapes: ", __func__);
-    if (same_tensor_shapes(ctx_0, ctx_1)) {
         printf("\033[1;32mOK\033[0m\n");
         npass++;
     } else {

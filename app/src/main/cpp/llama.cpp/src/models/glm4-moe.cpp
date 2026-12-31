@@ -113,22 +113,17 @@ void llama_model_glm4_moe::load_arch_tensors(llama_model_loader & ml) {
             layer.nextn.shared_head_head = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD, "weight", i), { n_embd, n_vocab }, TENSOR_NOT_REQUIRED | flags);
             layer.nextn.shared_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_NORM, "weight", i), { n_embd }, TENSOR_NOT_REQUIRED | flags);
         }
-
-        // numerical issues with F16 accumulators
-        prec_policy.set_acc(layer.wo,             GGML_PREC_BF16);
-        prec_policy.set_acc(layer.ffn_down,       GGML_PREC_BF16);
-        prec_policy.set_acc(layer.ffn_down_shexp, GGML_PREC_BF16);
     }
 }
 
 std::unique_ptr<llm_graph_context> llama_model_glm4_moe::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
-        return std::make_unique<graph_mtp>(params);
+        return std::make_unique<graph_mtp>(*this, params);
     }
-    return std::make_unique<graph>(params);
+    return std::make_unique<graph>(*this, params);
 }
 
-llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+llama_model_glm4_moe::graph_mtp::graph_mtp(const llama_model & model, const llm_graph_params & params)
     : llm_graph_context(params) {
     GGML_ASSERT(hparams.n_layer_nextn > 0 && "GLM4_MOE MTP requires n_layer_nextn > 0");
     GGML_ASSERT(hparams.n_layer_nextn == 1 && "GLM4_MOE MTP currently only supports a single MTP block");
@@ -166,7 +161,9 @@ llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
     }
     cb(tok_embd, "mtp_tok_embd", il);
 
-    inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
+    inp->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd, n_tokens);
+    ggml_set_input(inp->h);
+    ggml_set_name(inp->h, "mtp_h_input");
 
     ggml_tensor * h_embd = inp->h;
 
@@ -186,7 +183,7 @@ llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
     ggml_tensor * concat = ggml_concat(ctx0, e_norm, h_norm, 0);
     cb(concat, "mtp_concat", il);
 
-    ggml_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat);
+    ggml_tensor * cur = build_lora_mm(layer.nextn.eh_proj, concat, layer.nextn.eh_proj_s);
     cb(cur, "mtp_eh_proj", il);
 
     ggml_tensor * inpSA = cur;
@@ -206,15 +203,20 @@ llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
         cb(Kcur, "mtp_Kcur_normed", il);
     }
 
-    Qcur = build_rope(Qcur, inp_pos, il);
-    Kcur = build_rope(Kcur, inp_pos, il);
+    Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot,
+            rope_type, n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
+
+    Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot,
+            rope_type, n_ctx_orig, freq_base, freq_scale,
+            ext_factor, attn_factor, beta_fast, beta_slow);
 
     cb(Qcur, "mtp_Qcur", il);
     cb(Kcur, "mtp_Kcur", il);
     cb(Vcur, "mtp_Vcur", il);
 
     cur = build_attn(inp_attn,
-            layer.wo, nullptr,
+            layer.wo, nullptr, layer.wo_s,
             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
             1.0f / sqrtf(float(n_embd_head)), il);
     cb(cur, "mtp_attn_out", il);
@@ -239,9 +241,9 @@ llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(routed_out, "mtp_ffn_moe_out", il);
 
     ggml_tensor * shared_out = build_ffn(cur,
-            layer.ffn_up_shexp,   nullptr,
-            layer.ffn_gate_shexp, nullptr,
-            layer.ffn_down_shexp, nullptr,
+            layer.ffn_up_shexp,   nullptr, nullptr,
+            layer.ffn_gate_shexp, nullptr, nullptr,
+            layer.ffn_down_shexp, nullptr, nullptr,
             nullptr,
             LLM_FFN_SILU, LLM_FFN_PAR, il);
     cb(shared_out, "mtp_ffn_shexp_out", il);
@@ -269,18 +271,24 @@ llama_model_glm4_moe::graph_mtp::graph_mtp(const llm_graph_params & params)
     ggml_tensor * head_w = layer.nextn.shared_head_head
             ? layer.nextn.shared_head_head
             : model.output;
+    ggml_tensor * head_s = layer.nextn.shared_head_head
+            ? layer.nextn.shared_head_head_s
+            : model.output_s;
     GGML_ASSERT(head_w && "GLM4_MOE MTP: missing LM head (nextn.shared_head_head or model.output)");
 
-    cur = build_lora_mm(head_w, cur);
+    cur = build_lora_mm(head_w, cur, head_s);
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;
 }
 
-llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
+llama_model_glm4_moe::graph::graph(const llama_model & model, const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
+
+    int sections[4];
+    std::copy(std::begin(hparams.rope_sections), std::begin(hparams.rope_sections) + 4, sections);
 
     ggml_tensor * cur;
     ggml_tensor * inpL;
@@ -288,7 +296,7 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
     inpL = build_inp_embd(model.tok_embd);
 
     bool use_mrope = hparams.use_mrope();
-    if (ubatch.has_embd() && !use_mrope) {
+    if (ubatch.embd && !use_mrope) {
         // unfortunately, we need to forcefully stop here, to avoid users complaining about wrong results
         GGML_ABORT("This GGUF does not support multimodal. Please reconvert it.");
     }
@@ -323,16 +331,31 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
                 cb(Kcur, "Kcur_normed", il);
             }
 
-            // Normal RoPE
-            Qcur = build_rope(Qcur, inp_pos, il);
-            Kcur = build_rope(Kcur, inp_pos, il);
+            if (use_mrope) {
+                Qcur = ggml_rope_multi(ctx0, Qcur, inp_pos, nullptr,
+                            n_rot, sections, rope_type, n_ctx_orig, freq_base, freq_scale,
+                            ext_factor, attn_factor, beta_fast, beta_slow);
+
+                Kcur = ggml_rope_multi(ctx0, Kcur, inp_pos, nullptr,
+                            n_rot, sections, rope_type, n_ctx_orig, freq_base, freq_scale,
+                            ext_factor, attn_factor, beta_fast, beta_slow);
+            } else {
+                // Normal RoPE
+                Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot,
+                                    rope_type, n_ctx_orig, freq_base, freq_scale,
+                                    ext_factor, attn_factor, beta_fast, beta_slow);
+
+                Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot,
+                                    rope_type, n_ctx_orig, freq_base, freq_scale,
+                                    ext_factor, attn_factor, beta_fast, beta_slow);
+            }
 
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, NULL,
+                    model.layers[il].wo, NULL, model.layers[il].wo_s,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
         if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
@@ -350,9 +373,9 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
         if (static_cast<uint32_t>(il) < hparams.n_layer_dense_lead) {
             // Dense FFN layer
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL,
-                    model.layers[il].ffn_gate, NULL,
-                    model.layers[il].ffn_down, NULL,
+                    model.layers[il].ffn_up,   NULL, NULL,
+                    model.layers[il].ffn_gate, NULL, NULL,
+                    model.layers[il].ffn_down, NULL, NULL,
                     NULL,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(cur, "ffn_out", il);
@@ -373,9 +396,9 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
 
             // Process shared expert on original input
             ggml_tensor * shared_out = build_ffn(cur,
-                    model.layers[il].ffn_up_shexp,   NULL,
-                    model.layers[il].ffn_gate_shexp, NULL,
-                    model.layers[il].ffn_down_shexp, NULL,
+                    model.layers[il].ffn_up_shexp,   NULL, NULL,
+                    model.layers[il].ffn_gate_shexp, NULL, NULL,
+                    model.layers[il].ffn_down_shexp, NULL, NULL,
                     NULL,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(shared_out, "ffn_shexp_out", il);
@@ -406,7 +429,7 @@ llama_model_glm4_moe::graph::graph(const llm_graph_params & params) : llm_graph_
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lora_mm(model.output, cur, model.output_s);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

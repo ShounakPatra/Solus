@@ -17,7 +17,6 @@ kernel void kernel_gemm_noshuffle_q5_0_f32(
         global const half   * src0_d,       // A scales
         __read_only image1d_buffer_t src1,  // B (1d image)
         global float * dst,                 // C
-        ulong offsetd,
         int m,                              // M
         int n,                              // N with padding
         int k,                              // K
@@ -96,7 +95,6 @@ kernel void kernel_gemm_noshuffle_q5_0_f32(
         c3 += B * dequantized_weights.s3;
     }
 
-    dst = (global float *)((global char *)dst + offsetd);
     int idx = (gy<<3)*m + (gx<<2);
 
     if(idx+3 < m*n_no_padding){

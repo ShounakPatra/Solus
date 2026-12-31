@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <vector>
+#include <sstream>
 
 struct llama_logger_state {
     ggml_log_callback log_callback = llama_log_callback_default;
@@ -88,6 +89,16 @@ void llama_log_callback_default(ggml_log_level level, const char * text, void * 
     fflush(stderr);
 }
 
+void llama_clear_tensor_data(ggml_tensor * t, size_t offset, size_t size) {
+    static const std::vector<uint8_t> zeros(1024*1024, 0);
+
+    // not all backend buffers implement ggml_backend_tensor_memset(), so write zeros instead
+    // TODO: make this a generic fallback in `ggml_backend_tensor_memset` when `set_tensor` is available
+    for (size_t ofs = 0; ofs < size; ofs += zeros.size()) {
+        ggml_backend_tensor_set(t, zeros.data(), offset + ofs, std::min(size - ofs, zeros.size()));
+    }
+}
+
 void replace_all(std::string & s, const std::string & search, const std::string & replace) {
     if (search.empty()) {
         return;
@@ -138,7 +149,7 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t) {
     return buf;
 }
 
-static std::string gguf_data_to_str(enum gguf_type type, const void * data, size_t i) {
+static std::string gguf_data_to_str(enum gguf_type type, const void * data, int i) {
     switch (type) {
         case GGUF_TYPE_UINT8:   return std::to_string(((const uint8_t  *)data)[i]);
         case GGUF_TYPE_INT8:    return std::to_string(((const int8_t   *)data)[i]);
@@ -155,7 +166,7 @@ static std::string gguf_data_to_str(enum gguf_type type, const void * data, size
     }
 }
 
-std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t max_len) {
+std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i) {
     const enum gguf_type type = gguf_get_kv_type(ctx_gguf, i);
 
     switch (type) {
@@ -164,38 +175,28 @@ std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t m
         case GGUF_TYPE_ARRAY:
             {
                 const enum gguf_type arr_type = gguf_get_arr_type(ctx_gguf, i);
-                const size_t arr_n = gguf_get_arr_n(ctx_gguf, i);
+                int arr_n = gguf_get_arr_n(ctx_gguf, i);
                 const void * data = arr_type == GGUF_TYPE_STRING ? nullptr : gguf_get_arr_data(ctx_gguf, i);
-                std::string res = "[";
-                size_t j = 0;
-                for (; j < arr_n && res.size() <= max_len; j++) {
-                    if (j > 0) {
-                        res += ", ";
-                    }
+                std::stringstream ss;
+                ss << "[";
+                for (int j = 0; j < arr_n; j++) {
                     if (arr_type == GGUF_TYPE_STRING) {
-                        const char * s = gguf_get_arr_str(ctx_gguf, i, j);
-                        const size_t need = res.size() + 2 * strlen(s) + 2;
-                        if (res.capacity() < need) {
-                            res.reserve(std::max(need, 2 * res.capacity()));
-                        }
-                        res += '"';
-                        for (; *s; s++) {
-                            if (*s == '\\' || *s == '"') {
-                                res += '\\';
-                            }
-                            res += *s;
-                        }
-                        res += '"';
+                        std::string val = gguf_get_arr_str(ctx_gguf, i, j);
+                        // escape quotes
+                        replace_all(val, "\\", "\\\\");
+                        replace_all(val, "\"", "\\\"");
+                        ss << '"' << val << '"';
                     } else if (arr_type == GGUF_TYPE_ARRAY) {
-                        res += "???";
+                        ss << "???";
                     } else {
-                        res += gguf_data_to_str(arr_type, data, j);
+                        ss << gguf_data_to_str(arr_type, data, j);
+                    }
+                    if (j < arr_n - 1) {
+                        ss << ", ";
                     }
                 }
-                if (j == arr_n) {
-                    res += "]";
-                }
-                return res;
+                ss << "]";
+                return ss.str();
             }
         default:
             return gguf_data_to_str(type, gguf_get_val_data(ctx_gguf, i), 0);

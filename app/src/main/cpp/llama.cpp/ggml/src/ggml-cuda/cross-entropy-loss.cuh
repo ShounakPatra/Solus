@@ -1,4 +1,4 @@
-#include "common-context.cuh"
+#include "common.cuh"
 
 #define CUDA_CROSS_ENTROPY_LOSS_BLOCK_SIZE 256
 

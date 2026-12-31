@@ -1,6 +1,4 @@
-#include "common-context.cuh"
-#include "common-reduce.cuh"
-#include "common-fastdiv.cuh"
+#include "common.cuh"
 #include "ggml.h"
 #include "solve_tri.cuh"
 

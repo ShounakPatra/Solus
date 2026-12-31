@@ -39,9 +39,7 @@ kernel void kernel_solve_tri_f32(
 
             for (short t = 0; t*NW < N; ++t) {
                 const short idx = t*NW + tiisg;
-                if (rr + sgitg < N && idx < N) {
-                    sh0_cur[idx] = src0_ptr[idx];
-                }
+                sh0_cur[idx] = src0_ptr[idx];
             }
 
             src0_ptr += NSG*N;
@@ -62,9 +60,7 @@ kernel void kernel_solve_tri_f32(
 
             for (short t = 0; t*NW < r; ++t) {
                 const short idx = t*NW + tiisg;
-                if (idx < r) {
-                    sum += sh0_cur[idx] * dst_ptr[idx*K];
-                }
+                sum += sh0_cur[idx] * dst_ptr[idx*K] * (idx < r);
             }
 
             sum = simd_sum(sum);

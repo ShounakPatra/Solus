@@ -1,4 +1,3 @@
-#include "common-context.cuh"
 #include "sum.cuh"
 #include "sumrows.cuh"
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common-context.cuh"
+#include "common.cuh"
 
 #define CUDA_SET_BLOCK_SIZE 256
 

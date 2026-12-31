@@ -1,4 +1,4 @@
-#include "common-context.cuh"
+#include "common.cuh"
 
 #define CUDA_CONV_TRANPOSE_1D_BLOCK_SIZE 256
 

@@ -89,12 +89,12 @@ void llama_model_hy_v3::load_arch_tensors(llama_model_loader & ml) {
 
 std::unique_ptr<llm_graph_context> llama_model_hy_v3::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
-        return std::make_unique<graph_mtp>(params);
+        return std::make_unique<graph_mtp>(*this, params);
     }
-    return std::make_unique<graph>(params);
+    return std::make_unique<graph>(*this, params);
 }
 
-llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
+llama_model_hy_v3::graph::graph(const llama_model & model, const llm_graph_params & params) : llm_graph_context(params) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -119,17 +119,22 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
 
         // self-attention
         {
+            ggml_tensor * rope_factors = model.get_rope_factors(cparams, il);
 
             auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur, n_embd_head, n_head, n_head_kv, il);
 
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, nullptr, LLM_NORM_RMS, il);
             Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, nullptr, LLM_NORM_RMS, il);
 
-            Qcur = build_rope(Qcur, inp_pos, il);
-            Kcur = build_rope(Kcur, inp_pos, il);
+            Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, rope_factors,
+                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                    ext_factor, attn_factor, beta_fast, beta_slow);
+            Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, rope_factors,
+                    n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                    ext_factor, attn_factor, beta_fast, beta_slow);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b,
+                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
             cb(cur, "attn_out", il);
         }
@@ -148,9 +153,9 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
         if (model.layers[il].ffn_gate_inp == nullptr) {
             // dense FFN (leading dense blocks)
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   model.layers[il].ffn_up_b,
-                    model.layers[il].ffn_gate, model.layers[il].ffn_gate_b,
-                    model.layers[il].ffn_down, model.layers[il].ffn_down_b,
+                    model.layers[il].ffn_up,   model.layers[il].ffn_up_b,   model.layers[il].ffn_up_s,
+                    model.layers[il].ffn_gate, model.layers[il].ffn_gate_b, model.layers[il].ffn_gate_s,
+                    model.layers[il].ffn_down, model.layers[il].ffn_down_b, model.layers[il].ffn_down_s,
                     nullptr,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(cur, "ffn_dense_out", il);
@@ -168,14 +173,17 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
                     hparams.expert_weights_scale,
                     (llama_expert_gating_func_type) hparams.expert_gating_func,
                     il,
-                    nullptr, model.layers[il].ffn_gate_up_exps);
+                    nullptr, model.layers[il].ffn_gate_up_exps,
+                    model.layers[il].ffn_up_exps_s,
+                    model.layers[il].ffn_gate_exps_s,
+                    model.layers[il].ffn_down_exps_s);
             cb(moe_out, "ffn_moe_out", il);
 
             // shared expert (always active, no gate)
             ggml_tensor * sh_out = build_ffn(cur,
-                    model.layers[il].ffn_up_shexp,   nullptr,
-                    model.layers[il].ffn_gate_shexp, nullptr,
-                    model.layers[il].ffn_down_shexp, nullptr,
+                    model.layers[il].ffn_up_shexp,   nullptr, model.layers[il].ffn_up_shexp_s,
+                    model.layers[il].ffn_gate_shexp, nullptr, model.layers[il].ffn_gate_shexp_s,
+                    model.layers[il].ffn_down_shexp, nullptr, model.layers[il].ffn_down_shexp_s,
                     nullptr,
                     LLM_FFN_SILU, LLM_FFN_PAR, il);
             cb(sh_out, "ffn_shared_out", il);
@@ -206,7 +214,7 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }
@@ -217,7 +225,7 @@ llama_model_hy_v3::graph::graph(const llm_graph_params & params) : llm_graph_con
 //   hy_v3 decoder block -> final_layernorm (stored as nextn.shared_head_norm) ->
 //   shared LM head (the main model's lm_head; the checkpoint has no separate
 //   MTP head or MTP embeddings).
-llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
+llama_model_hy_v3::graph_mtp::graph_mtp(const llama_model & model, const llm_graph_params & params)
     : llm_graph_context(params) {
     GGML_ASSERT(hparams.n_layer_nextn > 0 && "HY_V3 MTP requires n_layer_nextn > 0");
 
@@ -243,7 +251,9 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
     inp->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd_inp(), n_tokens);
     ggml_set_input(inp->embd);
 
-    inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
+    inp->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd, n_tokens);
+    ggml_set_input(inp->h);
+    ggml_set_name(inp->h, "mtp_h_input");
 
     ggml_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
 
@@ -276,19 +286,24 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "mtp_attn_norm", il);
 
     {
+        ggml_tensor * rope_factors = model.get_rope_factors(cparams, il);
 
         auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
 
         Qcur = build_norm(Qcur, layer.attn_q_norm, nullptr, LLM_NORM_RMS, il);
         Kcur = build_norm(Kcur, layer.attn_k_norm, nullptr, LLM_NORM_RMS, il);
 
-        Qcur = build_rope(Qcur, inp_pos, il);
-        Kcur = build_rope(Kcur, inp_pos, il);
+        Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, rope_factors,
+                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                ext_factor, attn_factor, beta_fast, beta_slow);
+        Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, rope_factors,
+                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                ext_factor, attn_factor, beta_fast, beta_slow);
 
         const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
 
         cur = build_attn(inp_attn,
-                layer.wo, layer.wo_b,
+                layer.wo, layer.wo_b, layer.wo_s,
                 Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         cb(cur, "mtp_attn_out", il);
     }
@@ -301,9 +316,9 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     if (layer.ffn_gate_inp == nullptr) {
         cur = build_ffn(cur,
-                layer.ffn_up,   layer.ffn_up_b,
-                layer.ffn_gate, layer.ffn_gate_b,
-                layer.ffn_down, layer.ffn_down_b,
+                layer.ffn_up,   layer.ffn_up_b,   layer.ffn_up_s,
+                layer.ffn_gate, layer.ffn_gate_b, layer.ffn_gate_s,
+                layer.ffn_down, layer.ffn_down_b, layer.ffn_down_s,
                 nullptr,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(cur, "mtp_ffn_dense_out", il);
@@ -320,13 +335,16 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
                 hparams.expert_weights_scale,
                 (llama_expert_gating_func_type) hparams.expert_gating_func,
                 il,
-                nullptr, layer.ffn_gate_up_exps);
+                nullptr, layer.ffn_gate_up_exps,
+                layer.ffn_up_exps_s,
+                layer.ffn_gate_exps_s,
+                layer.ffn_down_exps_s);
         cb(moe_out, "mtp_ffn_moe_out", il);
 
         ggml_tensor * sh_out = build_ffn(cur,
-                layer.ffn_up_shexp,   nullptr,
-                layer.ffn_gate_shexp, nullptr,
-                layer.ffn_down_shexp, nullptr,
+                layer.ffn_up_shexp,   nullptr, layer.ffn_up_shexp_s,
+                layer.ffn_gate_shexp, nullptr, layer.ffn_gate_shexp_s,
+                layer.ffn_down_shexp, nullptr, layer.ffn_down_shexp_s,
                 nullptr,
                 LLM_FFN_SILU, LLM_FFN_PAR, il);
         cb(sh_out, "mtp_ffn_shared_out", il);
@@ -354,8 +372,9 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "mtp_shared_head_norm", -1);
 
     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+    ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
     GGML_ASSERT(head_w && "HY_V3 MTP: missing LM head (nextn.shared_head_head or model.output)");
-    cur = build_lora_mm(head_w, cur);
+    cur = build_lora_mm(head_w, cur, head_s);
     cb(cur, "result_output", -1);
 
     res->t_logits = cur;

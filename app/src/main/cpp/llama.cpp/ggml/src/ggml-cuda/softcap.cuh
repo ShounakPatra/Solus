@@ -1,4 +1,4 @@
-#include "common-context.cuh"
+#include "common.cuh"
 
 #define CUDA_SOFTCAP_BLOCK_SIZE 256
 

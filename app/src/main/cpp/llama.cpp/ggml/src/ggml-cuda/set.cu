@@ -1,4 +1,3 @@
-#include "common-context.cuh"
 #include "set.cuh"
 #include "cpy.cuh"
 

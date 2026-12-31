@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   check-vendor:
-    runs-on: hf-jobs-cpu-upgrade:ubuntu26_04
+    runs-on: ubuntu-slim
 
     steps:
       - name: Checkout

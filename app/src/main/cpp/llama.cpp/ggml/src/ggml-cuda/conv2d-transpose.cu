@@ -1,4 +1,3 @@
-#include "common-context.cuh"
 #include "conv2d-transpose.cuh"
 #include "convert.cuh"
 

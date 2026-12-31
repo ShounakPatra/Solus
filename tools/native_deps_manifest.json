@@ -6,15 +6,15 @@
       "local_path": "app/src/main/cpp/llama.cpp",
       "upstream_repo": "ggml-org/llama.cpp",
       "upstream_url": "https://github.com/ggml-org/llama.cpp.git",
-      "pinned_sha": "1a8720b6acdd0732bf045d5b1b31db6cb079a7d9",
-      "pinned_date": "2026-12-30T17:56:31Z",
+      "pinned_sha": "5cdadfc326163ed1fa66cf609fb1761f7928900c",
+      "pinned_date": "2026-10-14T15:31:53Z",
       "pinned_ref": "SOLUS_LLAMA_UPSTREAM_COMMIT in app/src/main/cpp/CMakeLists.txt",
       "cmake_pin_var": "SOLUS_LLAMA_UPSTREAM_COMMIT",
       "pin_confidence": "exact_cmake_pin",
       "tracking_mode": "vendored_in_tree",
-      "tracked_files": 5374,
-      "size_mib": 160.0,
-      "local_patches_note": "Synced to upstream master 1a8720b6 on 2026-12-30; re-applied Solus patches: ggml CPU-variant gating (SOLUS_ARM_MINIMAL_CPU_VARIANTS), ggml-quants numerical-anomaly hooks, rwkv6/rwkv7 size_t offsets, mtmd-model granite format fix. Fused qwen35/qwen4exp tensors, qwen2vl/plamo2/nemotron-h/minimax/exaone/qwen fixes and the mtmd audio short-input guard are now upstream. Old tools/ui files are kept as protected leftovers."
+      "tracked_files": 3764,
+      "size_mib": 96.84,
+      "local_patches_note": "Carries downstream Solus patches after sync commit 9dc939a9 (e.g. 3aaab7ab CodeQL fixes, b0fa4cc5 webui deps, 3ec88827/7fa663fd/098f9d87)."
     },
     {
       "name": "stable-diffusion.cpp",

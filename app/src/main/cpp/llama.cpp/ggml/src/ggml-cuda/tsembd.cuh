@@ -1,4 +1,4 @@
-#include "common-context.cuh"
+#include "common.cuh"
 
 #define CUDA_TIMESTEP_EMBEDDING_BLOCK_SIZE 256
 

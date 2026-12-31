@@ -1,4 +1,3 @@
-#include "common-context.cuh"
 #include "convert.cuh"
 #include "diag.cuh"
 #include "ggml.h"

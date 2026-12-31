@@ -134,4 +134,3 @@ Get-ChildItem -Path $BuildDir -Recurse -Filter "*.json" |
 
 Write-Host ""
 Write-Host "ClangBuildAnalyzer report was generated: $Report"
-

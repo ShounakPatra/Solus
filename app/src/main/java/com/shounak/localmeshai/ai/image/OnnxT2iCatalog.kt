@@ -125,6 +125,7 @@ object OnnxT2iCatalog {
         modelId: String = ""
     ): Boolean {
         if (modelId == MINIT2I_MODEL_ID || bundle?.id == MINIT2I_MODEL_ID) return true
+        if (bundle?.capabilities?.task == ModelTask.ImageGeneration && bundle.format == ModelFormat.Onnx) return true
         val file = File(path)
         if (file.name.equals("minit2i.onnx", ignoreCase = true) ||
             path.contains(MINIT2I_MODEL_ID, ignoreCase = true) ||

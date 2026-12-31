@@ -122,11 +122,9 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>,
             break;
         }
 #ifdef SRC_OVERLAP
-        let v = merged_src[i_rn_src_row + col];
-        sum += v * v;
+        sum += pow(merged_src[i_rn_src_row + col], 2.0);
 #else
-        let v = rn_src[i_rn_src_row + col];
-        sum += v * v;
+        sum += pow(rn_src[i_rn_src_row + col], 2.0);
 #endif
         col += WG_SIZE;
     }

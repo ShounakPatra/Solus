@@ -1,18 +1,7 @@
 #include "parsers.h"
 
-namespace {
-
-struct ministral_3_dialect final : common_chat_dialect {
-    const char * name() const override { return "Ministral/Magistral Large 3"; }
-
-    common_chat_params init(
-            const common_chat_template & tmpl,
-            const autoparser::generation_params & inputs) const override;
-};
-
-common_chat_params ministral_3_dialect::init(
-        const common_chat_template & tmpl,
-        const autoparser::generation_params & inputs) const {
+common_chat_params common_chat_params_init_ministral_3(const common_chat_template &    tmpl,
+                                                              const autoparser::generation_params & inputs) {
     common_chat_params data;
 
     // Build up messages to follow the format: https://huggingface.co/mistralai/Ministral-3-14B-Reasoning-2512/blob/main/chat_template.jinja
@@ -61,7 +50,7 @@ common_chat_params ministral_3_dialect::init(
 
     data.supports_thinking  = true;
     data.thinking_start_tag = "[THINK]";
-    data.thinking_end_tags  = {"[/THINK]", "[TOOL_CALLS]"};
+    data.thinking_end_tags  = {"[/THINK]"};
     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs, /* messages_override = */ adjusted_messages);
     data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, /* messages_override = */ adjusted_messages);
     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
@@ -70,10 +59,6 @@ common_chat_params ministral_3_dialect::init(
         "[/THINK]",
         "[TOOL_CALLS]",
         "[ARGS]",
-    };
-
-    data.message_delimiters = {
-        { COMMON_CHAT_ROLE_USER, "[INST]" },
     };
 
     if (inputs.has_continuation()) {
@@ -90,7 +75,7 @@ common_chat_params ministral_3_dialect::init(
     data.parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
         auto generation_prompt = p.eps();
         auto reasoning =
-            extract_reasoning ? p.optional("[THINK]" + p.reasoning(p.until_one_of({"[/THINK]", "[TOOL_CALLS]"}))  + p.choice({p.literal("[/THINK]"), p.peek(p.literal("[TOOL_CALLS]"))})) : p.eps();
+            extract_reasoning ? p.optional("[THINK]" + p.reasoning(p.until("[/THINK]")) + "[/THINK]") : p.eps();
 
         // Response format parser
         if (has_response_format) {
@@ -124,7 +109,7 @@ common_chat_params ministral_3_dialect::init(
     });
 
     if (include_grammar) {
-        data.grammar_lazy = !has_response_format && has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
 
         data.grammar = build_grammar([&](const common_grammar_builder & builder) {
             data.parser.build_grammar(builder, data.grammar_lazy);
@@ -136,17 +121,4 @@ common_chat_params ministral_3_dialect::init(
     }
 
     return data;
-}
-
-} // namespace
-
-std::unique_ptr<common_chat_dialect> common_chat_dialect_ministral_3(const common_chat_template & tmpl) {
-    const auto & src = tmpl.source();
-    // Ministral/Mistral Large 3 - uses special reasoning structure fixes, can't use autoparser
-    // Note: Mistral Small 3.2 uses [CALL_ID] which Ministral doesn't have, so we can distinguish them
-    if (src.find("[SYSTEM_PROMPT]") != std::string::npos && src.find("[TOOL_CALLS]") != std::string::npos &&
-        src.find("[ARGS]") != std::string::npos && src.find("[CALL_ID]") == std::string::npos) {
-        return std::make_unique<ministral_3_dialect>();
-    }
-    return nullptr;
 }

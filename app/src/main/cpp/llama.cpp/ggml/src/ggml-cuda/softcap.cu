@@ -1,5 +1,3 @@
-#include "common-context.cuh"
-#include "common-launch.cuh"
 #include "softcap.cuh"
 
 static __global__ void softcap_f32(const float * x, float * dst, const float scale, const float softcap, const int k) {

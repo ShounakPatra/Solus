@@ -1,5 +1,3 @@
-#include "common-context.cuh"
-#include "common-fastdiv.cuh"
 #include "col2im-1d.cuh"
 #include "convert.cuh"
 
@@ -14,8 +12,6 @@ static __global__ void col2im_1d_kernel(
         const int T_in, const uint3 T_out_fd,
         const int OC, const int K, const int K_OC,
         const int s0, const int p0, const int total) {
-
-    GGML_UNUSED(OC);
 
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= total) return;

@@ -1,5 +1,3 @@
-#pragma once
-
 #include "openvino/pass/pass.hpp"
 
 namespace ov {

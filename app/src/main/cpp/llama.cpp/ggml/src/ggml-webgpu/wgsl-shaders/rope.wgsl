@@ -47,32 +47,45 @@ var<storage, read_write> src0: array<DataType>;
 @group(0) @binding(1)
 var<storage, read_write> src1: array<i32>;
 
-// src2
-#if defined(FF_FUNC) && !defined(SRC_OVERLAP)
+#ifdef INPLACE
+
+#ifdef FF_FUNC
+
 @group(0) @binding(2)
 var<storage, read_write> src2: array<f32>;
-#define NEXT_BINDING 3
+
+@group(0) @binding(3)
+var<uniform> params: Params;
+
 #else
-#define NEXT_BINDING 2
+
+@group(0) @binding(2)
+var<uniform> params: Params;
+
 #endif
 
-// params and dst
-#ifdef INPLACE
-@group(0) @binding(NEXT_BINDING)
-var<uniform> params: Params;
 #else
-@group(0) @binding(NEXT_BINDING)
+
+#ifdef FF_FUNC
+@group(0) @binding(2)
+var<storage, read_write> src2: array<f32>;
+
+@group(0) @binding(3)
 var<storage, read_write> dst: array<DataType>;
-@group(0) @binding(NEXT_BINDING + 1)
+
+@group(0) @binding(4)
+var<uniform> params: Params;
+
+#else
+@group(0) @binding(2)
+var<storage, read_write> dst: array<DataType>;
+
+@group(0) @binding(3)
 var<uniform> params: Params;
 #endif
+#endif
 
-#ifdef SRC_OVERLAP
-fn freq_factor(i: u32) -> f32 {
-    return f32(src0[params.offset_src2 + i/2]);
-}
-
-#elif defined(FF_FUNC)
+#ifdef FF_FUNC
 fn freq_factor(i: u32) -> f32 {
     return src2[params.offset_src2 + i/2];
 }
@@ -82,7 +95,6 @@ fn freq_factor(i: u32) -> f32 {
     return 1.0f;
 }
 #endif
-
 #ifdef INPLACE
 fn rotate(i_dst0: u32, i_dst1: u32, out0: f32, out1: f32) {
     src0[i_dst0] = DataType(out0);

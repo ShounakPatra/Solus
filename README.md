@@ -8,11 +8,11 @@
 
 **ChatGPT-style Offline Voice · 512×512 Image Gen · NPU + Vulkan · Rust RAG · Free Local API · Zero Paywalls**
 
-**v7.26.1 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
+**v7.26.0 · Android 11+ · ARM64-v8a · 100% Free & Open Source**
 
 <p>
-  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk" title="Download latest signed Solus APK from GitHub">
-    <img src="docs/assets/download-solus-apk.svg?v=7.26.1-1" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
+  <a href="https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk" title="Download latest signed Solus APK from GitHub">
+    <img src="docs/assets/download-solus-apk.svg?v=7.26.0-1" alt="Download the signed Solus APK from GitHub" width="300" height="60" />
   </a>
 </p>
 
@@ -21,7 +21,7 @@
 <p>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/android-ci.yml/badge.svg" alt="Android CI" /></a>
   <a href="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml"><img src="https://github.com/ShounakPatra/Solus/actions/workflows/native-deps-drift.yml/badge.svg" alt="Native Deps" /></a>
-  <a href="https://github.com/ShounakPatra/Solus/releases"><img src="https://img.shields.io/badge/version-v7.26.1-0EA5E9?style=flat-square" alt="Version v7.26.1" /></a>
+  <a href="https://github.com/ShounakPatra/Solus/releases"><img src="https://img.shields.io/badge/version-v7.26.0-0EA5E9?style=flat-square" alt="Version v7.26.0" /></a>
   <img src="https://img.shields.io/badge/Android-11%2B%20(API%2030%E2%80%9337)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11+ (API 30-37)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-22C55E?style=flat-square" alt="ABI arm64-v8a" />
   <img src="https://img.shields.io/badge/16KB_Page_Size-Compliant-06B6D4?style=flat-square" alt="16KB Page Size Compliant" />
@@ -40,16 +40,18 @@
 
 ---
 
-## What's New in v7.26.1
+## What's New in v7.26.0
 
-*Changes since v7.26.0:*
+*Changes since v7.2.0:*
 
-- **Flux 2 routing fix (Issue #103):** only genuine single-graph MiniT2I models take the MiniT2I path; other ONNX image models show a clear unsupported-architecture message instead of the ONNX text-loader error.
-- **MiniT2I output guard (Issues #103/#104):** NaN or flat output from an NPU/NNAPI accelerator is detected and generation is retried once on XNNPACK/CPU.
-- **Custom GGUF diffusion models (Issue #104):** load failures now name the VAE / CLIP / T5 companion files Flux/SD3/Krea-class models need, and the UI text states that stable-diffusion.cpp runs on CPU/Vulkan, not NPU.
-- **llama.cpp sync:** updated to upstream `1a8720b6` (30 December 2026), adding newer model architectures.
+- **Deep LiteRT-LM Speed Optimizations:** Reused the real conversation with `prefillPrefaceOnInit` instead of a throwaway warmup conversation, persisted `RuntimeSpeedTuner` receipts across rebuilds, compacted tool schemas, defaulted `warmupAfterLoading = false`, moved cache cleanup off the critical load/close path, and added an O(1) fast path in `LiteRtStreamAdapter` — plus expanded pre-generation wait messages and blank-answer recovery after `web_search`.
+- **Syntax-Highlighted Code Blocks & Clickable Links:** Shared Aurora Glass `SolusCodeBlock` across Chat, Image Gen, and Markdown previews with auto-detection and syntax highlighting across **35+ languages** (**JavaScript, TypeScript, Bash, Shell, CMD, PowerShell, Rust**, Python, Kotlin, etc.), plus tilde (`~~~`) & multi-backtick fences. Bare domains (`example.com`), `www.` links, URLs, and inline-code domains (`` `example.com` ``) now open safely in your browser.
+- **Live Hugging Face Download Badges & Repository Files Viewer:** Queued repo files show live **`Downloading • XX%`** (spinner + progress bar) and **`Paused`** badges, and downloaded companion files persist inside a collapsible **Repository Files** drawer with an instant full-screen Aurora Glass viewer (virtualized scrolling, long-tap multi-line selection, Copy, HF Repo link, and Open with).
+- **Aurora Glass Update Available Dialog & Quiet Reminders:** Blurred glass update dialog with full Markdown, links, tables, and images — update notifications are throttled to once every 3 days instead of firing on every app open.
+- **Multi-Select Chat Deletion & Opt-In Tools/Skills:** Batch-delete multiple text or vision chats from the History sidebar; **Tool calling** and all **Skills** now default to **OFF** (enabling any skill turns Tool calling on; turning Tool calling off clears all skills).
+- **Security, Stability & Compatibility Polish:** `ModelSecurityPrecheck` for local & HF imports, smoothed average ETAs (`DownloadSpeedSmoother`), friendly network errors, fixed `"Loading model…"` / backend-switch indicators, hallucinated date/time placeholder suppression, `serde_json 1.0.157` + `llama.cpp` dependency security updates, cold-start-only splash, real Telegram icon in About Solus, and a 68-file Kotlin/Rust/C++ stability audit.
 
-<sub>Full release notes are in [`docs/releases/v7.26.1.md`](docs/releases/v7.26.1.md); `v7.26.0` and earlier releases are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
+<sub>Full release notes are in [`docs/releases/v7.26.0.md`](docs/releases/v7.26.0.md); previous releases (including `v7.2.0`) are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
 
 ---
 
@@ -85,7 +87,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## How Solus compares
 
-| Feature | **Solus v7.26.1** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
+| Feature | **Solus v7.26.0** | PocketPal AI | AnythingLLM Mobile | AI Edge Gallery | MLC Chat |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & All Features Unlocked** | ✅ 100% Free (No paywall) | 💰 Optional Plus tier | 💰 Optional Cloud sync | ✅ 100% Free | ✅ 100% Free |
 | **Hands-Free Offline Voice + Barge-In** | ✅ VAD + Whisper + TinyVoca | ✅ Hands-free voice & Whisper (some extras in Plus) | ❌ | ⚠️ Audio Scribe (STT) | ❌ |
@@ -103,7 +105,7 @@ Most Android local LLM apps wrap a single runtime in a basic chat list — and l
 
 ## Get started in 60 seconds
 
-1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.26.1/app-release.apk.sha256) in [v7.26.1 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.26.1).
+1. **Install** the [signed APK](https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk) (**Android 11+**, **ARM64-v8a**). Verify integrity with the matching [`.sha256` checksum](https://github.com/ShounakPatra/Solus/releases/download/v7.26.0/app-release.apk.sha256) in [v7.26.0 release assets](https://github.com/ShounakPatra/Solus/releases/tag/v7.26.0).
 2. **Download a model** inside **Models** (try **Gemma 3 270M** for instant low-RAM testing, **Llama 3.2 1B / Qwen3.5 4B** for daily chat, or **Gemma 4 E2B IT** for vision & audio) — or tap **+ Add model** to import any Hugging Face repo, direct URL, or local phone file.
 3. **Start chatting, talking, or generating:**
    - Tap the **voice orb** for hands-free offline voice mode (downloads Silero VAD, Whisper, and TinyVoca on demand).

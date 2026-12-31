@@ -1,4 +1,0 @@
-{
-    global: ggml_vk_compile_shader_variant;
-    local: *;
-};

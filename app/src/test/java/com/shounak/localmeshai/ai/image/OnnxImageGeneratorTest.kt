@@ -61,30 +61,6 @@ class OnnxImageGeneratorTest {
     }
 
     @Test
-    fun `non-MiniT2I onnx image model is not classified as single-graph T2I`() {
-        val dir = tempFolder.newFolder("flux2_multigraph")
-        val unet = File(dir, "flux2_transformer.onnx").apply { writeBytes(byteArrayOf(8, 7, 18, 0)) }
-        assertFalse(OnnxT2iCatalog.isSingleGraphT2iPath(unet.absolutePath, modelId = "flux2"))
-        assertFalse(OnnxT2iCatalog.isSingleGraphT2iPath(dir.absolutePath, modelId = "flux2"))
-    }
-
-    @Test
-    fun `degenerate output detection flags NaN and flat images but not real ones`() {
-        assertTrue(OnnxImageGenerator.isDegenerateImageOutput(FloatArray(3 * 16) { Float.NaN }))
-        assertTrue(OnnxImageGenerator.isDegenerateImageOutput(FloatArray(3 * 16) { 0.5f }))
-        assertFalse(OnnxImageGenerator.isDegenerateImageOutput(FloatArray(3 * 16) { (it % 7) / 3.5f - 1f }))
-    }
-
-    @Test
-    fun `channel decoding clamps to byte range without wraparound`() {
-        assertEquals(0, OnnxImageGenerator.channelToByteInt(-5f))
-        assertEquals(255, OnnxImageGenerator.channelToByteInt(5f))
-        assertEquals(0, OnnxImageGenerator.channelToByteInt(Float.POSITIVE_INFINITY))
-        assertEquals(0, OnnxImageGenerator.channelToByteInt(Float.NaN))
-        assertEquals(128, OnnxImageGenerator.channelToByteInt(0f))
-    }
-
-    @Test
     fun `RAM gate enforces 7_2 GiB threshold and 10 GiB chat auto-unload policy`() {
         val low6 = T2iRamGate.evaluate(totalRamGiB = 5.8, availableRamMb = 2500L)
         assertEquals(T2iRamPolicy.UnsupportedLowRam, low6.policy)

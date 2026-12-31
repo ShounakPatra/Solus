@@ -59,14 +59,7 @@ template <typename T> static __dpct_inline__ T op_exp(T x) {
 }
 
 template <typename T> static __dpct_inline__ T op_silu(T x) {
-    float xf = static_cast<float>(x);
-    if (xf >= 0.0f) {
-        return static_cast<T>(xf / (1.0f + sycl::exp(-xf)));
-    } else {
-        // Alternative form of equivalent expression, avoid overflow of exp function for large negative x
-        float xe = sycl::exp(xf);
-        return static_cast<T>((xf * xe) / (1.0f + xe));
-    }
+    return x / (static_cast<T>(1.0f) + op_exp(-x));
 }
 
 void ggml_sycl_sqrt(ggml_backend_sycl_context & ctx, ggml_tensor * dst);

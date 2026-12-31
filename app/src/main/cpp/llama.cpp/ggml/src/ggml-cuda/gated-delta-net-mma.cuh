@@ -4,12 +4,10 @@
 
 #include <cstdint>
 
-// T: type of q, k and v (float or nv_bfloat16)
-template <typename T>
 struct ggml_cuda_gdn_mma_args {
-    const T *     q;
-    const T *     k;
-    const T *     v;
+    const float * q;
+    const float * k;
+    const float * v;
     const float * g;
     const float * beta;
     const float * state;
@@ -21,7 +19,6 @@ struct ggml_cuda_gdn_mma_args {
     int64_t n_tokens;
     int64_t n_seqs;
     int64_t rq3;
-    // strides in elements
     int64_t sq1;
     int64_t sq2;
     int64_t sq3;
@@ -35,8 +32,4 @@ struct ggml_cuda_gdn_mma_args {
     bool    eligible;
 };
 
-// true when ggml_cuda_gdn_mma_launch would run the chunked kernel for these args
-template <typename T>
-bool ggml_cuda_gdn_mma_supported(int device, const ggml_cuda_gdn_mma_args<T> & args);
-template <typename T>
-bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & args, cudaStream_t stream);
+bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args & args, cudaStream_t stream);
