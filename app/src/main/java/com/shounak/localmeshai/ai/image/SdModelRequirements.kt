@@ -17,7 +17,7 @@ object SdModelRequirements {
             "(a stable-diffusion.cpp compatible .gguf) or a complete pipeline with its VAE and text encoders."
 
     private val COMPANION_FAMILIES = listOf(
-        listOf("flux", "krea", "nitro") to "Flux-class models need a separate VAE (ae), a CLIP-L text encoder and a T5-XXL text encoder next to the diffusion GGUF.",
+        listOf("flux", "krea") to "Flux-class models need a separate VAE (ae), a CLIP-L text encoder and a T5-XXL text encoder next to the diffusion GGUF.",
         listOf("sd3", "sd_3", "stable-diffusion-3") to "SD3-class models need a separate VAE plus CLIP-L, CLIP-G and T5-XXL text encoders.",
         listOf("chroma") to "Chroma needs a separate VAE and a T5-XXL text encoder.",
         listOf("qwen_image", "qwen-image", "z_image", "z-image") to "This model family needs a separate VAE and its LLM text encoder.",

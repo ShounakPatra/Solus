@@ -23,6 +23,14 @@ class SdCompanionResolverTest {
     }
 
     @Test
+    fun `self-contained model ignores companions of other models in the shared folder`() {
+        val dir = tmp.newFolder("shared")
+        val model = File(dir, "dreamshaper-7-lcm-q4_0.gguf").apply { writeText("x") }
+        listOf("ae.safetensors", "clip_l.safetensors", "t5xxl_fp16.safetensors").forEach { File(dir, it).writeText("x") }
+        assertEquals(SdCompanions(), SdCompanionResolver.resolve(model))
+    }
+
+    @Test
     fun `lone model has no companions`() {
         val model = File(tmp.newFolder("sd15"), "dreamshaper.gguf").apply { writeText("x") }
         assertEquals(SdCompanions(), SdCompanionResolver.resolve(model))

@@ -15,10 +15,14 @@ data class SdCompanions(
 object SdCompanionResolver {
     private val EXTENSIONS = listOf(".safetensors", ".gguf")
 
-    fun resolve(modelFile: File): SdCompanions = resolveFromNames(
-        dir = modelFile.parentFile,
-        modelFile = modelFile
-    )
+    /**
+     * Models share one folder, so companions are only attached to families that need them. Otherwise a
+     * self-contained SD 1.5/SDXL checkpoint would pick up an unrelated Flux VAE or text encoder.
+     */
+    fun resolve(modelFile: File): SdCompanions {
+        if (SdModelRequirements.companionHint(modelFile.name) == null) return SdCompanions()
+        return resolveFromNames(dir = modelFile.parentFile, modelFile = modelFile)
+    }
 
     internal fun resolveFromNames(dir: File?, modelFile: File): SdCompanions {
         val files = dir?.listFiles { f -> f.isFile && f != modelFile && EXTENSIONS.any { f.name.lowercase(Locale.ROOT).endsWith(it) } }

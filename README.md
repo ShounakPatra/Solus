@@ -45,8 +45,9 @@
 *Changes since v7.26.0:*
 
 - **Flux 2 routing fix (Issue #103):** only genuine single-graph MiniT2I models take the MiniT2I path; other ONNX image models show a clear unsupported-architecture message instead of the ONNX text-loader error.
-- **MiniT2I output guard (Issues #103/#104):** NaN, flat or noise-like output from an NPU/NNAPI accelerator is detected and generation is retried once on XNNPACK/CPU.
+- **MiniT2I output guard (Issues #103/#104):** NaN or flat output from an NPU/NNAPI accelerator is detected and generation is retried once on XNNPACK/CPU.
 - **Custom GGUF diffusion models (Issue #104):** load failures now name the VAE / CLIP / T5 companion files Flux/SD3/Krea-class models need, and the UI text states that stable-diffusion.cpp runs on CPU/Vulkan, not NPU.
+- **llama.cpp sync:** updated to upstream `1a8720b6` (30 December 2026), adding newer model architectures.
 
 <sub>Full release notes are in [`docs/releases/v7.26.1.md`](docs/releases/v7.26.1.md); `v7.26.0` and earlier releases are archived in [`CHANGELOG.md`](CHANGELOG.md) and [`docs/releases/`](docs/releases/).</sub>
 
