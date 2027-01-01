@@ -124,6 +124,19 @@ class ChatInferenceManager(context: Context) {
     @Volatile private var activeMediaPipeSession: LlmInferenceSession? = null
     @Volatile private var activeMediaPipeFuture: Future<String>? = null
     @Volatile private var stopRequested = false
+    /** Chat whose "always allow" tool choices apply to the generation in flight. */
+    @Volatile private var permissionChatId = ""
+    /** Cards for LiteRT's automatic tool calling; runs on the SDK's worker thread (see LiteRtToolPermission). */
+    private val liteRtAuthorizer = com.shounak.localmeshai.ai.tools.LiteRtToolPermission.blocking { toolName, argumentsJson ->
+        com.shounak.localmeshai.ai.tools.ToolPermissionBroker.authorize(
+            chatId = permissionChatId,
+            toolName = toolName,
+            argumentsJson = argumentsJson,
+            askEnabled = AppSettings.getInstance(context).settings.value.askBeforeSensitiveTools,
+            isPreApproved = { com.shounak.localmeshai.ai.tools.McpToolRegistry.isPreApproved(it) },
+            endpointLookup = { tool, args -> com.shounak.localmeshai.ai.tools.McpToolRegistry.endpointForTool(tool, args) }
+        )
+    }
     @Volatile private var activeLiteRtAdapter: LiteRtStreamAdapter? = null
     @Volatile private var lastLiteRtSnapshot: StructuredResponseSnapshot? = null
     @Volatile private var isBeingClosed = false
@@ -507,7 +520,7 @@ class ChatInferenceManager(context: Context) {
             llamaCppEngine = engine
             runtime = RuntimeKind.LlamaCpp
             conversationToolSettings = ConversationToolSettings.from(AppSettings.getInstance(context).settings.value)
-            ggufConversationTools = toolsForNewConversation()
+            ggufConversationTools = toolsForNewConversation(permissionGated = true)
             ggufConversationHasTools = conversationToolSettings?.enabled == true && ggufConversationTools.isNotEmpty() && llamaCppEngine?.supportsToolCalling() == true
             _isGgufActive.value = true
 
@@ -1088,6 +1101,7 @@ class ChatInferenceManager(context: Context) {
     ): InferenceExecutionResult = withContext(Dispatchers.IO) {
         this@ChatInferenceManager.documentSearchDocumentIds = documentSearchDocumentIds.toSet()
         stopRequested = false
+        permissionChatId = sessionId
         lastToolsRequestId = requestId
         liteRtToolRecorder.clear()
         ggufToolRecorder.clear()
@@ -1135,7 +1149,7 @@ class ChatInferenceManager(context: Context) {
                 else -> inferencePrompt.length
             }, warmupMs)
         timing?.recordPromptBlocks(toolChars = when {
-            runtime == RuntimeKind.LiteRtLm && liteRtConversationHasTools -> toolsForNewConversation().sumOf { it.getToolDescriptionJsonString().length }
+            runtime == RuntimeKind.LiteRtLm && liteRtConversationHasTools -> toolsForNewConversation(permissionGated = true).sumOf { it.getToolDescriptionJsonString().length }
             runtime == RuntimeKind.LlamaCpp && ggufConversationHasTools -> ggufConversationTools.sumOf { it.getToolDescriptionJsonString().length }
             else -> 0
         })
@@ -2125,7 +2139,17 @@ class ChatInferenceManager(context: Context) {
                             if (stopRequested || isBeingClosed) throw CancellationException("Generation cancelled")
                         },
                         onToolStart = { onProgress?.invoke(RequestProgress.UsingTools) },
-                        onStateChange = { _toolTurnState.value = it }
+                        onStateChange = { _toolTurnState.value = it },
+                        authorize = { toolName, argumentsJson ->
+                            com.shounak.localmeshai.ai.tools.ToolPermissionBroker.authorize(
+                                chatId = permissionChatId,
+                                toolName = toolName,
+                                argumentsJson = argumentsJson,
+                                askEnabled = AppSettings.getInstance(context).settings.value.askBeforeSensitiveTools,
+                                isPreApproved = { com.shounak.localmeshai.ai.tools.McpToolRegistry.isPreApproved(it) },
+                                endpointLookup = { tool, args -> com.shounak.localmeshai.ai.tools.McpToolRegistry.endpointForTool(tool, args) }
+                            )
+                        }
                     ) { request ->
                         var parsed: String? = null
                         onProgress?.invoke(RequestProgress.ProcessingPrompt)
@@ -2340,6 +2364,8 @@ class ChatInferenceManager(context: Context) {
 
     fun cancelGeneration() {
         stopRequested = true
+        // A pending permission card must not keep the tool loop waiting after Stop.
+        com.shounak.localmeshai.ai.tools.ToolPermissionBroker.cancelAll()
         portableTextEngine?.stop()
         runCatching { llamaCppEngine?.stop() }.onFailure { error ->
             Log.w(TAG, "Native stop failed; shutdown will retain ownership until close succeeds", error)
@@ -2360,7 +2386,7 @@ class ChatInferenceManager(context: Context) {
         if (runtime == RuntimeKind.LlamaCpp) {
             llamaCppEngine?.resetAfterValidation()
             conversationToolSettings = ConversationToolSettings.from(AppSettings.getInstance(context).settings.value)
-            ggufConversationTools = toolsForNewConversation()
+            ggufConversationTools = toolsForNewConversation(permissionGated = true)
             ggufConversationHasTools = conversationToolSettings?.enabled == true && ggufConversationTools.isNotEmpty() && llamaCppEngine?.supportsToolCalling() == true
             ggufToolRecorder.clear()
         }
@@ -2377,9 +2403,11 @@ class ChatInferenceManager(context: Context) {
         TtftLog.d("chat conversation.reset ms=${TtftLog.elapsedMs(resetStart)} thinking=$thinkingMode (history is re-sent in the next prompt)")
     }
 
-    private fun toolsForNewConversation(): List<com.shounak.localmeshai.ai.tools.ChatTool> =
+    /** [permissionGated]: the caller runs [com.shounak.localmeshai.ai.tools.ToolCallingLoop], which shows permission cards. */
+    private fun toolsForNewConversation(permissionGated: Boolean = false): List<com.shounak.localmeshai.ai.tools.ChatTool> =
         com.shounak.localmeshai.ai.tools.LocalTools.forConversation(context, settings = requireNotNull(conversationToolSettings),
-            documentIds = { documentSearchDocumentIds }) { stopRequested || isBeingClosed }
+            documentIds = { documentSearchDocumentIds }, permissionGated = permissionGated,
+            bridgeAuthorizer = com.shounak.localmeshai.ai.tools.ToolBridgeAuthorizer.create(context) { permissionChatId }) { stopRequested || isBeingClosed }
 
     private fun buildLiteRtConversationBaseConfig(thinkingMode: Boolean): ConversationConfig {
         val profile = com.shounak.localmeshai.features.WorkspacePreferences.get(context).profile(profileModelId)
@@ -2423,8 +2451,8 @@ class ChatInferenceManager(context: Context) {
         liteRtToolRecorder.clear()
         if (!liteRtToolsDisabledForLoad && settings.enabled) {
             try {
-                val tools = toolsForNewConversation()
-                val providers = tools.map { tool(liteRtToolRecorder.recording(it)) }
+                val tools = toolsForNewConversation(permissionGated = true)
+                val providers = tools.map { tool(liteRtToolRecorder.recording(it, liteRtAuthorizer)) }
                 if (providers.isNotEmpty()) {
                     val toolChars = tools.sumOf { it.getToolDescriptionJsonString().length }
                     val createStart = TtftLog.now()

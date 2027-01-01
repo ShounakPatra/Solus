@@ -74,6 +74,18 @@ class VisionInferenceManager(context: Context) {
     private var liteRtEngine: Engine? = null
     private var liteRtConversation: Conversation? = null
     private val toolRecorder = com.shounak.localmeshai.ai.tools.ToolUseRecorder()
+    @Volatile private var permissionChatId = ""
+    /** Cards for LiteRT's automatic tool calling; runs on the SDK's worker thread (see LiteRtToolPermission). */
+    private val liteRtAuthorizer = com.shounak.localmeshai.ai.tools.LiteRtToolPermission.blocking { toolName, argumentsJson ->
+        com.shounak.localmeshai.ai.tools.ToolPermissionBroker.authorize(
+            chatId = permissionChatId,
+            toolName = toolName,
+            argumentsJson = argumentsJson,
+            askEnabled = AppSettings.getInstance(context).settings.value.askBeforeSensitiveTools,
+            isPreApproved = { com.shounak.localmeshai.ai.tools.McpToolRegistry.isPreApproved(it) },
+            endpointLookup = { tool, args -> com.shounak.localmeshai.ai.tools.McpToolRegistry.endpointForTool(tool, args) }
+        )
+    }
     private var toolsDisabledForLoad = false
     private var retryToolsNextTurn = false
     @Volatile private var documentSearchDocumentIds: Set<String> = emptySet()
@@ -705,6 +717,7 @@ class VisionInferenceManager(context: Context) {
     ): InferenceExecutionResult = withContext(Dispatchers.IO) {
         this@VisionInferenceManager.documentSearchDocumentIds = documentSearchDocumentIds.toSet()
         stopRequested = false
+        permissionChatId = sessionId
         lastLiteRtSnapshot = null
         val prompt = question
         val responseController = InferenceResponseController(
@@ -1213,6 +1226,8 @@ class VisionInferenceManager(context: Context) {
 
     fun cancelGeneration() {
         stopRequested = true
+        // A pending permission card must not keep a LiteRT tool callback blocked after Stop.
+        com.shounak.localmeshai.ai.tools.ToolPermissionBroker.cancelAll()
         portableMediaEngine?.stop()
         runCatching { llamaCppEngine?.stop() }.onFailure { error ->
             Log.w(TAG, "Native stop failed; shutdown will retain ownership until close succeeds", error)
@@ -1323,8 +1338,9 @@ class VisionInferenceManager(context: Context) {
         if (!toolsDisabledForLoad && settings.enabled) {
             try {
                 val tools = com.shounak.localmeshai.ai.tools.LocalTools
-                    .forConversation(context, settings = settings, documentIds = { documentSearchDocumentIds }) { stopRequested || isBeingClosed }
-                val providers = tools.map { com.google.ai.edge.litertlm.tool(toolRecorder.recording(it)) }
+                    .forConversation(context, settings = settings, documentIds = { documentSearchDocumentIds }, permissionGated = true,
+                        bridgeAuthorizer = com.shounak.localmeshai.ai.tools.ToolBridgeAuthorizer.create(context) { permissionChatId }) { stopRequested || isBeingClosed }
+                val providers = tools.map { com.google.ai.edge.litertlm.tool(toolRecorder.recording(it, liteRtAuthorizer)) }
                 if (providers.isNotEmpty()) {
                     val config = com.shounak.localmeshai.ai.tools.LocalTools.conversationConfig(configBase, providers)
                     val toolChars = tools.sumOf { it.getToolDescriptionJsonString().length }

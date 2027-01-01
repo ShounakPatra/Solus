@@ -57,14 +57,17 @@ class ConversationToolSettingsTest {
         assertEquals(listOf("calculator"), LocalTools.forConversation(context, second) { false }.map { it.name })
     }
 
-    @Test fun toolsOffMeansNoToolsEvenWhenWebSearchOrMcpAreOn() {
+    @Test fun toolsOffMeansNoToolsEvenWhenWebSearchMcpOrHardwareAreOn() {
         val settings = AppSettingsData(
             enableToolCalling = false, enableWebSearch = true, mcpEnabled = true,
+            enableHardwareTools = true, askBeforeSensitiveTools = true,
             enabledToolSkills = setOf("calculator", "web_search")
         )
         val toolSettings = ConversationToolSettings.from(settings)
         assertFalse("no tools may be offered with tool calling off", toolSettings.enabled)
         assertTrue(toolSettings.skills.isEmpty())
+        assertFalse(toolSettings.hardwareTools)
+        assertFalse(toolSettings.toolBridge)
         val context = android.content.ContextWrapper(null)
         assertTrue(LocalTools.forConversation(context, toolSettings) { false }.isEmpty())
     }

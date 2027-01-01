@@ -18,7 +18,7 @@ class JavaScriptToolTest {
 
     @Test fun programCapturesConsoleAndAwaitsUserCodeInsideAnAsyncFunction() {
         val script = JavaScriptProgram.build("return 1;")
-        listOf("console = {", "log:", "info:", "warn:", "error:", "JSON.stringify", "await (async () => {", "__solusCaught")
+        listOf("console = {", "log:", "info:", "warn:", "error:", "JSON.stringify", "await Promise.race([(async () => {", "__solusCaught")
             .forEach { assertTrue(it, script.contains(it)) }
         assertTrue(script.trimStart().startsWith("(async () => {"))
         assertTrue(script.trimEnd().endsWith("})()"))

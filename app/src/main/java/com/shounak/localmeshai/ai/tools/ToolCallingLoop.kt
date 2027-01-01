@@ -18,6 +18,8 @@ object ToolCallingLoop {
         checkActive: () -> Unit,
         onToolStart: () -> Unit = {},
         onStateChange: (ToolTurnState) -> Unit = {},
+        authorize: suspend (toolName: String, argumentsJson: String) -> PermissionDecision =
+            { _, _ -> PermissionDecision.ALLOW_ONCE },
         generate: suspend (request: String) -> JSONObject
     ): JSONObject {
         val descriptions = JSONArray().apply {
@@ -64,9 +66,20 @@ object ToolCallingLoop {
                     val function = call.getJSONObject("function")
                     val name = function.getString("name")
                     val arguments = function.get("arguments").let { if (it is String) it else it.toString() }
+                    val tool = registry[name]
+                    val decision = if (tool == null) PermissionDecision.ALLOW_ONCE else {
+                        if (ToolPermissionPolicy.riskOf(name) == ToolRisk.ASK) {
+                            onStateChange(ToolTurnState.AwaitingPermission(round = round, toolName = name))
+                        }
+                        authorize(name, arguments).also { checkActive() }
+                    }
                     onToolStart()
                     onStateChange(ToolTurnState.ExecutingTools(round = round, toolNames = callNames, currentTool = name))
-                    val rawResult = registry[name]?.execute(arguments) ?: "Error: Unknown tool $name"
+                    val rawResult = when {
+                        decision == PermissionDecision.DENY -> ToolPermissionPolicy.DENIED_RESULT
+                        tool == null -> "Error: Unknown tool $name"
+                        else -> tool.execute(arguments)
+                    }
                     val allowed = minOf(MAX_TOOL_RESULT_CHARS, roundCharsRemaining.coerceAtLeast(0))
                     val result = when {
                         rawResult.length <= allowed -> rawResult

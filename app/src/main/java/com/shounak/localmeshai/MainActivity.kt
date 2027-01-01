@@ -428,7 +428,46 @@ fun MainNavigation(mainViewModel: MainViewModel) {
         }
     }
 
+    // First launch: offer starter profiles. Users who finished the earlier welcome flow are not asked again.
+    val profileScope = androidx.compose.runtime.rememberCoroutineScope()
+    val legacyOnboardingDone = remember {
+        context.getSharedPreferences("solus_prefs", android.content.Context.MODE_PRIVATE).getBoolean("onboarding_completed", false)
+    }
+    val offerStarterProfile = !legacyOnboardingDone &&
+        com.shounak.localmeshai.ai.tools.StarterPackApplier.shouldOffer(appSettingsData)
+    var starterPacks by remember { mutableStateOf<List<com.shounak.localmeshai.ai.tools.StarterPack>>(emptyList()) }
+    LaunchedEffect(offerStarterProfile) {
+        if (offerStarterProfile && starterPacks.isEmpty()) {
+            starterPacks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.shounak.localmeshai.ai.tools.StarterPackApplier(context).bundledPacks() }.getOrDefault(emptyList())
+            }
+        }
+    }
+
     com.shounak.localmeshai.ui.components.BlurredDialogHost(modifier = Modifier.fillMaxSize()) {
+        if (offerStarterProfile && starterPacks.isNotEmpty()) {
+            com.shounak.localmeshai.ui.components.OnboardingOverlay(
+                isVisible = true,
+                profileOptions = starterPacks.map {
+                    com.shounak.localmeshai.ui.components.StarterProfileOption(
+                        it.id, it.label, listOf(it.description, it.knowledgeNote).filter { part -> part.isNotEmpty() }.joinToString(". "),
+                        it.summary, it.category
+                    )
+                },
+                onProfileChosen = { id ->
+                    val chosen = starterPacks.firstOrNull { it.id == id }
+                    profileScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val applier = com.shounak.localmeshai.ai.tools.StarterPackApplier(context)
+                        // A failed apply is treated as a skip so the picker never reappears in a loop.
+                        if (chosen == null || runCatching { applier.apply(chosen) }.isFailure) applier.skip()
+                        // Reference docs are indexed afterwards; failing to index never undoes the profile.
+                        else runCatching { applier.ingestKnowledge(chosen) }
+                    }
+                },
+                onGoToModels = {}
+            )
+        }
+
         pendingCrashReport?.let { report ->
             com.shounak.localmeshai.ui.components.CrashPromptDialog(
                 report = report,

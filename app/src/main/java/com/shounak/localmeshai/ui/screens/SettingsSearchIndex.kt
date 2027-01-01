@@ -351,6 +351,46 @@ object SettingsSearchIndex {
             targetSubMenu = SettingsSubMenu.AGENT_TOOLS
         ),
         SearchableSetting(
+            id = "agent_starter_profile",
+            title = "Profile",
+            subtitle = "Switch on a starter set of tools, skills and MCP servers; import or export a profile .json",
+            keywords = "profile starter pack preset developer maker hardware study research creative general import export json onboarding",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_ask_before_tools",
+            title = "Ask Before Sensitive Tools",
+            subtitle = "Show Allow/Deny buttons in the chat before MCP, JavaScript, web search or image tools run",
+            keywords = "ask permission approve allow deny confirm sensitive tools mcp javascript web search image consent prompt card",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_connected_hardware",
+            title = "Connected Hardware",
+            subtitle = "Let the model use USB serial boards, Bluetooth LE devices and a USB drive you grant, with a permission card for every action",
+            keywords = "hardware usb serial arduino esp32 bluetooth ble gatt scan usb drive storage folder otg connected devices peripherals",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_grant_usb_storage",
+            title = "Grant Access to USB Drive / Folder",
+            subtitle = "Pick a USB drive or folder the model may browse and read, read-only; revoke any time",
+            keywords = "usb drive flash storage folder grant access saf otg revoke files browse",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
+            id = "agent_bluetooth_permissions",
+            title = "Bluetooth Permissions",
+            subtitle = "Allow Solus to scan for and connect to Bluetooth LE devices for the hardware tools",
+            keywords = "bluetooth permission scan connect ble nearby devices location android permission",
+            category = "AGENT > Agent & Tools",
+            targetSubMenu = SettingsSubMenu.AGENT_TOOLS
+        ),
+        SearchableSetting(
             id = "agent_calculator_tool",
             title = "Calculator Tool",
             subtitle = "Perform exact arithmetic evaluations, trigonometry, and unit math",

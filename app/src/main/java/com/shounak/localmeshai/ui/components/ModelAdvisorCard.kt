@@ -126,8 +126,14 @@ internal fun ModelAdvisorCard(
     onModelAction: ((ModelInfo) -> Unit)? = null
 ) {
     // Stored as enum names so the selections survive rememberSaveable.
-    var useCaseName by rememberSaveable { mutableStateOf(UseCase.Chat.name) }
-    var styleName by rememberSaveable { mutableStateOf(ANY_STYLE_NAME) }
+    val initialContext = LocalContext.current
+    // A starter profile may preselect the use case and style; the user can still change them.
+    var useCaseName by rememberSaveable {
+        mutableStateOf(com.shounak.localmeshai.advisor.AdvisorInitialSelection.readUseCase(initialContext) ?: UseCase.Chat.name)
+    }
+    var styleName by rememberSaveable {
+        mutableStateOf(com.shounak.localmeshai.advisor.AdvisorInitialSelection.readStyle(initialContext) ?: ANY_STYLE_NAME)
+    }
     var hubRefresh by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val reduceMotion = com.shounak.localmeshai.features.LocalWorkspaceVisuals.current.reduceMotion
@@ -721,7 +727,7 @@ private fun VoiceRow(title: String, detail: String, heavy: Boolean, onTap: () ->
 
 /** Label plus a Liquid Glass trigger that opens a single-select [GlassDropdownMenu]. */
 @Composable
-private fun <T> AdvisorDropdown(
+internal fun <T> AdvisorDropdown(
     label: String,
     options: List<T>,
     selected: T,

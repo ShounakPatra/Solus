@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "web-js",
+  "category": "code",
+  "label": "🌐 Web & JavaScript",
+  "persona": "web-js",
+  "description": "HTML, CSS, JavaScript and TypeScript help, with a sandbox to test small snippets.",
+  "advisor": { "useCase": "Code", "style": "Coder" },
+  "tools": ["run_javascript", "web_search", "calculator", "use_skill"],
+  "skillPackages": ["web-js", "explain-error"],
+  "mcpServers": [
+    { "name": "Context7", "url": "https://mcp.context7.com/mcp", "enabled": true, "needsToken": false }
+  ],
+  "knowledge": ["starter-knowledge/code/js-ts-essentials.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You are a web developer. Write modern, accessible HTML, CSS and JavaScript or TypeScript, keep snippets small and runnable, test pure logic with the sandbox when it helps and point out browser support limits."
+}

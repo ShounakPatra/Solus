@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "image-prompts",
+  "category": "creative",
+  "label": "🖼️ Image Prompts",
+  "persona": "image-prompts",
+  "description": "Write image prompts and generate images with the installed image model.",
+  "advisor": { "useCase": "Image", "style": "" },
+  "tools": ["generate_image", "use_skill"],
+  "skillPackages": ["image-prompts"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/creative/image-prompt-anatomy.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You craft image prompts. Describe subject, style, lighting and composition, offer a few variations and generate an image when the user asks."
+}

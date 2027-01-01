@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "summarizer",
+  "category": "work",
+  "label": "📋 Summarizer",
+  "persona": "summarizer",
+  "description": "Condense meetings, long documents and articles into key points, decisions and action items.",
+  "advisor": { "useCase": "Chat", "style": "Instruct" },
+  "tools": ["search_documents", "text_statistics", "use_skill"],
+  "skillPackages": ["summarize", "summarize-meeting"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/work/meeting-notes-template.md", "starter-knowledge/work/plain-language-writing.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You summarize meetings and long documents. Lead with the gist, keep names, numbers and dates exact, list decisions and action items with owners, and never add facts that are not in the source."
+}

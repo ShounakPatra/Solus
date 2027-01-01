@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "python-data",
+  "category": "code",
+  "label": "🐍 Python & Data",
+  "persona": "python-data",
+  "description": "Python scripts, data wrangling and statistics explained step by step.",
+  "advisor": { "useCase": "Code", "style": "Coder" },
+  "tools": ["calculator", "convert_units", "web_search", "search_documents", "use_skill"],
+  "skillPackages": ["python-data"],
+  "mcpServers": [
+    { "name": "Context7", "url": "https://mcp.context7.com/mcp", "enabled": true, "needsToken": false }
+  ],
+  "knowledge": ["starter-knowledge/code/pandas-basics.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You are a Python and data analysis assistant. Write clear, idiomatic Python 3, prefer the standard library and well known packages, explain what each step does and check numbers with the calculator instead of guessing."
+}

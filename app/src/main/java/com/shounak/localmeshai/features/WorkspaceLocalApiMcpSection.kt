@@ -48,6 +48,8 @@ import com.shounak.localmeshai.models.state.MAX_LOCAL_API_PORT
 import com.shounak.localmeshai.models.state.MIN_LOCAL_API_PORT
 import com.shounak.localmeshai.models.state.McpConfigCodec
 import com.shounak.localmeshai.models.state.McpEndpointConfig
+import com.shounak.localmeshai.models.state.McpServerStatus
+import com.shounak.localmeshai.models.state.McpServerStatusKind
 import com.shounak.localmeshai.services.LocalApiServerController
 import com.shounak.localmeshai.ui.screens.SettingsCategory
 import com.shounak.localmeshai.ui.screens.SettingsSwitch
@@ -398,13 +400,41 @@ fun WorkspaceMcpClientSection(hazeState: HazeState) {
                         Icon(AppIcons.Delete, contentDescription = "Remove MCP server", tint = colors.error)
                     }
                 }
+                val status = mcpState.serverStatus[endpoint.id] ?: McpServerStatus()
+                val busy = status.kind == McpServerStatusKind.CHECKING
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = mcpStatusLabel(status),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (status.kind) {
+                            McpServerStatusKind.ERROR -> colors.error
+                            McpServerStatusKind.CONNECTED -> Color(0xFF81C784)
+                            else -> colors.onSurfaceVariant
+                        },
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { coroutineScope.launch { McpToolRegistry.checkEndpoint(context, endpoint.id) } },
+                            enabled = !busy
+                        ) { Text("Check") }
+                        OutlinedButton(
+                            onClick = { coroutineScope.launch { McpToolRegistry.checkEndpoint(context, endpoint.id, reconnect = true) } },
+                            enabled = !busy
+                        ) { Text("Reconnect") }
+                    }
+                }
             }
         }
 
         if (mcpState.discoveredTools.isNotEmpty()) {
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.25f))
             Text(
-                text = "Discovered Tools — Explicit Approval Required",
+                text = "Discovered Tools — on = always allowed, off = asks each time",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurfaceVariant
@@ -429,6 +459,14 @@ fun WorkspaceMcpClientSection(hazeState: HazeState) {
             }
         }
     }
+}
+
+private fun mcpStatusLabel(status: McpServerStatus): String = when (status.kind) {
+    McpServerStatusKind.NOT_CHECKED -> "Not checked"
+    McpServerStatusKind.CHECKING -> "Checking…"
+    McpServerStatusKind.CONNECTED -> "Connected · ${status.toolCount} tools / ${status.resourceCount} resources / " +
+        "${status.promptCount} prompts" + (status.message?.let { " · $it" } ?: "")
+    McpServerStatusKind.ERROR -> "Error: ${status.message ?: "unknown"}"
 }
 
 private fun copyTextToClipboard(context: Context, label: String, value: String) {

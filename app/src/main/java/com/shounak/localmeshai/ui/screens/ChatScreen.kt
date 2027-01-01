@@ -1931,6 +1931,18 @@ fun ChatScreen(
                         },
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
 
+                val pendingToolPermission by com.shounak.localmeshai.ai.tools.ToolPermissionBroker.pending.collectAsState()
+                pendingToolPermission?.let { permissionRequest ->
+                    com.shounak.localmeshai.ui.components.ToolPermissionCard(
+                        request = permissionRequest,
+                        hazeState = hazeState,
+                        onDecision = { decision ->
+                            com.shounak.localmeshai.ai.tools.ToolPermissionBroker.answer(permissionRequest.id, decision)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
+
                 val composerTint = MaterialTheme.colorScheme.surfaceContainerHigh
                 // One stable shape for the whole focus/IME transition. Reading the expand progress
                 // here rebuilt the clip on every animation frame, which made the Haze layer flash.

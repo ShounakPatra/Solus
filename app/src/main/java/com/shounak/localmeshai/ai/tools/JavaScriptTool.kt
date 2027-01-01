@@ -18,28 +18,40 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Runs model-written JavaScript in Jetpack JavaScriptEngine: an isolated process with no DOM and no network.
- * Each call gets a fresh isolate that is closed afterwards. Wrapped in [BoundedSkillTool], which owns the
+ * Each evaluation gets a fresh isolate that is closed afterwards. Wrapped in [BoundedSkillTool], which owns the
  * outer deadline and cancellation; cancellation reaches the isolate through [SkillCancellation].
+ *
+ * Two optional extras, both off unless [LocalTools] provides them: [libraries] (the `imports` argument) and [bridge]
+ * (`solus.call`, see [JavaScriptReplay]). With a bridge the program is evaluated again after every bridged call, so
+ * the 5 second budget counts JavaScript time only; waiting for a permission card or a tool is bounded by the wrapper.
  */
-class JavaScriptTool(context: Context) : ChatTool {
+class JavaScriptTool internal constructor(
+    context: Context,
+    private val libraries: JavaScriptLibraries? = null,
+    private val bridge: ToolBridge? = null
+) : ChatTool {
     private val appContext = context.applicationContext
     override val name: String = NAME
-    override fun getToolDescriptionJsonString(): String = schemaJson()
+    override fun getToolDescriptionJsonString(): String = schemaJson(libraries?.importable().orEmpty(), bridge != null)
 
     override fun execute(paramsJsonString: String): String {
         val arguments = try { JSONObject(paramsJsonString) } catch (_: JSONException) { return "Error: Invalid JSON arguments" }
         val code = arguments.opt("code") as? String ?: return "Error: code must be a string"
         validateCode(code)?.let { return "Error: $it" }
+        val request = JavaScriptImports.parseRequested(arguments.opt("imports"))
+        request.error?.let { return "Error: $it" }
+        val sources = if (request.refs.isEmpty()) emptyList() else {
+            val available = libraries ?: return "Error: No skill libraries are available to import"
+            val resolved = JavaScriptImports.resolve(request.refs, available)
+            resolved.error?.let { return "Error: $it" }
+            resolved.sources
+        }
         if (!JavaScriptSandbox.isSupported()) return "Error: JavaScript sandbox not available on this device"
         val run = IsolateRun()
         SkillCancellation.register { run.close() }
-        val started = System.nanoTime()
         return runBlocking {
             try {
-                val output = withTimeoutOrNull(TIMEOUT_MILLIS) { evaluate(code, run) }
-                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-                if (output == null) JavaScriptRunReport.render(emptyList(), null, JavaScriptRunReport.TIMEOUT_MESSAGE, elapsedMs)
-                else JavaScriptRunReport.fromSandboxJson(output, elapsedMs)
+                drive(code, sources, run)
             } catch (failure: Exception) {
                 "Error: JavaScript failed: ${failure.message?.take(200) ?: "unknown error"}"
             } finally {
@@ -48,7 +60,34 @@ class JavaScriptTool(context: Context) : ChatTool {
         }
     }
 
-    private suspend fun evaluate(code: String, run: IsolateRun): String {
+    /** Evaluates, and with a bridge replays, until the program finishes, fails or runs out of JavaScript time. */
+    private suspend fun drive(code: String, sources: List<ImportedSource>, run: IsolateRun): String {
+        val done = ArrayList<BridgeStep>()
+        val steps = ArrayList<String>()
+        var usedNanos = 0L
+        while (true) {
+            val remaining = TIMEOUT_MILLIS - usedNanos / 1_000_000L
+            if (remaining <= 0) return JavaScriptRunReport.render(steps, null, JavaScriptRunReport.TIMEOUT_MESSAGE, usedNanos / 1_000_000L)
+            val program = JavaScriptProgram.build(code, sources, done.map { it.result }, bridge != null)
+            val begun = System.nanoTime()
+            val output = withTimeoutOrNull(remaining) { evaluate(program, run) }
+            usedNanos += System.nanoTime() - begun
+            val elapsedMs = usedNanos / 1_000_000L
+            if (output == null) return JavaScriptRunReport.render(steps, null, JavaScriptRunReport.TIMEOUT_MESSAGE, elapsedMs)
+            when (val outcome = JavaScriptReplay.interpret(output, done)) {
+                is ReplayOutcome.Finished -> return JavaScriptRunReport.fromSandboxJson(outcome.json, elapsedMs, steps)
+                is ReplayOutcome.Failed -> return JavaScriptRunReport.render(steps, null, outcome.message, elapsedMs)
+                is ReplayOutcome.Pending -> {
+                    val active = bridge ?: return JavaScriptRunReport.render(steps, null, "solus.call is not available in this run", elapsedMs)
+                    val result = active.call(outcome.tool, outcome.argsJson)
+                    done += BridgeStep(outcome.tool, outcome.argsJson, result)
+                    steps += JavaScriptReplay.stepLine(done.size, outcome.tool, outcome.argsJson, result)
+                }
+            }
+        }
+    }
+
+    private suspend fun evaluate(program: String, run: IsolateRun): String {
         val future = SandboxHolder.get(appContext)
         val sandbox = try { future.awaitValue() } catch (failure: Exception) { SandboxHolder.reset(future); throw failure }
         val parameters = IsolateStartupParameters()
@@ -58,21 +97,24 @@ class JavaScriptTool(context: Context) : ChatTool {
         val isolate = sandbox.createIsolate(parameters)
         run.attach(isolate)
         try {
-            return isolate.evaluateJavaScriptAsync(JavaScriptProgram.build(code)).awaitValue()
+            return isolate.evaluateJavaScriptAsync(program).awaitValue()
         } finally {
-            run.close()
+            run.release()
         }
     }
 
-    /** Owns one isolate for one run. Closing is idempotent and also happens when a cancellation arrives first. */
+    /** Owns the isolate of one run. [release] closes the current isolate; [close] also refuses later ones (cancellation). */
     private class IsolateRun {
         private var isolate: JavaScriptIsolate? = null
         private var closed = false
         @Synchronized fun attach(value: JavaScriptIsolate) { if (closed) closeQuietly(value) else isolate = value }
-        @Synchronized fun close() {
-            closed = true
+        @Synchronized fun release() {
             isolate?.let { closeQuietly(it) }
             isolate = null
+        }
+        @Synchronized fun close() {
+            closed = true
+            release()
         }
         private fun closeQuietly(value: JavaScriptIsolate) { runCatching { value.close() } }
     }
@@ -89,8 +131,29 @@ class JavaScriptTool(context: Context) : ChatTool {
         const val NAME = "run_javascript"
         const val MAX_CODE_CHARS = 20_000
         const val TIMEOUT_MILLIS = 5_000L
+        /** Wall-clock bound for a run that bridges tool calls: permission cards, USB or network steps and replays. */
+        const val BRIDGE_TIMEOUT_MILLIS = 180_000L
         const val MAX_HEAP_BYTES = 32L * 1024 * 1024
         const val DESCRIPTION = "Run isolated JS (no net/DOM, 5s limit) for math, data, or algorithms. Use console.log for logs and return for the result."
+
+        private const val LIBRARIES_NOTE = " Libraries from enabled skills can be listed in imports and loaded with " +
+            "const lib = solus.require(\"skill-name/lib/file.js\"); each library assigns its API to module.exports."
+
+        private const val BRIDGE_NOTE = " Inside the code, await solus.call(\"tool_name\", {arg: value}) runs another enabled tool " +
+            "(not run_javascript) and returns its result as an object, or as text when it is not JSON. The user is asked " +
+            "before sensitive tools run, a denied call returns {status: \"denied_by_user\"}, and at most 8 calls are allowed per run. " +
+            "After each call the code is run again from the start with the earlier results, so keep it deterministic " +
+            "(no Math.random or Date.now to decide what to call) and put side effects only in solus.call. " +
+            "Example: const r = await solus.call(\"web_search\", {query: \"solus\"}); return r;"
+
+        fun description(libraries: List<String> = emptyList(), bridge: Boolean = false): String = buildString {
+            append(DESCRIPTION)
+            if (libraries.isNotEmpty()) {
+                append(LIBRARIES_NOTE)
+                append(" Importable now: ").append(libraries.joinToString(", ")).append('.')
+            }
+            if (bridge) append(BRIDGE_NOTE)
+        }
 
         /** Returns an error message for unusable code, or null when the code may run. */
         fun validateCode(code: String): String? = when {
@@ -99,17 +162,27 @@ class JavaScriptTool(context: Context) : ChatTool {
             else -> null
         }
 
-        fun schemaJson(): String = JSONObject()
-            .put("name", NAME)
-            .put("description", DESCRIPTION)
-            .put("parameters", JSONObject()
-                .put("type", "object")
-                .put("properties", JSONObject().put("code", JSONObject()
-                    .put("type", "string")
-                    .put("description", "JS source (≤$MAX_CODE_CHARS chars); return final value")))
-                .put("required", JSONArray().put("code"))
-                .put("additionalProperties", false))
-            .toString()
+        fun schemaJson(libraries: List<String> = emptyList(), bridge: Boolean = false): String {
+            val properties = JSONObject().put("code", JSONObject()
+                .put("type", "string")
+                .put("description", "JS source (≤$MAX_CODE_CHARS chars); return final value"))
+            if (libraries.isNotEmpty()) {
+                properties.put("imports", JSONObject()
+                    .put("type", "array")
+                    .put("items", JSONObject().put("type", "string").put("enum", JSONArray(libraries)))
+                    .put("description", "Skill libraries to load before the code, such as ${libraries.first()}. " +
+                        "At most ${JavaScriptImports.MAX_IMPORTS}."))
+            }
+            return JSONObject()
+                .put("name", NAME)
+                .put("description", description(libraries, bridge))
+                .put("parameters", JSONObject()
+                    .put("type", "object")
+                    .put("properties", properties)
+                    .put("required", JSONArray().put("code"))
+                    .put("additionalProperties", false))
+                .toString()
+        }
     }
 }
 
@@ -129,6 +202,8 @@ private suspend fun <T> ListenableFuture<T>.awaitValue(): T = suspendCancellable
  */
 internal object JavaScriptProgram {
     private const val BASE_TOKEN = "__SOLUS_BASE__"
+    private const val BRIDGE_TOKEN = "__SOLUS_BRIDGE__"
+    private const val RESULTS_TOKEN = "__SOLUS_RESULTS__"
     private val head = """(async () => {
 const __solusBase = __SOLUS_BASE__;
 const __solusLogs = [];
@@ -158,13 +233,52 @@ const console = {
   error: (...args) => __solusPush(args),
   debug: (...args) => __solusPush(args)
 };
+const __solusCalls = [];
+const __solusBridge = __SOLUS_BRIDGE__;
+const __solusTable = __SOLUS_RESULTS__;
+const __solusLimit = 8;
+let __solusPending = null;
+let __solusSuspend = () => {};
+const __solusSuspended = new Promise((resolve) => { __solusSuspend = resolve; });
+const __solusNever = () => new Promise(() => {});
+const __solusModules = Object.create(null);
+const __solusDecode = (text) => {
+  const head = String(text).trimStart().charAt(0);
+  if (head === "{" || head === "[") {
+    try { return JSON.parse(text); } catch (e) { }
+  }
+  return text;
+};
+const solus = Object.freeze({
+  call: async (tool, args) => {
+    if (typeof tool !== "string" || tool.length === 0) throw new TypeError("solus.call: the tool name must be a non-empty string");
+    const given = args === undefined || args === null ? {} : args;
+    if (typeof given !== "object" || Array.isArray(given)) throw new TypeError("solus.call: the arguments must be an object");
+    let text;
+    try { text = JSON.stringify(given); } catch (e) { throw new TypeError("solus.call: the arguments must be JSON serializable"); }
+    if (typeof text !== "string") text = "{}";
+    if (!__solusBridge) throw new Error("solus.call is not available in this run");
+    if (__solusPending !== null) return __solusNever();
+    const index = __solusCalls.length;
+    if (index >= __solusLimit) throw new Error("solus.call limit reached: at most " + __solusLimit + " tool calls per run");
+    __solusCalls.push({ tool: tool, args: text });
+    if (index < __solusTable.length) return __solusDecode(__solusTable[index]);
+    __solusPending = { index: index, tool: tool, args: text };
+    __solusSuspend();
+    return __solusNever();
+  },
+  require: (path) => {
+    if (!(path in __solusModules)) throw new Error("solus.require: " + String(path) + " was not listed in imports");
+    return __solusModules[path];
+  }
+});
 let __solusValue;
 let __solusError = null;
 try {
-__solusValue = await (async () => {
+__solusValue = await Promise.race([(async () => {
 """
     private val tail = """
-})();
+})(), __solusSuspended]);
 } catch (__solusCaught) {
   const stack = __solusCaught && typeof __solusCaught.stack === "string" ? __solusCaught.stack : "";
   const found = /<anonymous>:(\d+):\d+/.exec(stack);
@@ -178,15 +292,30 @@ __solusValue = await (async () => {
 return JSON.stringify({
   logs: __solusLogs,
   result: __solusError === null ? __solusFmt(__solusValue).slice(0, 8000) : null,
-  error: __solusError
+  error: __solusError,
+  calls: __solusCalls,
+  pending: __solusPending
 });
 })()
 """
 
-    /** The number of lines before the user's first line; the prelude reports it so error lines map back to the user code. */
-    fun build(code: String): String {
-        val base = head.count { it == '\n' }
-        return head.replace(BASE_TOKEN, base.toString()) + code + "\n" + tail
+    /**
+     * The number of lines before the user's first line is reported by the prelude so error lines map back to the user
+     * code. [imports] are evaluated first, each in its own function with `module` and `exports`; [results] are the
+     * already resolved `solus.call` results in call order; [bridge] says whether `solus.call` may suspend the program.
+     */
+    fun build(code: String, imports: List<ImportedSource> = emptyList(), results: List<String> = emptyList(), bridge: Boolean = false): String {
+        val resultsJson = JSONArray(results).toString()
+        // Replace the last token in the text first: substituted text lands after the tokens still to be replaced.
+        val filled = head.replaceFirst(RESULTS_TOKEN, resultsJson)
+            .replaceFirst(BRIDGE_TOKEN, bridge.toString())
+        val modules = imports.joinToString("") { lib ->
+            "__solusModules[${JSONObject.quote(lib.path)}] = (() => {\nconst module = { exports: {} };\nconst exports = module.exports;\n" +
+                lib.source + "\n;return module.exports;\n})();\n"
+        }
+        val base = filled.count { it == '\n' } + modules.count { it == '\n' }
+        val prefix = filled.replaceFirst(BASE_TOKEN, base.toString()) + modules
+        return prefix + code + "\n" + tail
     }
 }
 
@@ -200,11 +329,12 @@ internal object JavaScriptRunReport {
 
     data class Parsed(val durationMs: Long?, val logs: List<String>, val result: String?, val error: String?)
 
-    fun fromSandboxJson(json: String, durationMs: Long): String {
+    /** [steps] are the bridged `solus.call` lines; they are shown first, as log lines, so the run card lists them. */
+    fun fromSandboxJson(json: String, durationMs: Long, steps: List<String> = emptyList()): String {
         val root = try { JSONObject(json) } catch (_: JSONException) {
-            return render(emptyList(), null, "Could not read JavaScript output", durationMs)
+            return render(steps, null, "Could not read JavaScript output", durationMs)
         }
-        val logs = root.optJSONArray("logs")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty()
+        val logs = steps + root.optJSONArray("logs")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty()
         val error = root.optJSONObject("error")?.let { formatError(it) }
         val result = if (error == null) root.optString("result", "undefined") else null
         return render(logs, result, error, durationMs)

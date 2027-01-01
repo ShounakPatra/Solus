@@ -29,6 +29,13 @@ sealed interface ToolTurnState {
         override val statusKey: String = "executing_tools"
     }
 
+    data class AwaitingPermission(
+        val round: Int,
+        val toolName: String
+    ) : ToolTurnState {
+        override val statusKey: String = "awaiting_permission"
+    }
+
     data class InjectingResults(
         val round: Int,
         val executedTools: List<ToolUse>

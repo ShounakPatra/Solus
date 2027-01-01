@@ -995,7 +995,18 @@ fun SettingsDialog(
                                             color = colors.onSurfaceVariant.copy(alpha = 0.85f)
                                         )
 
+                                        var lastPersonaCategory = ""
                                         defaultPersonas.forEach { persona ->
+                                            if (persona.category != lastPersonaCategory) {
+                                                lastPersonaCategory = persona.category
+                                                Text(
+                                                    text = com.shounak.localmeshai.ai.tools.StarterCategories.find(persona.category)?.label ?: persona.category,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colors.onSurfaceVariant,
+                                                    modifier = Modifier.padding(top = 6.dp)
+                                                )
+                                            }
                                             val isSelected = persona.id == settingsData.selectedPersonaId
                                             Surface(
                                                 shape = RoundedCornerShape(14.dp),
@@ -1182,6 +1193,12 @@ fun SettingsDialog(
                                                 }
                                             }
                                         )
+                                        SettingsSwitchRow(
+                                            title = "Ask before sensitive tools",
+                                            subtitle = "Show Allow/Deny buttons in the chat before MCP, JavaScript, web search or image tools run",
+                                            checked = settingsData.askBeforeSensitiveTools,
+                                            onCheckedChange = { enabled -> appSettings.updateSettings { it.copy(askBeforeSensitiveTools = enabled) } }
+                                        )
                                         com.shounak.localmeshai.utils.SolusGlassOutlinedButton(
                                             onClick = { showToolSkills = true },
                                             modifier = Modifier.fillMaxWidth()
@@ -1189,6 +1206,8 @@ fun SettingsDialog(
                                             Text("Manage tool skills")
                                         }
                                     }
+                                    StarterProfileSection(hazeState = hazeState)
+                                    com.shounak.localmeshai.features.WorkspaceHardwareSection(hazeState = hazeState)
                                     WorkspaceMcpClientSection(hazeState = hazeState)
                                 }
 
