@@ -1,7 +1,7 @@
 # Solus Upstream llama.cpp Integration
 
 ## 1. Upstream Pin
-- **Upstream Commit:** `5cdadfc326163ed1fa66cf609fb1761f7928900c` (14 October 2026 master revision, following v0.6.0 stable release).
+- **Upstream Commit:** `1a8720b6acdd0732bf045d5b1b31db6cb079a7d9` (30 December 2026 master revision).
 - **Repository:** `https://github.com/ggml-org/llama.cpp`
 - **Vendoring Mode:** In-tree source tracking in `app/src/main/cpp/llama.cpp` (no git submodules).
 
