@@ -4,7 +4,8 @@ All notable releases of **Solus** (`com.shounak.localmeshai`) are documented und
 
 ## Releases
 
-- [v7.26.1](docs/releases/v7.26.1.md) (`versionCode 20`) — current
+- [v7.27.1](docs/releases/v7.27.1.md) (`versionCode 21`) — current
+- [v7.26.1](docs/releases/v7.26.1.md) (`versionCode 20`)
 - [v7.26.0](docs/releases/v7.26.0.md) (`versionCode 19`)
 - [v7.2.0](docs/releases/v7.2.0.md) (`versionCode 18`)
 - [v7.1.0](docs/releases/v7.1.0.md) (`versionCode 17`)
