@@ -1208,6 +1208,7 @@ fun SettingsDialog(
                                     }
                                     StarterProfileSection(hazeState = hazeState)
                                     com.shounak.localmeshai.features.WorkspaceHardwareSection(hazeState = hazeState)
+                                    com.shounak.localmeshai.features.WorkspaceSelfLearningSection(hazeState = hazeState)
                                     WorkspaceMcpClientSection(hazeState = hazeState)
                                 }
 
