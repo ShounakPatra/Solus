@@ -300,6 +300,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _draftText = MutableStateFlow("")
     val draftText = _draftText.asStateFlow()
 
+    private val _sessionIdsWithDrafts = MutableStateFlow<Set<String>>(emptySet())
+    /** Saved chats with an unsent draft, shown as a pencil in the chat history. */
+    val sessionIdsWithDrafts = _sessionIdsWithDrafts.asStateFlow()
+
+    private fun refreshDraftIndicators() {
+        _sessionIdsWithDrafts.value = draftCoordinator.sessionIdsWithDrafts()
+    }
+
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId = _currentSessionId.asStateFlow()
 
@@ -587,6 +595,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _draftText.value = draftCoordinator.loadFor(_currentSessionId.value)
         }
+        refreshDraftIndicators()
         viewModelScope.launch {
             sessionRepository.externalChanges.collect { loadSessionsAsync() }
         }
@@ -1151,6 +1160,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             draftSaveJob?.cancel()
             draftSaveJob = null
             draftCoordinator.persist("")
+            refreshDraftIndicators()
         } else {
             scheduleDraftSave()
         }
@@ -1163,6 +1173,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draftSaveJob = viewModelScope.launch {
             delay(DRAFT_SAVE_DEBOUNCE_MS)
             draftCoordinator.persist(_draftText.value)
+            refreshDraftIndicators()
         }
     }
 
@@ -1171,6 +1182,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draftSaveJob?.cancel()
         draftSaveJob = null
         draftCoordinator.persist(_draftText.value)
+        refreshDraftIndicators()
     }
 
     /** Returns the persisted last-drafted saved session key once at cold start, clearing it after consumption. */
@@ -1188,6 +1200,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Clears a stored draft key without mutating the currently active composer text. */
     fun clearSessionDraft(draftKey: String) {
         draftCoordinator.clearSession(draftKey)
+        refreshDraftIndicators()
     }
 
     /** Discards the active draft and switches to New Chat if [draftKey] is currently active. */
@@ -1198,6 +1211,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             pendingLaunchDraftTarget = null
             draftCoordinator.clearActive()
             _draftText.value = draftCoordinator.loadFor(null)
+            refreshDraftIndicators()
         }
     }
 
@@ -1211,6 +1225,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Moves the active draft key to [draftKey] without modifying its stored text. */
     fun rekeyDraftContext(draftKey: String?) {
         draftCoordinator.rekey(draftKey)
+        refreshDraftIndicators()
     }
 
     fun clearDraftText() {
@@ -1219,6 +1234,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draftSaveJob = null
         _draftText.value = ""
         draftCoordinator.clearActive()
+        refreshDraftIndicators()
     }
 
     private var defaultProfileContext: Int? = null
@@ -2307,7 +2323,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val isRecoverable = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(t, t.message)
+        // An unsupported model is an expected outcome, shown to the user but never filed as a crash.
+        val isRecoverable = com.shounak.localmeshai.utils.ErrorClassifier.isRecoverableInlineError(t, t.message) ||
+            com.shounak.localmeshai.ai.image.ImageGenerationDiagnostics.isExpected(t)
         if (!isRecoverable) {
             try {
                 CrashReportManager.recordModelCrash(
@@ -3219,6 +3237,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // A reply that stops making progress must end with an error and release the stop button.
+            val watchdog = com.shounak.localmeshai.ai.GenerationWatchdog(clock = android.os.SystemClock::elapsedRealtime)
+            val watchdogJob = launch(Dispatchers.Default) {
+                while (isActive) {
+                    delay(3_000L)
+                    if (watchdog.tripIfStalled()) {
+                        withContext(NonCancellable + Dispatchers.Main.immediate) {
+                            failStalledGeneration(requestId, reqModelEpoch, targetSessionId, assistantIndex, attemptId, userMsgId, latestStructuredSnapshot.get())
+                        }
+                        break
+                    }
+                }
+            }
             var capturedMetrics: InferenceMetrics? = null
             try {
                 timing.startPreparation()
@@ -3475,6 +3506,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         timing = timing,
                         isRetry = isRetry,
                         onProgress = { progress ->
+                            watchdog.touch()
                             if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch) {
                                 launch(Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@launch
@@ -3486,12 +3518,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         },
                         onSnapshot = { snap ->
+                            watchdog.touch(isOutput = snap.answerText.isNotEmpty() || snap.reasoningText.isNotEmpty())
                             if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch) {
                                 latestStructuredSnapshot.set(snap)
                                 liveUpdates.trySend(snap)
                             }
                         }
                     ) { partial ->
+                        watchdog.touch(isOutput = partial.isNotEmpty())
                         if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch) {
                             latestResponse.set(partial)
                         }
@@ -3600,6 +3634,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 finalAnswerText = finalResponse,
                                 errorMessage = errorMessageToDisplay
                             )
+                            com.shounak.localmeshai.services.ResponseReadyNotifier.onTurnFinished(
+                                context = getApplication(),
+                                sessionId = targetSessionId,
+                                status = execResult.status,
+                                reply = finalResponse,
+                                error = errorMessageToDisplay,
+                                isTemporaryChat = _temporaryChat.value
+                            )
 
                             if (execResult.status == RequestTerminalStatus.Completed && !isErrorResponse && finalResponse.isNotBlank()) {
                                 if (!_temporaryChat.value && _isPersistentMemoryActive.value && appSettings.settings.value.autoExtractMemories) {
@@ -3623,7 +3665,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (exception: CancellationException) {
                 Log.i("ChatViewModel", "Inference stopped", exception)
                 resetRuntimeConversationBeforeNextSend = true
-                if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch && _currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
+                if (watchdog.hasTripped) {
+                    // failStalledGeneration already marked this reply as failed; keep that outcome.
+                } else if (activeRequestId == requestId && currentModelEpoch == reqModelEpoch && _currentSessionId.value == targetSessionId && assistantIndex < messages.size) {
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (!isCurrentRequest()) return@withContext
                         val snap = latestStructuredSnapshot.get()
@@ -3717,6 +3761,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 finalAnswerText = partialAnswer,
                                 errorMessage = t.message ?: "Model inference failure"
                             )
+                            com.shounak.localmeshai.services.ResponseReadyNotifier.onTurnFinished(
+                                context = getApplication(),
+                                sessionId = targetSessionId,
+                                status = RequestTerminalStatus.Failed,
+                                reply = partialAnswer,
+                                error = t.message ?: "Model inference failure",
+                                isTemporaryChat = _temporaryChat.value
+                            )
                         }
                     }
                 }
@@ -3731,6 +3783,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 messages.getOrNull(assistantIndex)?.id?.let { drainQueuedImages(queuedImages, it, targetSessionId) }
                 liveUpdates.close()
                 liveUpdateJob.cancel()
+                watchdogJob.cancel()
                 preparedInput?.close()
                 documentPreparation.release(preparation)
                 if (activeRequestId == requestId) {
@@ -3782,8 +3835,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             requestId = activeRequestId ?: ""
         )
         val jobToCancel = generationJob
+        val stoppingRequestId = activeRequestId
         generationJob = null
         jobToCancel?.cancel()
+        // If the runtime never acknowledges the stop, don't leave the stop button spinning forever.
+        viewModelScope.launch {
+            delay(STOP_ACK_TIMEOUT_MS)
+            if (_isStopping.value && activeRequestId == stoppingRequestId) {
+                Log.w("ChatViewModel", "Runtime did not acknowledge stop; resetting generation state")
+                _isGenerating.value = false
+                _isStopping.value = false
+                activeRequestId = null
+                _sessionState.value = if (_isModelReady.value) {
+                    InferenceSessionState.Ready(modelId = currentModelId, backendDisplayName = _activeBackend.value ?: "")
+                } else {
+                    InferenceSessionState.Idle()
+                }
+                resetAutoUnloadTimer()
+            }
+        }
 
         // Immediately update UI state on the main thread
         val assistantIndex = messages.indexOfLast { !it.isUser }
@@ -3805,6 +3875,70 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 saveCurrentSession()
             }
         }
+    }
+
+    /**
+     * Ends a reply that stopped making progress: keeps the partial text, shows an error, releases the
+     * stop button and asks the runtime to abandon the turn. Expected to run on the main thread.
+     */
+    private fun failStalledGeneration(
+        requestId: String,
+        modelEpoch: Long,
+        sessionId: String?,
+        assistantIndex: Int,
+        attemptId: Int,
+        userMsgId: String?,
+        snapshot: com.shounak.localmeshai.ai.StructuredResponseSnapshot?
+    ) {
+        if (activeRequestId != requestId || currentModelEpoch != modelEpoch) return
+        Log.w("ChatViewModel", "Generation stalled; ending request $requestId")
+        resetRuntimeConversationBeforeNextSend = true
+        val message = com.shounak.localmeshai.ai.GenerationWatchdog.STALL_MESSAGE
+        val index = assistantIndex.takeIf { it in messages.indices }
+        if (index != null && _currentSessionId.value == sessionId) {
+            val partial = snapshot?.answerText?.trim()?.takeUnless { it in PLACEHOLDER_TEXTS }
+                ?: messages[index].text.takeUnless { it in PLACEHOLDER_TEXTS }.orEmpty()
+            messages[index] = messages[index].copy(
+                text = partial,
+                toolUses = inferenceManager.toolsUsedForRequest(requestId),
+                isThinkingActive = false,
+                errorMessage = message,
+                progress = null,
+                terminalStatus = RequestTerminalStatus.Failed,
+                requestId = requestId,
+                attemptId = attemptId,
+                userMessageId = userMsgId,
+                responseFormatVersion = 1
+            )
+            saveCurrentSession()
+        }
+        voiceStreamingObserver?.onLlmTurnFinished(
+            requestId = requestId,
+            status = RequestTerminalStatus.Failed,
+            finalAnswerText = "",
+            errorMessage = message
+        )
+        com.shounak.localmeshai.services.ResponseReadyNotifier.onTurnFinished(
+            context = getApplication(),
+            sessionId = sessionId,
+            status = RequestTerminalStatus.Failed,
+            reply = "",
+            error = message,
+            isTemporaryChat = _temporaryChat.value
+        )
+        inferenceManager.cancelGeneration()
+        val job = generationJob
+        generationJob = null
+        _isGenerating.value = false
+        _isStopping.value = false
+        activeRequestId = null
+        _sessionState.value = if (_isModelReady.value) {
+            InferenceSessionState.Ready(modelId = currentModelId, backendDisplayName = _activeBackend.value ?: "")
+        } else {
+            InferenceSessionState.Idle()
+        }
+        job?.cancel()
+        resetAutoUnloadTimer()
     }
 
     fun uninitializeModel() {
@@ -4073,6 +4207,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         // RAG documents belong to the shared knowledge base, not to this chat.
                         chatSessions.removeAll { it.id == sessionId }
                         draftCoordinator.clearSession(sessionId)
+                        refreshDraftIndicators()
                         val removingPending = _pendingSessionId.value == sessionId
                         if (removingPending) _pendingSessionId.value = null
                         if (_currentSessionId.value == sessionId || (removingPending && _currentSessionId.value == null)) {
@@ -4533,6 +4668,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         /** Typing debounce before the composer draft is written to disk. */
         const val DRAFT_SAVE_DEBOUNCE_MS = 300L
+        /** How long the runtime gets to acknowledge a stop before the UI state is reset anyway. */
+        const val STOP_ACK_TIMEOUT_MS = 8_000L
         const val KEY_SESSIONS = "sessions_json"
         const val SD_NOT_A_CHAT_MODEL =
             "This is an image model. Describe an image in the composer to generate it, or choose a chat model."

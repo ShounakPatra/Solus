@@ -30,17 +30,17 @@ internal data class ConversationToolSettings(
                 runCatching { McpConfigCodec.decode(settings.mcpEndpointsJson).any { it.enabled } }.getOrDefault(false)
             val hasMcp = settings.mcpEnabled && (mcpApproved.isNotEmpty() || mcpPerCall)
             val hardware = settings.enableHardwareTools && settings.askBeforeSensitiveTools
-            if (!settings.enableToolCalling && !settings.enableWebSearch && !hasMcp && !hardware) {
+            // Tool calling is the master switch: with it off the model gets no tools, no tool schema and no
+            // tool-use prompt, and nothing (web search, MCP, hardware, skills) can run.
+            if (!settings.enableToolCalling) {
                 return ConversationToolSettings(false, false, emptySet(), "[]", false, "[]", emptySet())
             }
             val custom = CustomSkillCodec.decode(settings.customToolSkills).filter { it.id in settings.enabledToolSkills }.sortedBy { it.id }
             val available = SkillCatalog.defaults + SkillCatalog.builtins.map { it.id } + custom.map { it.id } + JavaScriptTool.NAME + ImageGenerationTool.NAME + SkillPackageTools.USE_SKILL
             val effective = mutableSetOf<String>()
-            if (settings.enableToolCalling) {
-                effective.addAll(settings.enabledToolSkills.intersect(available).let {
-                    if (settings.enableRag) it else it - "search_documents"
-                })
-            }
+            effective.addAll(settings.enabledToolSkills.intersect(available).let {
+                if (settings.enableRag) it else it - "search_documents"
+            })
             if (settings.enableWebSearch) {
                 effective.add("web_search")
             }

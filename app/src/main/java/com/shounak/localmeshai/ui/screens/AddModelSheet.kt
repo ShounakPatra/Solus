@@ -56,6 +56,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -311,6 +312,12 @@ private fun PhoneImportSection(
     val inspectedResult by mainViewModel.pendingImportDraft.collectAsState()
     val isRegistering by mainViewModel.isRegisteringLocalModel.collectAsState()
     val registrationError by mainViewModel.localModelRegistrationError.collectAsState()
+
+    // System Back steps out of an inspected draft / inspection error first; only at the top
+    // level does it fall through to the sheet and close it.
+    BackHandler(enabled = !isRegistering && (inspectedResult != null || importError != null)) {
+        mainViewModel.clearPendingImportDraft()
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -749,6 +756,16 @@ private fun HuggingFaceImportSection(
         }
     }
     var fileFilter by rememberSaveable { mutableStateOf("") }
+
+    // Back goes up one level, like the in-sheet "Search results" button:
+    // repository files / detail -> search results -> search form -> (sheet closes).
+    val isRepoLevel = hfState !is HfResolutionUiState.Idle
+    BackHandler(enabled = isRepoLevel || searchResults.isNotEmpty() || isSearching) {
+        when {
+            isRepoLevel -> mainViewModel.backToHfSearchResults()
+            else -> mainViewModel.clearHfSearchResults()
+        }
+    }
     val isSubmittingVariant by mainViewModel.isSubmittingVariantDownload.collectAsState()
     val variantSubmissionError by mainViewModel.variantSubmissionError.collectAsState()
     var actionError by remember { mutableStateOf<String?>(null) }

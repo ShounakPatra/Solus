@@ -19,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,8 +47,6 @@ fun UpdateAvailableDialog(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val dialogShape = RoundedCornerShape(28.dp)
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val maxDialogHeight = (screenHeight - 48.dp).coerceAtLeast(360.dp)
     val isDownloading = downloadStatus is MainViewModel.UpdateDownloadStatus.Downloading
     val canInstallInApp = BuildConfig.ALLOW_IN_APP_APK_INSTALL && !updateInfo.downloadUrl.isNullOrBlank()
 
@@ -61,8 +58,10 @@ fun UpdateAvailableDialog(
     ) {
         Box(
             modifier = Modifier
+                // SolusDialog already insets the content by the system bars/cutout, so the maximum
+                // height here is the visible space; only the release notes scroll (weight below).
+                .padding(vertical = 12.dp)
                 .fillMaxWidth(0.94f)
-                .heightIn(max = maxDialogHeight)
                 .clip(dialogShape)
                 .glassEffect(
                     hazeState = hazeState,

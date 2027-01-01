@@ -1682,6 +1682,7 @@ fun ChatScreen(
                                                 message.imageModelName?.contains(m.name, ignoreCase = true) == true
                                             } ?: if (installedT2iModels.isEmpty() && activeBonsai == null) installedSdModels.firstOrNull() else null
                                             val activeOnnx = installedT2iModels.firstOrNull()
+                                                ?.takeIf { canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i) }
                                             when {
                                                 activeSd != null -> {
                                                     val bundleForRegen = mainViewModel.availableModels.firstOrNull { it.id == activeSd.id }?.bundle
@@ -2549,7 +2550,8 @@ fun ChatScreen(
                                         Toast.makeText(context, "Enter an image description to generate.", Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
-                                    val sdToRun = activeSdComposerModel ?: if (selectedT2iModel == null && activeBonsaiComposerModel == null && installedT2iModels.isEmpty() && installedBonsaiModels.isEmpty()) installedSdModels.firstOrNull() else null
+                                    val sdToRun = activeSdComposerModel ?: if (canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp) &&
+                                        selectedT2iModel == null && activeBonsaiComposerModel == null && installedT2iModels.isEmpty() && installedBonsaiModels.isEmpty()) installedSdModels.firstOrNull() else null
                                     if (sdToRun != null) {
                                         val parsedSeed = sdSeedInput.trim().toLongOrNull()
                                         val sdBundle = mainViewModel.availableModels.firstOrNull { it.id == sdToRun.id }?.bundle
@@ -2573,7 +2575,8 @@ fun ChatScreen(
                                         }
                                         return@send
                                     }
-                                    val bonsaiToRun = activeBonsaiComposerModel ?: if (selectedT2iModel == null && installedT2iModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
+                                    val bonsaiToRun = activeBonsaiComposerModel ?: if (canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai) &&
+                                        selectedT2iModel == null && installedT2iModels.isEmpty()) installedBonsaiModels.firstOrNull() else null
                                     if (bonsaiToRun != null) {
                                         val parsedSeed = bonsaiSeedInput.trim().toLongOrNull()
                                         attachmentMenuExpanded = false
@@ -2595,13 +2598,11 @@ fun ChatScreen(
                                     val t2iModel = selectedT2iModel
                                         ?: selectedModel?.takeIf { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(it) }
                                             ?.let { com.shounak.localmeshai.ai.image.OnnxT2iCatalog.resolveInstalled(it) }
-                                        ?: installedT2iModels.firstOrNull()
-                                    if (t2iModel == null) {
-                                        val msg = if (selectedModel != null && com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(selectedModel)) {
-                                            "MiniT2I model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete."
-                                        } else {
-                                            "Download an image generation model in Model Manager first."
+                                        ?: installedT2iModels.firstOrNull().takeIf {
+                                            canFallBackTo(selectedModel, com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i)
                                         }
+                                    if (t2iModel == null) {
+                                        val msg = missingImageModelMessage(selectedModel)
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         return@send
                                     }
@@ -2868,73 +2869,26 @@ fun ChatScreen(
         }
     }
 
-        ChatHistoryDrawer(
+        ChatHistoryHost(
             visible = showHistory,
-            textSessions = chatViewModel.chatSessions,
-            visionSessions = visionViewModel.imageChatSessions,
             currentTextSessionId = currentSessionId ?: pendingSessionId,
             currentVisionSessionId = visionCurrentSessionId,
             isVisionModeActive = effectiveSupportsAttachments,
+            selectedModelName = selectedModel?.cleanDisplayName,
+            chatViewModel = chatViewModel,
+            visionViewModel = visionViewModel,
+            mainViewModel = mainViewModel,
+            hazeState = hazeState,
             onSelectTextSession = ::openTextSessionFromUi,
             onSelectVisionSession = ::openVisionSessionFromUi,
-            onShareTextSession = { session ->
-                activeShareSnapshot = com.shounak.localmeshai.features.ShareableChatSnapshot(
-                    sessionId = session.id,
-                    title = workspacePreferences.title("text", session.id, session.title),
-                    modelName = selectedModel?.cleanDisplayName,
-                    messages = session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) },
-                    hasMediaOrAttachments = session.messages.any { !it.imagePath.isNullOrBlank() || !it.documentPath.isNullOrBlank() }
-                )
-            },
-            onShareVisionSession = { session ->
-                val msgs = if (session.messages.isNotEmpty()) {
-                    session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) }
-                } else {
-                    listOfNotNull(
-                        session.question.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(true, it) },
-                        session.answer.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(false, it) }
-                    )
-                }
-                val hasMedia = !session.imagePath.isNullOrBlank() || !session.audioPath.isNullOrBlank() ||
-                    session.messages.any { !it.imagePath.isNullOrBlank() || it.bitmap != null || !it.documentPath.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
-                activeShareSnapshot = com.shounak.localmeshai.features.ShareableChatSnapshot(
-                    sessionId = session.id,
-                    title = workspacePreferences.title("vision", session.id, session.title),
-                    modelName = selectedModel?.cleanDisplayName,
-                    messages = msgs,
-                    hasMediaOrAttachments = hasMedia
-                )
-            },
+            onShare = { activeShareSnapshot = it },
             onNewChat = {
                 startFreshChat()
                 showHistory = false
             },
-            onDeleteTextSession = chatViewModel::deleteChatSession,
-            onDeleteVisionSession = { sessionId ->
-                val wasActive = visionCurrentSessionId == sessionId
-                chatViewModel.clearSessionDraft("vision:$sessionId")
-                if (wasActive) {
-                    activeHistoryChatType = null
-                    chatViewModel.clearDraftContextIfActive("vision:$sessionId")
-                }
-                visionViewModel.deleteChatSession(sessionId)
-            },
-            onDeleteTextSessions = chatViewModel::deleteChatSessions,
-            onDeleteVisionSessions = { sessionIds ->
-                val distinctIds = sessionIds.distinct()
-                distinctIds.forEach { sessionId ->
-                    chatViewModel.clearSessionDraft("vision:$sessionId")
-                    if (visionCurrentSessionId == sessionId) {
-                        activeHistoryChatType = null
-                        chatViewModel.clearDraftContextIfActive("vision:$sessionId")
-                    }
-                }
-                visionViewModel.deleteChatSessions(distinctIds)
-            },
+            onActiveVisionChatDeleted = { activeHistoryChatType = null },
             onClearAll = { showClearConfirm = true },
             onDismiss = { showHistory = false },
-            hazeState = hazeState,
-            onSettings = { mainViewModel.openSettings(false) },
             onGoToModels = onGoToModels,
             onOpenKnowledgeBase = { showKnowledgeBase = true }
         )
@@ -2969,6 +2923,136 @@ fun ChatScreen(
     }
 }
 
+// These live outside ChatScreen on purpose: that composable is at the JVM's 64 KB method limit.
+
+private fun imageBackendKindOf(model: ModelInfo?): com.shounak.localmeshai.ai.image.ImageBackendKind? = when {
+    model == null -> null
+    com.shounak.localmeshai.ai.image.StableDiffusionCatalog.isSdGgufEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.StableDiffusionCpp
+    com.shounak.localmeshai.ai.image.bonsai.BonsaiCatalog.isBonsaiEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.Bonsai
+    com.shounak.localmeshai.ai.image.OnnxT2iCatalog.isT2iEntry(model) ->
+        com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i
+    else -> null
+}
+
+/** A selected image model is never handed to another engine (an SDXL GGUF falling through to MiniT2I). */
+private fun canFallBackTo(selectedModel: ModelInfo?, candidate: com.shounak.localmeshai.ai.image.ImageBackendKind): Boolean =
+    com.shounak.localmeshai.ai.image.imageFallbackAllowed(imageBackendKindOf(selectedModel), candidate)
+
+private fun missingImageModelMessage(selectedModel: ModelInfo?): String = when (imageBackendKindOf(selectedModel)) {
+    com.shounak.localmeshai.ai.image.ImageBackendKind.OnnxMiniT2i ->
+        "MiniT2I model files (minit2i.onnx + minit2i.onnx.data + vocab.json) are incomplete."
+    null -> "Download an image generation model in Model Manager first."
+    else -> "The selected image model isn't ready: its files are missing or incomplete. Check it in Model Manager."
+}
+
+@Composable
+private fun ChatHistoryHost(
+    visible: Boolean,
+    currentTextSessionId: String?,
+    currentVisionSessionId: String?,
+    isVisionModeActive: Boolean,
+    selectedModelName: String?,
+    chatViewModel: ChatViewModel,
+    visionViewModel: VisionViewModel,
+    mainViewModel: MainViewModel,
+    hazeState: HazeState,
+    onSelectTextSession: (String) -> Unit,
+    onSelectVisionSession: (String) -> Unit,
+    onShare: (com.shounak.localmeshai.features.ShareableChatSnapshot) -> Unit,
+    onNewChat: () -> Unit,
+    onActiveVisionChatDeleted: () -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+    onGoToModels: (() -> Unit)?,
+    onOpenKnowledgeBase: () -> Unit
+) {
+    val workspacePreferences = com.shounak.localmeshai.features.WorkspacePreferences.get(LocalContext.current)
+
+    // A tapped "Response ready" notification opens its chat.
+    val pendingOpenChatSessionId by mainViewModel.pendingOpenChatSessionId.collectAsState()
+    LaunchedEffect(pendingOpenChatSessionId, chatViewModel.chatSessions.size) {
+        val sessionId = pendingOpenChatSessionId ?: return@LaunchedEffect
+        // History may still be loading after a cold start; wait for it before giving up on the id.
+        if (chatViewModel.chatSessions.none { it.id == sessionId }) {
+            if (chatViewModel.chatSessions.isEmpty()) return@LaunchedEffect
+        } else {
+            onSelectTextSession(sessionId)
+        }
+        mainViewModel.consumePendingOpenChatSession()
+    }
+
+    ChatHistoryDrawer(
+        visible = visible,
+        draftSessionIdsFlow = chatViewModel.sessionIdsWithDrafts,
+        textSessions = chatViewModel.chatSessions,
+        visionSessions = visionViewModel.imageChatSessions,
+        currentTextSessionId = currentTextSessionId,
+        currentVisionSessionId = currentVisionSessionId,
+        isVisionModeActive = isVisionModeActive,
+        onSelectTextSession = onSelectTextSession,
+        onSelectVisionSession = onSelectVisionSession,
+        onShareTextSession = { session ->
+            onShare(com.shounak.localmeshai.features.ShareableChatSnapshot(
+                sessionId = session.id,
+                title = workspacePreferences.title("text", session.id, session.title),
+                modelName = selectedModelName,
+                messages = session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) },
+                hasMediaOrAttachments = session.messages.any { !it.imagePath.isNullOrBlank() || !it.documentPath.isNullOrBlank() }
+            ))
+        },
+        onShareVisionSession = { session ->
+            val msgs = if (session.messages.isNotEmpty()) {
+                session.messages.map { com.shounak.localmeshai.data.SharedChatMessage(it.isUser, it.text) }
+            } else {
+                listOfNotNull(
+                    session.question.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(true, it) },
+                    session.answer.takeIf { it.isNotBlank() }?.let { com.shounak.localmeshai.data.SharedChatMessage(false, it) }
+                )
+            }
+            val hasMedia = !session.imagePath.isNullOrBlank() || !session.audioPath.isNullOrBlank() ||
+                session.messages.any { !it.imagePath.isNullOrBlank() || it.bitmap != null || !it.documentPath.isNullOrBlank() || !it.audioPath.isNullOrBlank() }
+            onShare(com.shounak.localmeshai.features.ShareableChatSnapshot(
+                sessionId = session.id,
+                title = workspacePreferences.title("vision", session.id, session.title),
+                modelName = selectedModelName,
+                messages = msgs,
+                hasMediaOrAttachments = hasMedia
+            ))
+        },
+        onNewChat = onNewChat,
+        onDeleteTextSession = chatViewModel::deleteChatSession,
+        onDeleteVisionSession = { sessionId ->
+            val wasActive = currentVisionSessionId == sessionId
+            chatViewModel.clearSessionDraft("vision:$sessionId")
+            if (wasActive) {
+                onActiveVisionChatDeleted()
+                chatViewModel.clearDraftContextIfActive("vision:$sessionId")
+            }
+            visionViewModel.deleteChatSession(sessionId)
+        },
+        onDeleteTextSessions = chatViewModel::deleteChatSessions,
+        onDeleteVisionSessions = { sessionIds ->
+            val distinctIds = sessionIds.distinct()
+            distinctIds.forEach { sessionId ->
+                chatViewModel.clearSessionDraft("vision:$sessionId")
+                if (currentVisionSessionId == sessionId) {
+                    onActiveVisionChatDeleted()
+                    chatViewModel.clearDraftContextIfActive("vision:$sessionId")
+                }
+            }
+            visionViewModel.deleteChatSessions(distinctIds)
+        },
+        onClearAll = onClearAll,
+        onDismiss = onDismiss,
+        hazeState = hazeState,
+        onSettings = { mainViewModel.openSettings(false) },
+        onGoToModels = onGoToModels,
+        onOpenKnowledgeBase = onOpenKnowledgeBase
+    )
+}
+
 @Composable
 private fun ComposerDraftInputField(
     text: String,
@@ -2990,9 +3074,21 @@ private fun ComposerDraftInputField(
         }
     }
     val draftFadeHeightPx = with(LocalDensity.current) { 22.dp.toPx() }
+    // The cursor lives with the field. A draft restored from storage, or a different chat's draft,
+    // arrives as new text from outside and must leave the cursor at the end, not at the start.
+    var fieldValue by remember { mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length))) }
+    LaunchedEffect(text) {
+        if (text != fieldValue.text) {
+            fieldValue = TextFieldValue(text = text, selection = TextRange(text.length))
+        }
+    }
     BasicTextField(
-        value = text,
-        onValueChange = onDraftTextChange,
+        value = fieldValue,
+        onValueChange = { updated ->
+            val textChanged = updated.text != fieldValue.text
+            fieldValue = updated
+            if (textChanged) onDraftTextChange(updated.text)
+        },
         onTextLayout = { layoutResult -> composerLineCount = layoutResult.lineCount },
         modifier = Modifier
             .fillMaxWidth()
@@ -8016,8 +8112,11 @@ internal fun ChatHistoryDrawer(
     onShareTextSession: ((ChatSession) -> Unit)? = null,
     onShareVisionSession: ((VisionChatSession) -> Unit)? = null,
     onDeleteTextSessions: ((List<String>) -> Unit)? = null,
-    onDeleteVisionSessions: ((List<String>) -> Unit)? = null
+    onDeleteVisionSessions: ((List<String>) -> Unit)? = null,
+    /** Text chats holding an unsent draft; each gets a pencil in the list. */
+    draftSessionIdsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null
 ) {
+    val draftSessionIds = draftSessionIdsFlow?.collectAsState()?.value.orEmpty()
     val historyPreferences = com.shounak.localmeshai.features.WorkspacePreferences.get(LocalContext.current)
     val metadataRevision by historyPreferences.revision.collectAsState()
     var historyQuery by rememberSaveable { mutableStateOf("") }
@@ -8560,6 +8659,14 @@ internal fun ChatHistoryDrawer(
                                             modifier = Modifier.weight(1f)
                                         )
 
+                                        if (item is UnifiedChatSessionItem.TextSession && item.id in draftSessionIds) {
+                                            Icon(
+                                                imageVector = AppIcons.Edit,
+                                                contentDescription = "Unsent draft",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp).padding(start = 4.dp)
+                                            )
+                                        }
                                         if (historyPreferences.pinned(item.type.name.lowercase(), item.id)) {
                                             Icon(
                                                 imageVector = AppIcons.Pin,

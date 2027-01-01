@@ -57,15 +57,27 @@ class ConversationToolSettingsTest {
         assertEquals(listOf("calculator"), LocalTools.forConversation(context, second) { false }.map { it.name })
     }
 
-    @Test fun webSearchWorksWithoutEnablingGeneralTools() {
-        val settings = AppSettingsData(enableToolCalling = false, enableWebSearch = true)
+    @Test fun toolsOffMeansNoToolsEvenWhenWebSearchMcpOrHardwareAreOn() {
+        val settings = AppSettingsData(
+            enableToolCalling = false, enableWebSearch = true, mcpEnabled = true,
+            enableHardwareTools = true, askBeforeSensitiveTools = true,
+            enabledToolSkills = setOf("calculator", "web_search")
+        )
         val toolSettings = ConversationToolSettings.from(settings)
-        assertTrue("Conversation tools must be enabled for web search even if general tools are off", toolSettings.enabled)
-        assertTrue("web_search skill must be present", "web_search" in toolSettings.skills)
-        assertFalse("document search must not be enabled", toolSettings.documentSearch)
+        assertFalse("no tools may be offered with tool calling off", toolSettings.enabled)
+        assertTrue(toolSettings.skills.isEmpty())
+        assertFalse(toolSettings.hardwareTools)
+        assertFalse(toolSettings.toolBridge)
         val context = android.content.ContextWrapper(null)
-        val tools = LocalTools.forConversation(context, toolSettings) { false }
-        assertEquals(1, tools.size)
-        assertEquals("web_search", tools[0].name)
+        assertTrue(LocalTools.forConversation(context, toolSettings) { false }.isEmpty())
+    }
+
+    @Test fun webSearchIsOfferedOnlyWhenToolCallingIsOn() {
+        val toolSettings = ConversationToolSettings.from(AppSettingsData(enableToolCalling = true, enableWebSearch = true))
+        assertTrue(toolSettings.enabled)
+        assertTrue("web_search" in toolSettings.skills)
+        assertFalse("document search must not be enabled", toolSettings.documentSearch)
+        val tools = LocalTools.forConversation(android.content.ContextWrapper(null), toolSettings) { false }
+        assertTrue(tools.any { it.name == "web_search" })
     }
 }
