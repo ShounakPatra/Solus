@@ -2526,8 +2526,14 @@ fun SettingsDialog(
                                                     title = "What is new",
                                                     onClick = {
                                                         activeAboutDialog = Triple(
-                                                            "What is New in Solus v7.26.1",
-                                                            "• Flux 2 and other multi-graph ONNX image models are no longer mistaken for MiniT2I; they now show a clear unsupported-architecture message instead of an ONNX text-loader error (Issue #103).\n\n• MiniT2I image generation now detects corrupt or flat output from NPU/NNAPI accelerators and retries once on XNNPACK/CPU (Issue #103/#104).\n\n• Custom GGUF diffusion models (such as Flux/Krea-class) now explain which VAE and text-encoder companion files are needed when loading fails, and state that stable-diffusion.cpp runs on CPU/Vulkan, not NPU (Issue #104).",
+                                                            "What is New in Solus v7.27.1",
+                                                            "• Skills, MCP and connected hardware: Install SKILL.md skills, connect MCP servers and use USB or Bluetooth LE devices, with permission prompts for sensitive tools. These tools run only when Tool calling is on.\n\n" +
+                                                            "• Starter profiles: Pick a category and a profile on the welcome screen to start with a matching set of tools, skills and MCP servers.\n\n" +
+                                                            "• Skill and memory proposals: An optional setting, off by default, lets the model suggest saving a skill or a memory. Nothing is saved unless you allow it.\n\n" +
+                                                            "• Background reply notifications: Solus notifies you when a reply finishes or fails while the app is in the background; tap to open that chat.\n\n" +
+                                                            "• Tool calling is now the master switch: With it off, no tool runs, including web search and MCP. Control tokens are hidden, and a stalled reply ends with an error instead of generating forever.\n\n" +
+                                                            "• Image models: Bonsai Image models load as image models, a selected image model no longer falls back to MiniT2I, non-MiniT2I ONNX models show a clear message, and failures report more detail.\n\n" +
+                                                            "• Interface fixes: Update and welcome dialogs stay inside the system bars, Back goes up one level in Add Model, chats with an unsent draft show a pencil, and model weight files no longer show Open.",
                                                             null
                                                         )
                                                     }
