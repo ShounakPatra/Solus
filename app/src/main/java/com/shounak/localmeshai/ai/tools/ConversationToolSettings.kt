@@ -19,7 +19,9 @@ internal data class ConversationToolSettings(
     /** USB/Bluetooth/storage tools are offered; only when permission cards are on, since every call needs one. */
     val hardwareTools: Boolean = false,
     /** run_javascript may call other tools through solus.call; needs permission cards, like [hardwareTools]. */
-    val toolBridge: Boolean = false
+    val toolBridge: Boolean = false,
+    /** save_skill and save_memory are offered; every call shows a permission card, so it needs cards on. */
+    val selfLearning: Boolean = false
 ) {
     fun requiresRefresh(current: ConversationToolSettings): Boolean = this != current
 
@@ -57,7 +59,8 @@ internal data class ConversationToolSettings(
                 } else "",
                 mcpPerCall = mcpPerCall,
                 hardwareTools = hardware,
-                toolBridge = settings.askBeforeSensitiveTools && JavaScriptTool.NAME in effective
+                toolBridge = settings.askBeforeSensitiveTools && JavaScriptTool.NAME in effective,
+                selfLearning = settings.askBeforeSensitiveTools && settings.enableSelfLearning && settings.enableToolCalling
             )
         }
     }

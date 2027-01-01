@@ -35,7 +35,7 @@ object ToolPermissionPolicy {
     const val DENIED_RESULT =
         """{"status":"denied_by_user","note":"The user declined this action. Do not retry it; continue without it or ask the user."}"""
 
-    private val askToolNames = setOf(JavaScriptTool.NAME, ImageGenerationTool.NAME, "web_search", SkillPackageTools.RUN_SCRIPT)
+    private val askToolNames = setOf(JavaScriptTool.NAME, ImageGenerationTool.NAME, "web_search", SkillPackageTools.RUN_SCRIPT) + SelfLearningTools.NAMES
 
     fun riskOf(toolName: String): ToolRisk = when {
         toolName in askToolNames -> ToolRisk.ASK
@@ -49,6 +49,8 @@ object ToolPermissionPolicy {
         toolName == ImageGenerationTool.NAME -> "image generation"
         toolName == "web_search" -> "web search"
         toolName == SkillPackageTools.RUN_SCRIPT -> "skill script"
+        toolName == SelfLearningTools.SAVE_SKILL -> "saving a new skill"
+        toolName == SelfLearningTools.SAVE_MEMORY -> "saving a memory"
         toolName in HardwareToolNames.ALL -> HardwareToolPolicy.title(toolName)
         toolName == McpModelTools.LIST_RESOURCES -> "MCP resource list"
         toolName == McpModelTools.READ_RESOURCE -> "MCP resource read"
@@ -74,6 +76,7 @@ object ToolPermissionPolicy {
         endpointLookup: (String, String) -> McpEndpointConfig?
     ): String {
         if (toolName in HardwareToolNames.ALL) return HardwareToolPolicy.detail(toolName, argumentsJson)
+        if (toolName in SelfLearningTools.NAMES) return SelfLearningTools.detail(toolName, argumentsJson)
         if (toolName == JavaScriptTool.NAME && argumentsJson.contains("solus.call")) {
             return detailOf(toolName) + " The code asks to use other tools through solus.call; each one needs its own permission."
         }

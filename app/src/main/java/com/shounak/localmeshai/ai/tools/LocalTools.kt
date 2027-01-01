@@ -80,6 +80,22 @@ internal object LocalTools {
                 JavaScriptTool(context).execute(JSONObject().put("code", code).toString())
             }.forEach { add(BoundedSkillTool(it, isCancelled)) }
         }
+        if (permissionGated && settings.selfLearning) {
+            val skillStore = packageStore ?: SkillPackageStore.get(context)
+            add(BoundedSkillTool(SaveSkillTool(skillStore) { skillName ->
+                AppSettings.getInstance(context).updateSettings {
+                    it.copy(
+                        enabledSkillPackages = SkillPackageFormat.encodeEnabled(SkillPackageFormat.parseEnabled(it.enabledSkillPackages) + skillName),
+                        enabledToolSkills = it.enabledToolSkills + SkillPackageTools.USE_SKILL
+                    )
+                }
+            }, isCancelled))
+            add(BoundedSkillTool(SaveMemoryTool { content, category ->
+                runBlocking(Dispatchers.IO) {
+                    com.shounak.localmeshai.memory.PersistentMemoryManager.getInstance(context).addMemorySemantic(content, category) != null
+                }
+            }, isCancelled))
+        }
         if (permissionGated && settings.hardwareTools) {
             HardwareTools.create(context).forEach { add(BoundedSkillTool(it, isCancelled, HardwareTools.TIMEOUT_MILLIS)) }
         }
