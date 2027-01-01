@@ -1487,7 +1487,7 @@ Java_com_shounak_localmeshai_ai_LlamaCppEngine_nativeSupportsTools(JNIEnv *, jcl
         const common_chat_templates * tmpls = holder->get_or_init_chat_templates();
         if (!tmpls) return JNI_FALSE;
         auto caps = common_chat_templates_get_caps(tmpls);
-        return (caps["supports_tools"] && caps["supports_tool_calls"]) ? JNI_TRUE : JNI_FALSE;
+        return (caps.value("supports_tools", false) && caps.value("supports_tool_calls", false)) ? JNI_TRUE : JNI_FALSE;
     } catch (...) { return JNI_FALSE; }
 }
 

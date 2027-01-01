@@ -25,7 +25,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # Upstream llama.cpp pin definition
-set(SOLUS_LLAMA_UPSTREAM_COMMIT "5cdadfc326163ed1fa66cf609fb1761f7928900c")
+set(SOLUS_LLAMA_UPSTREAM_COMMIT "1a8720b6acdd0732bf045d5b1b31db6cb079a7d9")
 add_compile_definitions(LLAMA_UPSTREAM_REVISION="${SOLUS_LLAMA_UPSTREAM_COMMIT}")
 # The vendored library's identity must not depend on Solus's clone depth.
 set(LLAMA_BUILD_NUMBER 0)

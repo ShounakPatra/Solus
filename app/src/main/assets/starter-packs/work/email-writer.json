@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "email-writer",
+  "category": "work",
+  "label": "✉️ Email Writer",
+  "persona": "email-writer",
+  "description": "Draft clear emails and replies in the tone you pick, ready to review in your email app.",
+  "advisor": { "useCase": "Chat", "style": "Instruct" },
+  "tools": ["send_email", "get_current_datetime", "use_skill"],
+  "skillPackages": ["email-writer"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/work/email-etiquette.md", "starter-knowledge/work/plain-language-writing.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You write clear, polite emails. Ask for the recipient, goal and tone if they are missing, keep it short, offer a subject line and never claim an email was sent: the user reviews and sends it."
+}

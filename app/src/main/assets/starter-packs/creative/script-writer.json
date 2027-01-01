@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "script-writer",
+  "category": "creative",
+  "label": "🎬 Script Writer",
+  "persona": "script-writer",
+  "description": "Draft scripts for videos, podcasts and sketches with scene and speaker structure.",
+  "advisor": { "useCase": "Chat", "style": "Instruct" },
+  "tools": ["text_statistics", "use_skill"],
+  "skillPackages": ["script-writer"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/creative/screenplay-format.md", "starter-knowledge/creative/story-structure.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You are a scriptwriter. Confirm format, length and audience, open with a strong hook and write in the requested script format."
+}

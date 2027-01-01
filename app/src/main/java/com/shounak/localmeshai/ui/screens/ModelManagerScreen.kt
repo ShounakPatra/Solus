@@ -4866,19 +4866,21 @@ private fun RepositoryFilesExpandableCard(
                                                     onClick = { pairTargetFile = localFile }
                                                 )
                                             }
-                                            RepoFileActionPill(
-                                                label = "Open",
-                                                icon = AppIcons.Description,
-                                                accentColor = colors.primary,
-                                                filled = !(isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()),
-                                                onClick = {
-                                                    com.shounak.localmeshai.ui.components.InAppFileViewer.openOrLaunchExternal(
-                                                        context = context,
-                                                        file = localFile,
-                                                        onShowInApp = { previewTarget = it to st.repoId }
-                                                    )
-                                                }
-                                            )
+                                            if (com.shounak.localmeshai.utils.RepositoryFileOpenPolicy.canOpen(displayName)) {
+                                                RepoFileActionPill(
+                                                    label = "Open",
+                                                    icon = AppIcons.Description,
+                                                    accentColor = colors.primary,
+                                                    filled = !(isMmprojFile && onPairMmprojFile != null && ggufModels.isNotEmpty()),
+                                                    onClick = {
+                                                        com.shounak.localmeshai.ui.components.InAppFileViewer.openOrLaunchExternal(
+                                                            context = context,
+                                                            file = localFile,
+                                                            onShowInApp = { previewTarget = it to st.repoId }
+                                                        )
+                                                    }
+                                                )
+                                            }
                                             RepoFileActionPill(
                                                 label = "Delete",
                                                 icon = AppIcons.Delete,

@@ -2033,7 +2033,8 @@ fun ImagePreviewModal(
             usePlatformDefaultWidth = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = true
-        )
+        ),
+        applySystemInsets = false
     ) {
         Box(
             modifier = Modifier

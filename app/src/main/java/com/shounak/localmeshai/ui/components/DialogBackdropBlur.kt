@@ -11,6 +11,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -173,7 +176,8 @@ fun ApplyDialogBackdropBlur(
 /**
  * Standard Solus dialog container that spans edge-to-edge cleanly (avoiding floating window
  * elevation/blur seam lines), blurs everything outside the dialog, and provides a nested
- * [BlurredDialogHost] for child dialogs.
+ * [BlurredDialogHost] for child dialogs. Content is laid out inside the system-bar/cutout/IME insets
+ * (see [applySystemInsets]) so tall dialogs never run under the bars.
  */
 @Composable
 fun SolusDialog(
@@ -183,6 +187,7 @@ fun SolusDialog(
     blurBehindRadiusPx: Int = 48,
     hostDimAlpha: Float = 0f,
     transparentWindowBackground: Boolean = true,
+    applySystemInsets: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Dialog(
@@ -242,6 +247,12 @@ fun SolusDialog(
                     } else {
                         Modifier
                     }
+                )
+                // Keep the dialog card clear of the status bar, display cutout, navigation bar and
+                // keyboard. The scrim still spans the whole window (the tap target above is outside
+                // this padding). Full-screen dialogs that paint behind the bars themselves opt out.
+                .then(
+                    if (applySystemInsets) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier
                 ),
             contentAlignment = Alignment.Center
         ) {

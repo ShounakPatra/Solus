@@ -59,13 +59,61 @@ data class McpDiscoveredTool(
 }
 
 @Immutable
+data class McpResource(
+    val endpointId: String,
+    val uri: String,
+    val name: String,
+    val description: String = "",
+    val mimeType: String = ""
+)
+
+@Immutable
+data class McpPromptArgument(
+    val name: String,
+    val description: String = "",
+    val required: Boolean = false
+)
+
+@Immutable
+data class McpPrompt(
+    val endpointId: String,
+    val name: String,
+    val description: String = "",
+    val arguments: List<McpPromptArgument> = emptyList()
+)
+
+/** What an endpoint reported during `initialize` (capabilities decide which list calls are made). */
+@Immutable
+data class McpServerInfo(
+    val protocolVersion: String = "",
+    val serverName: String = "",
+    val serverVersion: String = "",
+    val supportsTools: Boolean = true,
+    val supportsResources: Boolean = false,
+    val supportsPrompts: Boolean = false
+)
+
+enum class McpServerStatusKind { NOT_CHECKED, CHECKING, CONNECTED, ERROR }
+
+/** Per-endpoint result of the last "Check" / "Reconnect" in the settings UI. */
+@Immutable
+data class McpServerStatus(
+    val kind: McpServerStatusKind = McpServerStatusKind.NOT_CHECKED,
+    val toolCount: Int = 0,
+    val resourceCount: Int = 0,
+    val promptCount: Int = 0,
+    val message: String? = null
+)
+
+@Immutable
 data class McpClientState(
     val enabled: Boolean = false,
     val endpoints: List<McpEndpointConfig> = emptyList(),
     val discoveredTools: List<McpDiscoveredTool> = emptyList(),
     val approvedToolKeys: Set<String> = emptySet(),
     val isRefreshing: Boolean = false,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val serverStatus: Map<String, McpServerStatus> = emptyMap()
 )
 
 object LocalApiTokenGenerator {

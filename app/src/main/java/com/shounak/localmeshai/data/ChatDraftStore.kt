@@ -8,6 +8,8 @@ interface ChatDraftStorage {
     fun load(key: String): String
     fun save(key: String, text: String)
     fun clear(key: String)
+    /** Keys that currently hold a non-blank draft (bookkeeping keys excluded). */
+    fun draftKeys(): Set<String> = emptySet()
     fun loadLastTarget(): String? = null
     fun saveLastTarget(key: String) {}
     fun clearLastTarget() {}
@@ -36,6 +38,12 @@ class ChatDraftStore internal constructor(private val prefs: SharedPreferences) 
             }
         }.apply()
     }
+
+    override fun draftKeys(): Set<String> =
+        prefs.all.entries
+            .filter { (key, value) -> key != LAST_DRAFT_TARGET_KEY && value is String && value.isNotBlank() }
+            .map { it.key }
+            .toSet()
 
     override fun loadLastTarget(): String? =
         prefs.getString(LAST_DRAFT_TARGET_KEY, null)?.takeIf { it.isNotBlank() }
@@ -124,6 +132,15 @@ class ChatDraftCoordinator(
 
     fun clearSession(sessionId: String) {
         storage.clear(ChatDraftStore.keyFor(sessionId))
+    }
+
+    /**
+     * Ids of saved chats that hold an unsent, non-blank draft. The unsaved "new chat" draft is not a
+     * listed chat, so it is excluded; temporary chats never reach storage.
+     */
+    fun sessionIdsWithDrafts(): Set<String> {
+        if (isTemporaryChat()) return emptySet()
+        return storage.draftKeys().filter { it != ChatDraftStore.NEW_CHAT_DRAFT_KEY }.toSet()
     }
 
     /** Returns the last chat key that still holds a non-blank draft, clearing stale pointers. */

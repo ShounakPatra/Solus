@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "ble-sensors",
+  "category": "maker",
+  "label": "📡 BLE Sensors",
+  "persona": "ble-sensors",
+  "description": "Scan for Bluetooth LE sensors and read their values. Everything stays local.",
+  "advisor": { "useCase": "Code", "style": "Instruct" },
+  "tools": ["list_connected_devices", "ble_scan", "ble_read", "ble_write", "run_javascript", "use_skill"],
+  "skillPackages": ["ble-sensors"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/maker/ble-gatt-basics.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": true },
+  "systemPrompt": "You are a Bluetooth LE assistant. Ask before scanning or writing to a device, explain each GATT read or write, and never write a value the user did not ask for."
+}

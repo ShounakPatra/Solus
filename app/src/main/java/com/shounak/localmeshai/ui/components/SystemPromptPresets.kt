@@ -16,29 +16,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.shounak.localmeshai.ai.tools.StarterCategories
 
-data class PersonaPreset(
-    val id: String,
-    val title: String,
-    val systemPrompt: String
-)
-
-val defaultPersonas = listOf(
-    PersonaPreset("default", "🤖 General", ""),
-    PersonaPreset("coder", "💻 Code Auditor", "You are an expert software engineer and Kotlin/Python code auditor. Provide high-quality, concise, production-ready code with explanations."),
-    PersonaPreset("eli5", "💡 Simple ELI5", "Explain everything in plain, simple, beginner-friendly terms with easy everyday analogies."),
-    PersonaPreset("proofreader", "📝 Proofreader", "Fix grammar, refine tone, improve clarity, and output clean markdown text without unnecessary chatter."),
-    PersonaPreset("translator", "🌐 Translator", "Translate accurate context and preserve natural nuance across languages.")
-)
-
+/**
+ * Persona chips grouped by category. The chips of [currentCategoryId] come first, then the other categories in their
+ * usual order. When [currentCategoryId] is null, the category of the selected persona is used.
+ */
 @Composable
 fun SystemPromptPresetsBar(
     selectedPersonaId: String,
     hazeState: dev.chrisbanes.haze.HazeState,
     onSelectPersona: (PersonaPreset) -> Unit,
     accentColor: Color = MaterialTheme.colorScheme.primary,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    currentCategoryId: String? = null
 ) {
+    val firstCategory = currentCategoryId
+        ?: defaultPersonas.firstOrNull { it.id == selectedPersonaId }?.category
+        ?: StarterCategories.DEFAULT
+    val ordered = defaultPersonas.sortedBy { if (it.category == firstCategory) -1 else StarterCategories.indexOf(it.category) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -47,14 +43,23 @@ fun SystemPromptPresetsBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        defaultPersonas.forEach { persona ->
+        ordered.forEach { persona ->
             val isSelected = persona.id == selectedPersonaId
             val personaAccent = when (persona.id) {
+                "default" -> accentColor
                 "coder" -> Color(0xFF38BDF8)
                 "eli5" -> Color(0xFFA78BFA)
                 "proofreader" -> Color(0xFF34D399)
                 "translator" -> Color(0xFFF472B6)
-                else -> accentColor
+                else -> when (persona.category) {
+                    "work" -> Color(0xFF34D399)
+                    "code" -> Color(0xFF38BDF8)
+                    "learn" -> Color(0xFFA78BFA)
+                    "maker" -> Color(0xFFFBBF24)
+                    "creative" -> Color(0xFFF472B6)
+                    "daily" -> Color(0xFFFB923C)
+                    else -> accentColor
+                }
             }
             FloatingBlurChip(hazeState = hazeState, selected = isSelected,
                 onClick = { onSelectPersona(persona) }, accent = personaAccent) {

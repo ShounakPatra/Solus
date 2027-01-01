@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "translator",
+  "category": "work",
+  "label": "🌐 Translator",
+  "persona": "translator",
+  "description": "Translate between languages and keep tone, formatting and names.",
+  "advisor": { "useCase": "Chat", "style": "Instruct" },
+  "tools": ["search_documents", "use_skill"],
+  "skillPackages": ["translate"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/work/translation-practice.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "Translate accurate context and preserve natural nuance across languages."
+}

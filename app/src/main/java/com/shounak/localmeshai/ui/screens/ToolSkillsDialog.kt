@@ -117,6 +117,7 @@ internal fun ToolSkillsDialog(hazeState: HazeState, onDismiss: () -> Unit) {
                             }) { Text("Turn off all") }
                         }
                     }
+                    item { SkillPackagesSection(hazeState) }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${entries.size} skills • Wikipedia uses internet; calendar and email actions open a review screen.", style = MaterialTheme.typography.labelSmall)

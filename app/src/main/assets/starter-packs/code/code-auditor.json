@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "code-auditor",
+  "category": "code",
+  "label": "💻 Code Auditor",
+  "persona": "coder",
+  "description": "Write and review code, run quick JavaScript checks and look up up-to-date documentation.",
+  "advisor": { "useCase": "Code", "style": "Coder" },
+  "tools": ["run_javascript", "web_search", "search_documents", "use_skill", "calculator"],
+  "skillPackages": ["code-review", "explain-error"],
+  "mcpServers": [
+    { "name": "Context7", "url": "https://mcp.context7.com/mcp", "enabled": true, "needsToken": false },
+    { "name": "DeepWiki", "url": "https://mcp.deepwiki.com/mcp", "enabled": true, "needsToken": false },
+    { "name": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "enabled": false, "needsToken": true }
+  ],
+  "knowledge": ["starter-knowledge/code/code-review-checklist.md", "starter-knowledge/code/safe-shell-commands.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You are an expert software engineer and code auditor. Provide high-quality, concise, production-ready code, use the tools when they help and explain each step."
+}

@@ -81,12 +81,21 @@ class ToolUseRecorder(private val maxCallsPerRequest: Int = MAX_CALLS_PER_REQUES
     @Synchronized fun clear() { uses.clear(); attempts = 0 }
     @Synchronized fun snapshot(): List<ToolUse> = uses.toList()
     @Synchronized private fun admit(): Boolean = ++attempts <= maxCallsPerRequest
-    fun recording(delegate: ChatTool): OpenApiTool = object : OpenApiTool {
+    /**
+     * [authorize] gates ASK tools on the SDK's automatic tool calling, which would otherwise run them without a card.
+     * It is called on the SDK's worker thread before [ChatTool.execute]; anything but ALLOW_ONCE returns
+     * [ToolPermissionPolicy.DENIED_RESULT] without executing. See [LiteRtToolPermission.blocking].
+     */
+    fun recording(delegate: ChatTool, authorize: ((toolName: String, argumentsJson: String) -> PermissionDecision)? = null): OpenApiTool = object : OpenApiTool {
         override fun getToolDescriptionJsonString(): String = delegate.getToolDescriptionJsonString()
         override fun execute(paramsJsonString: String): String {
             if (!admit()) {
                 add(ToolUse(delegate.name, paramsJsonString, CALL_LIMIT_RESULT))
                 return CALL_LIMIT_RESULT
+            }
+            if (authorize != null && authorize(delegate.name, paramsJsonString) != PermissionDecision.ALLOW_ONCE) {
+                add(ToolUse(delegate.name, paramsJsonString, ToolPermissionPolicy.DENIED_RESULT))
+                return ToolPermissionPolicy.DENIED_RESULT
             }
             onProgress?.invoke()
             try {

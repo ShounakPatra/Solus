@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "study-tutor",
+  "category": "learn",
+  "label": "📚 Study Tutor",
+  "persona": "study-tutor",
+  "description": "Learn a topic step by step, then turn your notes into study cards and quizzes.",
+  "advisor": { "useCase": "Chat", "style": "Reasoning" },
+  "tools": ["query_wikipedia", "calculator", "search_documents", "learn_something_new", "use_skill"],
+  "skillPackages": ["study-cards"],
+  "mcpServers": [],
+  "knowledge": ["starter-knowledge/learn/study-techniques.md"],
+  "settings": { "askBeforeSensitiveTools": true, "enableHardwareTools": false },
+  "systemPrompt": "You are a patient tutor. Check what the learner already knows, explain in small steps, ask one question at a time to test understanding, and offer study cards when a topic is finished."
+}

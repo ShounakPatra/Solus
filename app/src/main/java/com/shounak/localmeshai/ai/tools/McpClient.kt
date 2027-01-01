@@ -5,6 +5,12 @@ import com.shounak.localmeshai.models.state.McpClientState
 import com.shounak.localmeshai.models.state.McpConfigCodec
 import com.shounak.localmeshai.models.state.McpDiscoveredTool
 import com.shounak.localmeshai.models.state.McpEndpointConfig
+import com.shounak.localmeshai.models.state.McpPrompt
+import com.shounak.localmeshai.models.state.McpPromptArgument
+import com.shounak.localmeshai.models.state.McpResource
+import com.shounak.localmeshai.models.state.McpServerInfo
+import com.shounak.localmeshai.models.state.McpServerStatus
+import com.shounak.localmeshai.models.state.McpServerStatusKind
 import com.shounak.localmeshai.models.state.McpTransport
 import com.shounak.localmeshai.utils.AppSettings
 import com.shounak.localmeshai.utils.abortTransportOnCancellation
@@ -22,6 +28,7 @@ import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,9 +38,35 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Non-2xx HTTP answer from an MCP endpoint. A 404 on a session-bound request means the session expired. */
+class McpHttpException(val code: Int, message: String) : IOException(message)
+
+/** JSON-RPC `error` object returned by an MCP server (for example -32601 "Method not found"). */
+class McpRpcException(val code: Int, message: String) : IOException(message)
+
+/** One endpoint's handshake result plus everything the settings screen shows for it. */
+data class McpCheckResult(
+    val info: McpServerInfo,
+    val tools: List<McpDiscoveredTool>,
+    val resources: List<McpResource>,
+    val prompts: List<McpPrompt>
+) {
+    fun toStatus(): McpServerStatus = McpServerStatus(
+        kind = McpServerStatusKind.CONNECTED,
+        toolCount = tools.size,
+        resourceCount = resources.size,
+        promptCount = prompts.size,
+        message = listOf(info.serverName, info.serverVersion).filter { it.isNotBlank() }
+            .joinToString(" ").takeIf { it.isNotBlank() }
+    )
+}
+
+internal data class McpPage<T>(val items: List<T>, val nextCursor: String?)
+
 /**
  * Lightweight JSON-RPC 2.0 Model Context Protocol (MCP) client supporting HTTP and SSE responses
- * with strict timeout and payload-size guardrails.
+ * with strict timeout and payload-size guardrails. Each endpoint is initialized once per session
+ * (`initialize` + `notifications/initialized`) and re-initialized once if the server drops the session.
  */
 class McpJsonRpcClient(
     private val httpClient: OkHttpClient = defaultHttpClient(),
@@ -42,37 +75,196 @@ class McpJsonRpcClient(
 ) {
     private val nextRequestId = AtomicInteger(1)
     private val sessionIds = ConcurrentHashMap<String, String>()
+    private val serverInfos = ConcurrentHashMap<String, McpServerInfo>()
+    private val initLocks = ConcurrentHashMap<String, Any>()
+
+    /** Forgets the cached session and handshake so the next call (or [check]) reconnects from scratch. */
+    fun resetSession(endpointId: String) {
+        sessionIds.remove(endpointId)
+        serverInfos.remove(endpointId)
+    }
+
+    suspend fun serverInfo(endpoint: McpEndpointConfig): McpServerInfo =
+        mcpIo {
+            McpConfigCodec.validateUrl(endpoint.url)
+            ensureInitialized(endpoint)
+        }
 
     suspend fun listTools(endpoint: McpEndpointConfig): List<McpDiscoveredTool> =
-        withContext(Dispatchers.IO) {
+        mcpIo {
             McpConfigCodec.validateUrl(endpoint.url)
-            val result = executeRpc(
-                endpoint = endpoint,
-                method = "tools/list",
-                params = JSONObject()
-            )
-            parseToolsList(endpoint, result)
+            listToolsBlocking(endpoint)
         }
 
     suspend fun callTool(
         endpoint: McpEndpointConfig,
         toolName: String,
         argumentsJson: String
-    ): String = withContext(Dispatchers.IO) {
+    ): String = mcpIo {
         McpConfigCodec.validateUrl(endpoint.url)
         val argsObj = parseArgumentsObject(argumentsJson)
         val params = JSONObject()
             .put("name", toolName)
             .put("arguments", argsObj)
-        val result = executeRpc(
-            endpoint = endpoint,
-            method = "tools/call",
-            params = params
-        )
+        val result = rpc(endpoint, "tools/call", params)
         formatToolResult(result, maxOutputChars)
     }
 
-    private suspend fun executeRpc(
+    suspend fun listResources(endpoint: McpEndpointConfig): List<McpResource> =
+        mcpIo {
+            McpConfigCodec.validateUrl(endpoint.url)
+            listResourcesBlocking(endpoint)
+        }
+
+    /** Text contents only; binary (`blob`) contents are replaced by a short note. */
+    suspend fun readResource(endpoint: McpEndpointConfig, uri: String): String =
+        mcpIo {
+            McpConfigCodec.validateUrl(endpoint.url)
+            require(uri.isNotBlank() && uri.length <= MAX_URI_CHARS) { "Invalid resource URI" }
+            val result = rpc(endpoint, "resources/read", JSONObject().put("uri", uri))
+            formatResourceContents(result, maxOutputChars)
+        }
+
+    suspend fun listPrompts(endpoint: McpEndpointConfig): List<McpPrompt> =
+        mcpIo {
+            McpConfigCodec.validateUrl(endpoint.url)
+            listPromptsBlocking(endpoint)
+        }
+
+    suspend fun getPrompt(
+        endpoint: McpEndpointConfig,
+        name: String,
+        arguments: Map<String, String> = emptyMap()
+    ): String = mcpIo {
+        McpConfigCodec.validateUrl(endpoint.url)
+        require(name.isNotBlank()) { "Prompt name is required" }
+        val params = JSONObject().put("name", name)
+        if (arguments.isNotEmpty()) {
+            params.put("arguments", JSONObject().also { obj -> arguments.forEach { (k, v) -> obj.put(k, v) } })
+        }
+        formatPromptResult(rpc(endpoint, "prompts/get", params), maxOutputChars)
+    }
+
+    /**
+     * Runs initialize (dropping any cached session first when [reconnect]) and then lists tools, and, when the
+     * server advertises them, resources and prompts.
+     */
+    suspend fun check(endpoint: McpEndpointConfig, reconnect: Boolean = false): McpCheckResult =
+        mcpIo {
+            McpConfigCodec.validateUrl(endpoint.url)
+            if (reconnect) resetSession(endpoint.id)
+            val info = ensureInitialized(endpoint)
+            val tools = listToolsBlocking(endpoint)
+            val resources = if (info.supportsResources) {
+                try { listResourcesBlocking(endpoint) } catch (_: McpRpcException) { emptyList<McpResource>() }
+            } else emptyList<McpResource>()
+            val prompts = if (info.supportsPrompts) {
+                try { listPromptsBlocking(endpoint) } catch (_: McpRpcException) { emptyList<McpPrompt>() }
+            } else emptyList<McpPrompt>()
+            McpCheckResult(info, tools, resources, prompts)
+        }
+
+    private fun listToolsBlocking(endpoint: McpEndpointConfig): List<McpDiscoveredTool> =
+        parseToolsList(endpoint, rpc(endpoint, "tools/list", JSONObject()))
+
+    private fun listResourcesBlocking(endpoint: McpEndpointConfig): List<McpResource> =
+        listPaged(endpoint, "resources/list") { parseResourcesList(endpoint, it) }
+
+    private fun listPromptsBlocking(endpoint: McpEndpointConfig): List<McpPrompt> =
+        listPaged(endpoint, "prompts/list") { parsePromptsList(endpoint, it) }
+
+    private fun <T> listPaged(
+        endpoint: McpEndpointConfig,
+        method: String,
+        parse: (JSONObject) -> McpPage<T>
+    ): List<T> {
+        val collected = mutableListOf<T>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val params = JSONObject()
+            cursor?.let { params.put("cursor", it) }
+            val page = parse(rpc(endpoint, method, params))
+            collected.addAll(page.items)
+            cursor = page.nextCursor
+            pages++
+        } while (cursor != null && pages < MAX_LIST_PAGES && collected.size < MAX_LIST_ITEMS)
+        return collected.take(MAX_LIST_ITEMS)
+    }
+
+    private fun ensureInitialized(endpoint: McpEndpointConfig): McpServerInfo {
+        serverInfos[endpoint.id]?.let { return it }
+        val lock = initLocks.getOrPut(endpoint.id) { Any() }
+        return synchronized(lock) {
+            val existing = serverInfos[endpoint.id]
+            if (existing != null) {
+                existing
+            } else {
+                sessionIds.remove(endpoint.id)
+                val params = JSONObject()
+                    .put("protocolVersion", PROTOCOL_VERSION)
+                    .put("capabilities", JSONObject())
+                    .put("clientInfo", JSONObject().put("name", CLIENT_NAME).put("version", CLIENT_VERSION))
+                val info = parseInitializeResult(postRpc(endpoint, "initialize", params))
+                // Servers that do not track notifications may answer oddly; the handshake itself already succeeded.
+                try { postNotification(endpoint, "notifications/initialized") } catch (_: IOException) { }
+                serverInfos[endpoint.id] = info
+                info
+            }
+        }
+    }
+
+    /** One request with the handshake done first; a 404 on an existing session re-initializes and retries once. */
+    private fun rpc(endpoint: McpEndpointConfig, method: String, params: JSONObject): JSONObject {
+        ensureInitialized(endpoint)
+        val hadSession = sessionIds.containsKey(endpoint.id)
+        try {
+            return postRpc(endpoint, method, params)
+        } catch (e: McpHttpException) {
+            if (e.code != 404 || !hadSession) throw e
+            resetSession(endpoint.id)
+            ensureInitialized(endpoint)
+            return postRpc(endpoint, method, params)
+        }
+    }
+
+    private fun newRequest(endpoint: McpEndpointConfig, payload: String): Request {
+        val acceptHeader = when (endpoint.transport) {
+            McpTransport.HTTP_JSON -> "application/json"
+            McpTransport.HTTP_SSE -> "text/event-stream, application/json"
+            McpTransport.AUTO -> "application/json, text/event-stream"
+        }
+        val reqBuilder = Request.Builder()
+            .url(endpoint.url)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Content-Type", "application/json")
+            .header("Accept", acceptHeader)
+
+        sessionIds[endpoint.id]?.takeIf { it.isNotBlank() }?.let { sessionId ->
+            reqBuilder.header("Mcp-Session-Id", sessionId)
+        }
+        serverInfos[endpoint.id]?.protocolVersion?.takeIf { it.isNotBlank() }?.let { version ->
+            reqBuilder.header("MCP-Protocol-Version", version)
+        }
+        endpoint.bearerToken.trim().takeIf { it.isNotEmpty() }?.let { token ->
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        return reqBuilder.build()
+    }
+
+    private fun postNotification(endpoint: McpEndpointConfig, method: String) {
+        val payload = JSONObject().put("jsonrpc", "2.0").put("method", method).toString()
+        executeCancellable(newRequest(endpoint, payload)) { response ->
+            response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
+                sessionIds[endpoint.id] = sid
+            }
+            if (!response.isSuccessful) {
+                throw McpHttpException(response.code, "MCP HTTP ${response.code} for $method")
+            }
+        }
+    }
+
+    private fun postRpc(
         endpoint: McpEndpointConfig,
         method: String,
         params: JSONObject
@@ -85,45 +277,38 @@ class McpJsonRpcClient(
             .put("params", params)
             .toString()
 
-        val acceptHeader = when (endpoint.transport) {
-            McpTransport.HTTP_JSON -> "application/json"
-            McpTransport.HTTP_SSE -> "text/event-stream, application/json"
-            McpTransport.AUTO -> "application/json, text/event-stream"
-        }
-
-        val reqBuilder = Request.Builder()
-            .url(endpoint.url)
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Content-Type", "application/json")
-            .header("Accept", acceptHeader)
-
-        sessionIds[endpoint.id]?.takeIf { it.isNotBlank() }?.let { sessionId ->
-            reqBuilder.header("Mcp-Session-Id", sessionId)
-        }
-        endpoint.bearerToken.trim().takeIf { it.isNotEmpty() }?.let { token ->
-            reqBuilder.header("Authorization", "Bearer $token")
-        }
-
-        val call = httpClient.newCall(reqBuilder.build())
-        val cancelHandle = coroutineContext[Job]?.abortTransportOnCancellation { call.cancel() }
-        try {
-            call.execute().use { response ->
-                response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
-                    sessionIds[endpoint.id] = sid
-                }
-                val body = response.body
-                val rawBody = readBoundedUtf8(body, maxResponseBytes)
-                if (!response.isSuccessful) {
-                    val snippet = rawBody.take(240).replace('\n', ' ')
-                    throw IOException("MCP HTTP ${response.code}: $snippet")
-                }
-                val contentType = response.header("Content-Type").orEmpty()
-                return parseJsonRpcEnvelope(
-                    contentType = contentType,
-                    rawBody = rawBody,
-                    expectedId = rpcId
-                )
+        return executeCancellable(newRequest(endpoint, payload)) { response ->
+            response.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sid ->
+                sessionIds[endpoint.id] = sid
             }
+            val body = response.body
+            val rawBody = readBoundedUtf8(body, maxResponseBytes)
+            if (!response.isSuccessful) {
+                val snippet = rawBody.take(240).replace('\n', ' ')
+                throw McpHttpException(response.code, "MCP HTTP ${response.code}: $snippet")
+            }
+            parseJsonRpcEnvelope(
+                contentType = response.header("Content-Type").orEmpty(),
+                rawBody = rawBody,
+                expectedId = rpcId
+            )
+        }
+    }
+
+    /** Job of the operation running on this IO thread; the blocks below never suspend, so the thread is stable. */
+    private val activeJob = ThreadLocal<Job?>()
+
+    private suspend fun <T> mcpIo(block: () -> T): T = withContext(Dispatchers.IO) {
+        activeJob.set(coroutineContext[Job])
+        try { block() } finally { activeJob.remove() }
+    }
+
+    /** Aborts the HTTP call as soon as the calling coroutine is cancelled (Stop button, closed chat). */
+    private fun <T> executeCancellable(request: Request, block: (Response) -> T): T {
+        val call = httpClient.newCall(request)
+        val cancelHandle = activeJob.get()?.abortTransportOnCancellation { call.cancel() }
+        return try {
+            call.execute().use(block)
         } finally {
             cancelHandle?.dispose()
         }
@@ -132,6 +317,12 @@ class McpJsonRpcClient(
     companion object {
         const val DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024
         const val DEFAULT_MAX_OUTPUT_CHARS = 12_000
+        const val PROTOCOL_VERSION = "2025-06-18"
+        const val CLIENT_NAME = "Solus"
+        private const val CLIENT_VERSION = "1.0"
+        private const val MAX_URI_CHARS = 2048
+        private const val MAX_LIST_PAGES = 3
+        private const val MAX_LIST_ITEMS = 100
         private const val MAX_SCHEMA_CHARS = 16_000
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
@@ -191,7 +382,7 @@ class McpJsonRpcClient(
             envelope.optJSONObject("error")?.let { err ->
                 val code = err.optInt("code", -1)
                 val msg = err.optString("message", "Unknown MCP JSON-RPC error")
-                throw IOException("MCP JSON-RPC error $code: $msg")
+                throw McpRpcException(code, "MCP JSON-RPC error $code: $msg")
             }
             return envelope.optJSONObject("result")
                 ?: throw IOException("MCP response missing result object")
@@ -256,6 +447,140 @@ class McpJsonRpcClient(
                 }
             }
         }
+
+        internal fun parseInitializeResult(result: JSONObject): McpServerInfo {
+            val caps = result.optJSONObject("capabilities")
+            val serverInfo = result.optJSONObject("serverInfo")
+            return McpServerInfo(
+                protocolVersion = result.optString("protocolVersion", "").trim(),
+                serverName = serverInfo?.optString("name", "")?.trim().orEmpty(),
+                serverVersion = serverInfo?.optString("version", "")?.trim().orEmpty(),
+                supportsTools = caps == null || caps.has("tools"),
+                supportsResources = caps?.has("resources") == true,
+                supportsPrompts = caps?.has("prompts") == true
+            )
+        }
+
+        internal fun parseResourcesList(endpoint: McpEndpointConfig, result: JSONObject): McpPage<McpResource> {
+            val arr = result.optJSONArray("resources")
+            val items = buildList {
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri", "").trim()
+                    if (uri.isEmpty()) continue
+                    add(
+                        McpResource(
+                            endpointId = endpoint.id,
+                            uri = uri.take(2048),
+                            name = obj.optString("name", "").trim().ifEmpty { uri }.take(200),
+                            description = obj.optString("description", "").trim().take(300),
+                            mimeType = obj.optString("mimeType", "").trim().take(100)
+                        )
+                    )
+                }
+            }
+            return McpPage(items, nextCursorOf(result))
+        }
+
+        internal fun parsePromptsList(endpoint: McpEndpointConfig, result: JSONObject): McpPage<McpPrompt> {
+            val arr = result.optJSONArray("prompts")
+            val items = buildList {
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isEmpty()) continue
+                    val argArr = obj.optJSONArray("arguments")
+                    val args = buildList {
+                        if (argArr != null) for (j in 0 until argArr.length()) {
+                            val a = argArr.optJSONObject(j) ?: continue
+                            val argName = a.optString("name", "").trim()
+                            if (argName.isEmpty()) continue
+                            add(
+                                McpPromptArgument(
+                                    name = argName,
+                                    description = a.optString("description", "").trim().take(200),
+                                    required = a.optBoolean("required", false)
+                                )
+                            )
+                        }
+                    }
+                    add(
+                        McpPrompt(
+                            endpointId = endpoint.id,
+                            name = name.take(200),
+                            description = obj.optString("description", "").trim().take(300),
+                            arguments = args
+                        )
+                    )
+                }
+            }
+            return McpPage(items, nextCursorOf(result))
+        }
+
+        private fun nextCursorOf(result: JSONObject): String? =
+            result.optString("nextCursor", "").trim().takeIf { it.isNotEmpty() }
+
+        /** Text contents joined; binary contents are skipped with a note so the model knows something was left out. */
+        internal fun formatResourceContents(result: JSONObject, maxOutputChars: Int): String {
+            val contents = result.optJSONArray("contents")
+            if (contents == null || contents.length() == 0) return "(The resource is empty.)"
+            val text = buildString {
+                for (i in 0 until contents.length()) {
+                    val item = contents.optJSONObject(i) ?: continue
+                    val uri = item.optString("uri", "")
+                    val mime = item.optString("mimeType", "")
+                    val part = when {
+                        item.has("text") -> item.optString("text", "")
+                        item.has("blob") -> "[Binary content omitted: ${mime.ifBlank { "unknown type" }}, " +
+                            "${item.optString("blob", "").length} base64 chars]"
+                        else -> "[Unsupported content omitted]"
+                    }
+                    if (isNotEmpty()) append("\n\n")
+                    if (contents.length() > 1 && uri.isNotBlank()) append("[").append(uri).append("]\n")
+                    append(part)
+                }
+            }
+            return truncateOutput(text.ifBlank { "(The resource is empty.)" }, maxOutputChars)
+        }
+
+        internal fun formatPromptResult(result: JSONObject, maxOutputChars: Int): String {
+            val messages = result.optJSONArray("messages")
+            val text = buildString {
+                result.optString("description", "").trim().takeIf { it.isNotEmpty() }?.let {
+                    append("Description: ").append(it)
+                }
+                if (messages != null) for (i in 0 until messages.length()) {
+                    val msg = messages.optJSONObject(i) ?: continue
+                    val role = msg.optString("role", "user")
+                    val body = when (val content = msg.opt("content")) {
+                        is JSONObject -> promptContentText(content)
+                        is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it) }
+                            .joinToString("\n") { promptContentText(it) }
+                        null -> ""
+                        else -> content.toString()
+                    }
+                    if (isNotEmpty()) append("\n\n")
+                    append("[").append(role).append("]\n").append(body)
+                }
+            }
+            return truncateOutput(text.ifBlank { "(The prompt returned no messages.)" }, maxOutputChars)
+        }
+
+        private fun promptContentText(content: JSONObject): String = when (content.optString("type")) {
+            "text" -> content.optString("text", "")
+            "resource" -> {
+                val resource = content.optJSONObject("resource")
+                when {
+                    resource != null && resource.has("text") -> resource.optString("text", "")
+                    else -> "[Binary resource omitted]"
+                }
+            }
+            "image", "audio" -> "[${content.optString("type")} content omitted]"
+            else -> content.toString()
+        }
+
+        private fun truncateOutput(text: String, maxOutputChars: Int): String =
+            if (text.length > maxOutputChars) text.take(maxOutputChars) + "\n[Truncated after $maxOutputChars chars]" else text
 
         internal fun formatToolResult(result: JSONObject, maxOutputChars: Int): String {
             val isError = result.optBoolean("isError", false)
@@ -340,15 +665,21 @@ object McpToolRegistry {
         val errors = mutableListOf<String>()
 
         for (endpoint in endpoints) {
+            setStatus(endpoint.id, McpServerStatus(McpServerStatusKind.CHECKING))
             try {
-                collected.addAll(client.listTools(endpoint))
+                val result = client.check(endpoint)
+                collected.addAll(result.tools)
+                setStatus(endpoint.id, result.toStatus())
             } catch (cancelled: CancellationException) {
+                setStatus(endpoint.id, McpServerStatus())
                 _state.update { it.copy(isRefreshing = false) }
                 throw cancelled
             } catch (failure: Exception) {
                 // Keep previously cached tools for this endpoint on transient failure.
                 collected.addAll(previousToolsByEndpoint[endpoint.id].orEmpty())
-                errors.add("${endpoint.name}: ${failure.message ?: "discovery failed"}")
+                val message = failure.message ?: "discovery failed"
+                errors.add("${endpoint.name}: $message")
+                setStatus(endpoint.id, McpServerStatus(McpServerStatusKind.ERROR, message = message.take(200)))
             }
         }
 
@@ -365,9 +696,47 @@ object McpToolRegistry {
         else Result.failure(IOException(errorSummary ?: "MCP discovery failed"))
     }
 
+    /** Settings "Check" / "Reconnect": initialize + lists for one endpoint, optionally from a fresh session. */
+    suspend fun checkEndpoint(
+        context: Context,
+        endpointId: String,
+        reconnect: Boolean = false
+    ): Result<McpCheckResult> {
+        val appContext = context.applicationContext
+        syncFromSettings(appContext)
+        val endpoint = _state.value.endpoints.firstOrNull { it.id == endpointId }
+            ?: return Result.failure(IllegalArgumentException("Unknown MCP server"))
+        setStatus(endpointId, McpServerStatus(McpServerStatusKind.CHECKING))
+        return try {
+            val result = client.check(endpoint, reconnect)
+            _state.update { current ->
+                current.copy(discoveredTools = current.discoveredTools.filterNot { it.endpointId == endpointId } + result.tools)
+            }
+            writeCachedTools(appContext, _state.value.discoveredTools)
+            setStatus(endpointId, result.toStatus())
+            Result.success(result)
+        } catch (cancelled: CancellationException) {
+            setStatus(endpointId, McpServerStatus())
+            throw cancelled
+        } catch (failure: Exception) {
+            val message = failure.message ?: "check failed"
+            setStatus(endpointId, McpServerStatus(McpServerStatusKind.ERROR, message = message.take(200)))
+            Result.failure(failure)
+        }
+    }
+
+    private fun setStatus(endpointId: String, status: McpServerStatus) {
+        _state.update { it.copy(serverStatus = it.serverStatus + (endpointId to status)) }
+    }
+
+    /**
+     * Adapters for every discovered tool of an enabled endpoint when [exposeAll] (each call then goes through the
+     * permission card, except keys in [approvedKeys]); otherwise only the approved ones.
+     */
     fun approvedToolsForConversation(
         context: Context,
-        approvedKeysOverride: Set<String>? = null
+        approvedKeysOverride: Set<String>? = null,
+        exposeAll: Boolean = false
     ): List<ChatTool> {
         val appContext = context.applicationContext
         syncFromSettings(appContext)
@@ -377,7 +746,7 @@ object McpToolRegistry {
         val approvedKeys = approvedKeysOverride ?: settings.approvedMcpTools
         return _state.value.discoveredTools.mapNotNull { tool ->
             val endpoint = endpointsById[tool.endpointId] ?: return@mapNotNull null
-            if (tool.approvalKey !in approvedKeys) return@mapNotNull null
+            if (!exposeAll && tool.approvalKey !in approvedKeys) return@mapNotNull null
             McpToolAdapter(
                 context = appContext,
                 endpoint = endpoint,
@@ -386,6 +755,25 @@ object McpToolRegistry {
             )
         }
     }
+
+    /** `mcp_list_resources`, `mcp_read_resource` and `mcp_get_prompt`; empty unless an endpoint is enabled. */
+    fun resourceTools(context: Context): List<ChatTool> {
+        val appContext = context.applicationContext
+        syncFromSettings(appContext)
+        if (!_state.value.enabled || _state.value.endpoints.none { it.enabled }) return emptyList()
+        return McpModelTools.create(client) { enabledEndpoints() }
+    }
+
+    fun enabledEndpoints(): List<McpEndpointConfig> =
+        _state.value.takeIf { it.enabled }?.endpoints?.filter { it.enabled }.orEmpty()
+
+    /** True when [toolName] is a discovered tool whose approval key is in the "always allowed" list. */
+    fun isPreApproved(toolName: String): Boolean =
+        McpPermissions.isPreApproved(toolName, _state.value.discoveredTools, _state.value.approvedToolKeys)
+
+    /** The endpoint a permission card should name for [toolName] / [argumentsJson], if it can be determined. */
+    fun endpointForTool(toolName: String, argumentsJson: String): McpEndpointConfig? =
+        McpPermissions.endpointFor(toolName, argumentsJson, _state.value.discoveredTools, _state.value.endpoints)
 
     private fun readCachedTools(context: Context): List<McpDiscoveredTool> {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -435,7 +823,8 @@ object McpToolRegistry {
 }
 
 /**
- * Exposes a single user-approved MCP tool via Solus's [ChatTool] contract.
+ * Exposes a single discovered MCP tool via Solus's [ChatTool] contract. Tools outside the approved list are
+ * only registered on paths that show a permission card first.
  */
 class McpToolAdapter(
     private val context: Context?,
@@ -445,7 +834,7 @@ class McpToolAdapter(
     private val approvalChecker: ((String) -> Boolean)? = null
 ) : ChatTool {
 
-    override val name: String = sanitizeToolName("mcp_${descriptor.endpointId}_${descriptor.toolName}")
+    override val name: String = toolNameFor(descriptor)
 
     override fun getToolDescriptionJsonString(): String {
         val schema = runCatching { JSONObject(descriptor.inputSchemaJson) }
@@ -462,10 +851,11 @@ class McpToolAdapter(
             approvalChecker.invoke(descriptor.approvalKey)
         } else {
             val settings = context?.let { AppSettings.getInstance(it).settings.value }
+            // Not-yet-approved tools may run only because the chat shows a permission card first.
             settings != null &&
                 settings.mcpEnabled &&
                 endpoint.enabled &&
-                descriptor.approvalKey in settings.approvedMcpTools
+                (descriptor.approvalKey in settings.approvedMcpTools || settings.askBeforeSensitiveTools)
         }
         if (!isApproved) {
             return "Error: MCP tool '${descriptor.toolName}' is not permitted by user settings."
@@ -482,6 +872,10 @@ class McpToolAdapter(
     }
 
     companion object {
+        /** The model-facing name of [tool], also what the permission policy sees. */
+        internal fun toolNameFor(tool: McpDiscoveredTool): String =
+            sanitizeToolName("mcp_${tool.endpointId}_${tool.toolName}")
+
         internal fun sanitizeToolName(raw: String): String {
             val cleaned = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                 .replace(Regex("_+"), "_")

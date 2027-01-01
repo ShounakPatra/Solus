@@ -49,7 +49,7 @@ internal data class SkillDefinition(val id: String, val title: String, val descr
 }
 
 internal object SkillCatalog {
-    val defaults = setOf("calculator", "get_current_datetime", "search_documents")
+    val defaults = setOf("calculator", "get_current_datetime", "search_documents", SkillPackageTools.USE_SKILL)
     private fun string(description: String) = JSONObject().put("type", "string").put("description", description)
     private fun number(description: String) = JSONObject().put("type", "number").put("description", description)
     private fun fields(vararg values: Pair<String, JSONObject>) = JSONObject().apply { values.forEach { put(it.first, it.second) } }

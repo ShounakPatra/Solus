@@ -156,6 +156,10 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
             throw IllegalStateException(InitCrashGuard.blockedModelMessage())
         }
 
+        // Stop before touching the native engine when this checkpoint family can never run here.
+        val family = ImageModelFamilyDetector.detect(null, modelFile.name, modelName)
+        family.unsupportedReason?.let { throw UnsupportedImageModelException("${modelName.ifBlank { modelFile.name }}: $it") }
+
         cancelFlag.set(false)
         val alignedW = alignDim(width)
         val alignedH = alignDim(height)
@@ -216,9 +220,16 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
             }
 
             if (rgbBytes == null) {
-                val err = nativeGetLastError()?.takeIf { it.isNotBlank() }
-                    ?: "Native diffusion generation failed."
-                throw IllegalStateException(err)
+                throw IllegalStateException(
+                    ImageGenerationDiagnostics.describeFailure(
+                        nativeMessage = nativeGetLastError(),
+                        family = family,
+                        modelFileBytes = modelFile.length(),
+                        availableRamMb = DeviceUtils.getAvailableRamMb(appContext),
+                        width = alignedW,
+                        height = alignedH
+                    )
+                )
             }
 
             val expectedRgbLen = alignedW * alignedH * 3
@@ -268,12 +279,22 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
 
         onStageChanged("Loading $modelId weights...")
         InitCrashGuard.markInitStarted(appContext, modelId, "StableDiffusion CPU")
-        val ptr = nativeInit(modelPath = modelPath, threads = threads, vaeTiling = vaeTiling)
+        val companions = SdCompanionResolver.resolve(java.io.File(modelPath))
+        val ptr = nativeInit(
+            modelPath = modelPath,
+            threads = threads,
+            vaeTiling = vaeTiling,
+            vaePath = companions.vae.orEmpty(),
+            clipLPath = companions.clipL.orEmpty(),
+            clipGPath = companions.clipG.orEmpty(),
+            t5xxlPath = companions.t5xxl.orEmpty(),
+            llmPath = companions.llm.orEmpty()
+        )
         if (ptr == 0L) {
             InitCrashGuard.markInitFailed(appContext, modelId)
             val err = nativeGetLastError()?.takeIf { it.isNotBlank() }
                 ?: "Failed to initialize Stable Diffusion model."
-            throw IllegalStateException(err)
+            throw IllegalStateException(SdModelRequirements.enrichInitError(err, "$modelId ${java.io.File(modelPath).name}"))
         }
 
         InitCrashGuard.markInitSucceeded(appContext, modelId)
@@ -400,7 +421,16 @@ class StableDiffusionEngine private constructor(private val appContext: Context)
         }
 
         @JvmStatic
-        external fun nativeInit(modelPath: String, threads: Int, vaeTiling: Boolean): Long
+        external fun nativeInit(
+            modelPath: String,
+            threads: Int,
+            vaeTiling: Boolean,
+            vaePath: String,
+            clipLPath: String,
+            clipGPath: String,
+            t5xxlPath: String,
+            llmPath: String
+        ): Long
 
         @JvmStatic
         external fun nativeGenerate(

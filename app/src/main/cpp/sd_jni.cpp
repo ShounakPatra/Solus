@@ -245,7 +245,12 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeInit(
         jclass /*clazz*/,
         jstring model_path_jstr,
         jint threads,
-        jboolean vae_tiling) {
+        jboolean vae_tiling,
+        jstring vae_path_jstr,
+        jstring clip_l_path_jstr,
+        jstring clip_g_path_jstr,
+        jstring t5xxl_path_jstr,
+        jstring llm_path_jstr) {
     ensure_sd_logging_initialized();
     clear_last_error();
     if (g_jvm == nullptr && env != nullptr) {
@@ -284,6 +289,24 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeInit(
         record_opt_error("model_path");
         sd_opt_free(ctx_opt);
         return 0L;
+    }
+    // Optional companion files for Flux/SD3/Chroma-class checkpoints (empty = not provided).
+    const struct { const char* key; jstring value; } companions[] = {
+        {"vae_path", vae_path_jstr},
+        {"clip_l_path", clip_l_path_jstr},
+        {"clip_g_path", clip_g_path_jstr},
+        {"t5xxl_path", t5xxl_path_jstr},
+        {"llm_path", llm_path_jstr},
+    };
+    for (const auto& c : companions) {
+        const std::string path = c.value != nullptr ? jstring_to_utf8(env, c.value) : std::string();
+        if (path.empty()) continue;
+        SD_LOGI("Using companion %s=%s", c.key, path.c_str());
+        if (sd_opt_set_string(ctx_opt, c.key, path.c_str()) != SD_STATUS_OK) {
+            record_opt_error(c.key);
+            sd_opt_free(ctx_opt);
+            return 0L;
+        }
     }
     if (sd_opt_set_int(ctx_opt, "n_threads", safe_threads) != SD_STATUS_OK) {
         record_opt_error("n_threads");
@@ -480,8 +503,15 @@ Java_com_shounak_localmeshai_ai_image_StableDiffusionEngine_nativeGenerate(
 
     if (gen_status != SD_STATUS_OK || result == nullptr || sd_result_get_image_count(result) == 0) {
         const char* native_err = sd_get_last_error();
-        std::string msg = "Image generation failed: " +
-                          std::string(native_err && *native_err ? native_err : "unknown error");
+        std::string detail;
+        if (native_err && *native_err) {
+            detail = native_err;
+        } else {
+            // The library gave no text: say what it did return so the failure is still diagnosable.
+            detail = "stable-diffusion.cpp returned status " + std::to_string(static_cast<int>(gen_status)) +
+                     (result == nullptr ? " with no result" : " with an empty result");
+        }
+        std::string msg = "Image generation failed: " + detail;
         SD_LOGE("%s", msg.c_str());
         set_last_error(msg);
         if (result != nullptr) {

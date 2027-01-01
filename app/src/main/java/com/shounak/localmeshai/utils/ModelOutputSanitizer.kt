@@ -5,6 +5,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 object ModelOutputSanitizer {
+    private const val PYTHON_TAG = "<|python_tag|>"
     private const val BYTE_LEVEL_TAB = '\u0109'
     private const val BYTE_LEVEL_NEWLINE = '\u010A'
     private const val BYTE_LEVEL_CR = '\u010D'
@@ -13,7 +14,7 @@ object ModelOutputSanitizer {
 
     private val specialTokenRegex = Regex(
         // ChatML tokens, Llama 2/3 BOS/EOS, Llama 3 header/turn tokens, Gemma turn tokens, generic <s>/<\s>
-        pattern = """\<\|(?:im_start|im_end|begin_of_text|end_of_text|endoftext|eot_id|start_header_id|end_header_id)\|\>|<\|turn>(?:user|model|system)?|<turn\|>|<(?:bos|eos|start_of_turn|end_of_turn)>|<\s*/?s\s*>""",
+        pattern = """\<\|(?:im_start|im_end|begin_of_text|end_of_text|endoftext|eot_id|eom_id|python_tag|finetune_right_pad_id|reserved_special_token_\d+|start_header_id|end_header_id|start_of_role|end_of_role)\|\>|<\|turn>(?:user|model|system)?|<turn\|>|<(?:bos|eos|start_of_turn|end_of_turn)>|<\s*/?s\s*>""",
         option = RegexOption.IGNORE_CASE
     )
     private val assistantRoleLineRegex = Regex(
@@ -46,7 +47,10 @@ object ModelOutputSanitizer {
     fun clean(text: String): String {
         if (text.isEmpty()) return ""
 
-        val withoutSpecialTokens = specialTokenRegex.replace(text, "")
+        // <|python_tag|> introduces a tool call (code/JSON for a tool), never user-visible text. A tool
+        // call that reaches the visible answer (for example with tools off) is dropped with its payload.
+        val visible = text.substringBefore(PYTHON_TAG)
+        val withoutSpecialTokens = specialTokenRegex.replace(visible, "")
         val decoded = decodeByteLevelArtifacts(withoutSpecialTokens)
         val withoutReplacementChars = decoded.replace("\uFFFD", "")
         val stripped = stripDanglingArtifacts(withoutReplacementChars).trimEnd()
@@ -58,6 +62,22 @@ object ModelOutputSanitizer {
         if (!text.contains('[')) return text
         val cleaned = dateTimePlaceholderSentenceRegex.replace(text, "")
         return if (cleaned == text) text else cleaned.replace(Regex(""" {2,}"""), " ").trim()
+    }
+
+    private val incompleteSpecialTokenTailRegex = Regex("""<\|?[A-Za-z_0-9]{0,32}$""")
+
+    /**
+     * Holds back a trailing, still-arriving special token such as "<|pyth" while streaming, so
+     * control tokens such as <|python_tag|> never flash on screen before the closing "|>" arrives
+     * and the full token is stripped by [clean].
+     */
+    fun holdIncompleteSpecialToken(text: String): String {
+        if (!text.contains('<')) return text
+        val match = incompleteSpecialTokenTailRegex.find(text) ?: return text
+        // Only hold something that already looks like a "<|...|>" token. A reply that ends in a
+        // literal "<" must survive: structured answers are stored as held, not recomputed at the end.
+        if (!match.value.startsWith("<|")) return text
+        return text.substring(0, match.range.first)
     }
 
     /**
